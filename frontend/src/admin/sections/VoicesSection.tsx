@@ -50,6 +50,10 @@ interface PoolVoice {
   name?: string;
   gender?: string;
   language?: string;
+  languages?: string[];
+  tags?: string[];
+  gender_source?: string;
+  metadata_status?: string;
   source?: string;
   added_at?: string;
   /** `status()` 里逐个补上的"被几个角色使用"。 */
@@ -217,6 +221,23 @@ export default function VoicesSection() {
   const [name, setName] = useState("");
   const [gender, setGender] = useState("");
   const [language, setLanguage] = useState("");
+  const [metadataBusy,setMetadataBusy]=useState(false);
+  const [editId,setEditId]=useState("");
+  const [editName,setEditName]=useState("");
+  const [editGender,setEditGender]=useState("");
+  const [editLanguages,setEditLanguages]=useState("");
+  const [editTags,setEditTags]=useState("");
+  const [poolFilter,setPoolFilter]=useState("");
+  const importId=async(id:string)=>{
+    setMetadataBusy(true);
+    try{const result=await apiPost<{ok:boolean;issues?:string[];voice?:PoolVoice}>("/api/admin/voice-pool/import",{reference_id:id});if(!result.ok)throw new Error(result.issues?.join("；"));push("音色元数据已导入；试听验证后可用于新角色");await queryClient.invalidateQueries({queryKey:adminKeys.voices()});}
+    catch(cause){push(errorMessage(cause),"error");}finally{setMetadataBusy(false);}
+  };
+  const editVoice=async()=>{
+    setMetadataBusy(true);
+    try{const result=await apiPost<{ok:boolean;issues?:string[]}>("/api/admin/voice-pool/metadata",{reference_id:editId,fields:{name:editName,gender:editGender,language:editLanguages.split(",")[0]?.trim()||"",languages:editLanguages.split(",").map(s=>s.trim()).filter(Boolean),tags:editTags.split(",").map(s=>s.trim()).filter(Boolean)}});if(!result.ok)throw new Error(result.issues?.join("；"));setEditId("");push("人工修改已保存，刷新元数据会保留这些字段");await queryClient.invalidateQueries({queryKey:adminKeys.voices()});}
+    catch(cause){push(errorMessage(cause),"error");}finally{setMetadataBusy(false);}
+  };
   /** 已通过真实合成检测的 reference_id；用它决定加入时是否还能省掉二次检测。 */
   const [validatedRef, setValidatedRef] = useState("");
   const [validatedInfo, setValidatedInfo] = useState<{
@@ -447,8 +468,8 @@ export default function VoicesSection() {
         </div>
       ),
     },
-    { key: "gender", header: "性别", render: (voice) => genderLabel(asText(voice.gender)) },
-    { key: "language", header: "语言", render: (voice) => asText(voice.language) },
+    { key: "gender", header: "性别", render: (voice) => <>{genderLabel(asText(voice.gender))}{voice.gender_source==="inferred_from_tags"?<span className="admin-muted">（标签推断）</span>:null}</> },
+    { key: "language", header: "语言 / 标签", render: (voice) => <>{voice.languages?.join(" / ")||asText(voice.language)||"未知"}<div className="admin-muted">{voice.tags?.join(" · ")||"暂无标签"}</div></> },
     {
       key: "assigned",
       header: "被角色使用",
@@ -461,6 +482,8 @@ export default function VoicesSection() {
       header: "操作",
       render: (voice) => (
         <div className="admin-row">
+          <Button size="sm" disabled={metadataBusy} onClick={()=>{setEditId(voice.reference_id);setEditName(voice.name||"");setEditGender(voice.gender||"");setEditLanguages(voice.languages?.join(", ")||voice.language||"");setEditTags(voice.tags?.join(", ")||"");}}>编辑资料</Button>
+          <Button size="sm" disabled={metadataBusy} onClick={()=>void importId(voice.reference_id)}>刷新元数据</Button>
           <AudioPreview
             label="试听"
             load={() => requestPreviewBlob(voice.reference_id)}
@@ -654,6 +677,7 @@ export default function VoicesSection() {
             </div>
 
             <div className="admin-row">
+              <Button disabled={metadataBusy||!refId.trim()} onClick={()=>void importId(refId.trim())}>{metadataBusy?"导入中…":"按 Fish ID 自动导入"}</Button>
               <Button
                 variant="primary"
                 loading={validateMutation.isPending}
@@ -694,9 +718,11 @@ export default function VoicesSection() {
               <h2 className="admin-card-title">素材池</h2>
               <span className="admin-card-sub">已加入 {voices.length} 个音色</span>
             </div>
+            <TextInput value={poolFilter} onChange={setPoolFilter} placeholder="按名称、性别、语言或标签筛选"/>
+            {editId?<div className="admin-card"><h3>编辑 {editId}</h3><div className="admin-form-grid"><Field label="名称"><TextInput value={editName} onChange={setEditName}/></Field><Field label="性别"><Select value={editGender} onChange={setEditGender} options={GENDER_OPTIONS}/></Field><Field label="语言（逗号分隔）"><TextInput value={editLanguages} onChange={setEditLanguages}/></Field><Field label="标签（逗号分隔）"><TextInput value={editTags} onChange={setEditTags}/></Field></div><Button disabled={metadataBusy} onClick={()=>void editVoice()}>保存资料</Button><Button onClick={()=>setEditId("")}>取消</Button></div>:null}
             <Table<PoolVoice>
               columns={poolColumns}
-              rows={voices}
+              rows={voices.filter(voice=>!poolFilter||[voice.name,voice.reference_id,voice.gender,voice.language,...voice.languages||[],...voice.tags||[]].join(" ").toLowerCase().includes(poolFilter.toLowerCase()))}
               rowKey={(voice) => voice.reference_id}
               empty={
                 <EmptyState

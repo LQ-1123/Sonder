@@ -5,6 +5,8 @@ import { X } from "lucide-react";
 import "../styles/auth.css";
 import { normalizeEmail, validateEmail } from "./authFlow";
 import { AuthError, requestEmailCode, verifyEmailCode, type EmailCodeChallenge } from "./session";
+import { AppealPane } from "../components/AppealPane";
+import { DeleteAccountPane } from "../components/DeleteAccountPane";
 
 export function AuthScreen({ onClose, onAuthenticated }: { onClose?: () => void; onAuthenticated?: () => void }) {
   const [email, setEmail] = useState("");
@@ -16,6 +18,8 @@ export function AuthScreen({ onClose, onAuthenticated }: { onClose?: () => void;
   const [seconds, setSeconds] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [appealOpen,setAppealOpen]=useState(false);
+  const [deleteOpen,setDeleteOpen]=useState(false);
   useEffect(() => {
     const tick = () => setSeconds(Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)));
     tick();
@@ -54,6 +58,8 @@ export function AuthScreen({ onClose, onAuthenticated }: { onClose?: () => void;
     } finally { setBusy(false); }
   }
 
+  if(appealOpen) return <AppealPane onBack={()=>setAppealOpen(false)}/>;
+  if(deleteOpen) return <DeleteAccountPane restricted onBack={()=>setDeleteOpen(false)}/>;
   return (
     <div className={`w4-root se-auth-screen${onClose ? " is-modal" : ""}`} role={onClose ? "dialog" : "main"} aria-modal={onClose ? true : undefined} aria-label="邮箱登录">
       <div className="se-auth-panel">
@@ -85,6 +91,8 @@ export function AuthScreen({ onClose, onAuthenticated }: { onClose?: () => void;
           {error ? <div role="alert" className="se-auth-error">{error}</div> : null}
           <button type="submit" className="w4-btn is-primary se-auth-submit" disabled={busy || (!challenge && seconds > 0)}>{busy ? "处理中…" : challenge ? inviteRequired ? "创建账号并登录" : "验证并登录" : seconds > 0 ? `${seconds} 秒后重试` : "发送验证码"}</button>
           <p className="w4-field-hint se-auth-note">登录后保存你的聊天、表达和人物关系。已有账号直接登录，新账号在验证邮箱后填写邀请码。</p>
+          <button type="button" className="w4-btn" onClick={()=>setAppealOpen(true)}>账号被限制？提交申诉</button>
+          <button type="button" className="w4-btn" onClick={()=>setDeleteOpen(true)}>注销受限账号</button>
         </form>
       </div>
     </div>

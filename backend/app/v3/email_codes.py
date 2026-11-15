@@ -260,6 +260,9 @@ def verify_code(
 
 def _complete_login(conn: Any, challenge: Any, invite_code: str, device_key: str, platform: str) -> dict:
     email = str(challenge["email"])
+    from app.v3.email_guard import is_banned
+    if is_banned(conn, email):
+        raise CodeError(403, "ACCOUNT_UNAVAILABLE", "账号不可用")
     account = conn.execute("SELECT * FROM v3_accounts WHERE email=?", (email,)).fetchone()
     created = account is None
     now = accounts._now()

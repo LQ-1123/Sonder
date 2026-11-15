@@ -39,6 +39,17 @@ def db(tmp_path):
     database = DB(str(tmp_path / "admin_posts.db"))
     database.init()
     ensure_schema(database, seed=True)
+    # Publication tests explicitly start with free slots and an awake public day.
+    from datetime import datetime,timedelta,timezone
+    from app.v3 import daily_schedules
+    daily_schedules.ensure_schema(database)
+    now=datetime.now(timezone.utc);start=now.replace(hour=0,minute=0,second=0,microsecond=0)
+    entries=json.dumps([{'kind':'work','title':'Public day','start_at':start.isoformat(),'end_at':(start+timedelta(days=1)).isoformat()}])
+    with database._lock,database.conn:
+        database.conn.execute('DELETE FROM persona_posts')
+        database.conn.execute("UPDATE personas SET timezone='UTC'")
+        for row in database.conn.execute('SELECT id FROM personas').fetchall():
+            database.conn.execute('INSERT INTO role_daily_schedules VALUES(?,?,?,?,?,?)',(row[0],now.date().isoformat(),'UTC',entries,'test',now.isoformat()))
     yield database
     database.close()
 
@@ -148,7 +159,7 @@ def test_create_post_validation(client, db):
     assert unknown["ok"] is False and unknown["issues"] == ["角色不存在"]
 
     too_long = client.post(
-        "/api/admin/posts", json={"persona_id": persona["id"], "content": "字" * 401}
+        "/api/admin/posts", json={"persona_id": persona["id"], "content": "字" * 2001}
     ).json()
     assert too_long["ok"] is False
     assert "超过" in too_long["issues"][0]
@@ -232,7 +243,7 @@ def test_publish_now_writes_through_existing_path(client, db):
     assert row["created_at"]
     assert row["source_event_id"]
     assert row["post_kind"] == "life_text"
-    assert row["post_type"] == "life_event"
+    assert row["post_type"] == "manual"
 
     published = client.get(
         "/api/admin/posts/published", params={"persona_id": persona["id"]}

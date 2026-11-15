@@ -104,6 +104,8 @@ async def complete_json_safe(
             temperature=temperature,
             max_tokens=max_tokens,
         )
+    except __import__('app.v3.content_budget',fromlist=['BudgetExhausted']).BudgetExhausted:
+        raise
     except Exception as exc:  # noqa: BLE001 - LLM 失败不能拖垮业务
         log.warning("complete_json 失败（%s: %s），使用兜底", type(exc).__name__, exc)
         return fallback() if fallback is not None else None

@@ -1,0 +1,94 @@
+{
+  "verified_at": "2026-11-14T23:59:23.836757+08:00",
+  "artifact": {
+    "version_code": 441,
+    "version_name": "4.4.1",
+    "package": "com.speakeasy.app",
+    "apk": "deliverables\\SpeakEasy-v4.4.1-release.apk",
+    "size": 15461734,
+    "sha256": "3c63675dce13a61f12948e62256df0cfe90458d7a1425d287a2e744249bf92d6",
+    "signer_sha256": "fac7e179e0365593908c632b2e4b71b87a6bfa6e66aa8fd86a33a416658369b1",
+    "assets": {
+      "all_web_assets_match": 141,
+      "capacitor_origin": "https://localhost",
+      "landing_links": "4.4.1-441"
+    }
+  },
+  "unit_tests": {
+    "tests": 14,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "suites": [
+      "com.getcapacitor.myapp.ExampleUnitTest",
+      "com.speakeasy.app.HapticPolicyTest",
+      "com.speakeasy.app.NativePolicyTest"
+    ]
+  },
+  "upgrade": {
+    "from_version": "4.3.5/435",
+    "to_version": "4.4.1/441",
+    "install_mode": "adb install -r",
+    "original_install_time_preserved": true,
+    "after": [
+      "versionCode=441 minSdk=24 targetSdk=36",
+      "versionName=4.4.1",
+      "lastUpdateTime=2026-11-14 15:54:16",
+      "firstInstallTime=2026-11-13 15:57:07"
+    ],
+    "smoke": {
+      "serial": "emulator-5554",
+      "api_level": "36",
+      "process_running": true,
+      "resumed": [
+        "topResumedActivity=ActivityRecord{38768394 u0 com.speakeasy.app/.MainActivity t27}"
+      ],
+      "fatal_exception": false,
+      "web_errors": []
+    }
+  },
+  "server": {
+    "versionCode": 441,
+    "versionName": "4.4.1",
+    "sha256": "3c63675dce13a61f12948e62256df0cfe90458d7a1425d287a2e744249bf92d6",
+    "size": 15461734,
+    "current": {
+      "available": true,
+      "platform": "android",
+      "channel": "release",
+      "versionCode": 441,
+      "versionName": "4.4.1",
+      "apkUrl": "/api/app/download/speakeasy-4.4.1-441.apk",
+      "sha256": "3c63675dce13a61f12948e62256df0cfe90458d7a1425d287a2e744249bf92d6",
+      "size": 15461734,
+      "changelog": "Sonder 4.4.1��ͬ�����¿ͻ��˽��棻��ɫ�����붯̬�����������������Ϳ����¼������������������Ӻ�ѡ��������ʵУ�飻ͬ���˺����úͶ�̬�������档",
+      "force": false,
+      "minVersionCode": 0,
+      "publishedAt": "2026-11-14T23:55:47+0800"
+    },
+    "backup": "/root/deploy-backup/apk-releases/4.4.1-441-1794671746965246217",
+    "landing_files": [
+      "index.html",
+      "main.js",
+      "media/download-qr.svg",
+      "media/download-qr.png"
+    ],
+    "force": false
+  },
+  "public_verification": {
+    "versionCode": 441,
+    "versionName": "4.4.1",
+    "download_url": "https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.4.1-441.apk",
+    "sha256": "3c63675dce13a61f12948e62256df0cfe90458d7a1425d287a2e744249bf92d6",
+    "downloaded_bytes": 15461734,
+    "latest_metadata_matches": true,
+    "full_download_matches": true,
+    "range_status": 206,
+    "content_range": "bytes 0-1023/15461734",
+    "landing_version": "4.4.1",
+    "landing_assets_match": true,
+    "backend_health": "ok"
+  },
+  "physical_device_acceptance": false,
+  "github_release_changed": false
+}

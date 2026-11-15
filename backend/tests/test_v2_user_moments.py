@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,7 +33,11 @@ class FakeLLM:
 
     async def complete_json(self, messages, **kwargs):
         self.calls += 1
-        return '{"comment": "%s"}' % self.comment
+        if messages[0]["content"].startswith("Review two candidate"):
+            return json.dumps({"decision": "accept", "candidate_index": 0})
+        return json.dumps({"decision": "publish", "intent": "react to the post",
+                           "candidates": [{"content": self.comment, "proposed_facts": [], "used_fact_ids": []},
+                                          {"content": self.comment + " ", "proposed_facts": [], "used_fact_ids": []}]})
 
 
 class MockLLM:
@@ -92,7 +97,7 @@ async def test_generate_comments_with_llm_and_idempotent(db, three_friends):
 
     again = await user_moments.generate_comments(db, llm, moment, three_friends)
     assert len(again) == 1
-    assert llm.calls == 3  # 幂等：第二次不再调 LLM
+    assert llm.calls == 4  # 幂等：第二次不再调 LLM
     assert len(db.list_moment_comments(moment["id"])) == 1
 
 

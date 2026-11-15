@@ -266,8 +266,11 @@ async def list_deliveries(
 
 
 @router.get("/stats")
-async def stats(request: Request, campaign_id: str = "") -> dict:
-    return ads.campaign_stats(_db(request), campaign_id)
+async def stats(request: Request, campaign_id: str = "", period: str = "day", start: str = "", end: str = "", channel: str = "") -> dict:
+    try:
+        return ads.campaign_stats(_db(request), campaign_id, period=period, start=start, end=end, channel=channel)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 @router.post("/audit/cleanup")

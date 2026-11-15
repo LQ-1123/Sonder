@@ -265,7 +265,7 @@ def build_turn_plan(
     friend: dict,
     user_text: str,
     *,
-    turn_index: int = 0,
+    turn_index: int | None = None,
     rng: Any = None,
     now: datetime | None = None,
     include_examples: bool = True,
@@ -278,6 +278,11 @@ def build_turn_plan(
     （聊天链路默认走后者，实现「A 的私聊情绪不影响 B」）。
     """
     friend = friend if isinstance(friend, dict) else {}
+    if turn_index is None:
+        try:
+            turn_index = max(0, int(friend.get("total_turns") or 0))
+        except (TypeError, ValueError):
+            turn_index = 0
     moment = _parse_iso(now) or _now()
     persona_id = persona_id_for_friend(db, friend)
     row = _persona_row(db, persona_id)
@@ -483,7 +488,7 @@ def build_call_plan(
     friend: dict,
     transcript: str,
     *,
-    turn_index: int = 0,
+    turn_index: int | None = None,
     rng: Any = None,
     user_id: str | None = None,
 ) -> TurnPlan:

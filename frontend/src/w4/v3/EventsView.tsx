@@ -1,5 +1,6 @@
 "use client";
 import { CoalescedRefresh } from "../clientRefresh";
+import { subscribeSocialChanges } from "../socialChanges";
 import type { ClientEvent } from "./clientEvents";
 
 import { useShallow } from "zustand/react/shallow";
@@ -13,7 +14,7 @@ import { useShallow } from "zustand/react/shallow";
  * 视觉：紧凑、可读的通知列表——头像 + 动作 + 来源 + 时间。
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, Check, ChevronLeft, Heart, MessageSquare, RefreshCw, UserPlus, X } from "lucide-react";
 
 import type { Route } from "../model";
@@ -37,9 +38,13 @@ const TYPE_TEXT: Record<string, string> = {
   like: "赞了你的动态",
   comment: "评论了你的动态",
   friend_request: "想加你为好友",
+  system: "发来系统通知",
 };
 
 export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
+  const requests = useApp((state) => state.requests);
+  const acceptRequest = useApp((state) => state.acceptRequest);
+  const declineRequest = useApp((state) => state.declineRequest);
   const nativeLanguage = useApp((state) => state.profile.nativeLanguage || "zh");
   const { reloadAll, showToast } = useApp(
     useShallow((state) => ({ reloadAll: state.reloadAll, showToast: state.showToast })),
@@ -49,10 +54,12 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const loadSequence = useRef(0);
   /* 人物用母语评论/申请，中文用户可一键翻译 */
   const [zh, setZh] = useState<Record<string, string>>({});
   const [zhOpen, setZhOpen] = useState<Record<string, boolean>>({});
   const [zhBusy, setZhBusy] = useState<string>("");
+  const extraRequests = requests.filter((request) => !events.some((event) => event.type === "friend_request" && event.persona.id === request.personaId));
 
   const translateEvent = async (ev: SocialEvent) => {
     const text = ev.payload.comment || ev.payload.message || "";
@@ -77,16 +84,19 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
   };
 
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     setError("");
     try {
       const res = await fetchEvents(false);
+      if (sequence !== loadSequence.current) return;
       setEvents(res.items);
       setUnread(res.unread);
     } catch (exc) {
+      if (sequence !== loadSequence.current) return;
       setError(exc instanceof Error ? exc.message : "加载失败");
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }, []);
 
@@ -94,29 +104,36 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
     void load();
   }, [load]);
 
-  /* 事件是延迟产生的：每 15 秒静默刷新一次，用户停在通知页也能看到新互动 */
+  /* Server events and cross-tab invalidations refresh quietly; focus catches missed updates. */
   useEffect(() => {
     let alive = true;
     const tick = async () => {
+      const sequence = ++loadSequence.current;
       try {
         const res = await fetchEvents(false);
-        if (!alive) return;
+        if (!alive || sequence !== loadSequence.current) return;
         setEvents(res.items);
         setUnread(res.unread);
-      } catch {
-        /* 轮询失败静默 */
+        setLoading(false);
+      } catch (cause) {
+        if (alive && sequence === loadSequence.current) setError(cause instanceof Error ? cause.message : "通知刷新失败，请重试");
+      } finally {
+        if (alive && sequence === loadSequence.current) setLoading(false);
       }
     };
     const refresh = new CoalescedRefresh(tick);
     const onEvent = (raw: Event) => {
       const events = (raw as CustomEvent<ClientEvent[]>).detail;
-      if (events?.some((event) => event.type === "social" || event.type === "friend_request")) void refresh.run();
+      if (events?.some((event) => ["social", "friend_request", "request_accepted", "request_declined", "friend_removed"].includes(event.type))) void refresh.run();
     };
     window.addEventListener("speakeasy:client-event", onEvent);
+    const stopSocial = subscribeSocialChanges(() => { void refresh.run(); });
     return () => {
       alive = false;
+      loadSequence.current++;
       refresh.stop();
       window.removeEventListener("speakeasy:client-event", onEvent);
+      stopSocial();
     };
   }, []);
 
@@ -135,13 +152,12 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
   const respond = async (ev: SocialEvent, accept: boolean) => {
     setBusyId(ev.id);
     try {
-      if (accept) await acceptEvent(ev.id);
-      else await declineEvent(ev.id);
+      const result = accept ? await acceptEvent(ev.id) : await declineEvent(ev.id);
       nativeBridge()?.cancelNotification?.(`social:${ev.id}`);
       haptic("save");
       await reloadAll();
       await load();
-      showToast(accept ? `已和 ${ev.persona.nickname} 成为好友` : "已拒绝", "success");
+      showToast(result.status === "accepted" ? `已和 ${ev.persona.nickname} 成为好友` : "申请已拒绝", "success");
     } catch (exc) {
       showToast(exc instanceof Error ? exc.message : "操作失败");
     } finally {
@@ -157,7 +173,7 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
       setEvents((prev) => prev.map((x) => (x.id === ev.id ? { ...x, is_read: true } : x)));
       setUnread((n) => Math.max(0, n - 1));
     }
-    navigate({ name: "persona", personaId: ev.persona.id });
+    if (ev.type !== "system") navigate({ name: "persona", personaId: ev.persona.id });
   };
 
   return (
@@ -201,7 +217,16 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
             </div>
           ) : null}
 
-          {!loading && !error && events.length === 0 ? (
+          {!loading && !error && extraRequests.length > 0 ? <div className="disc-events">
+            {extraRequests.map((request) => <div className="disc-event is-unread" key={request.id}>
+              <Avatar friend={request} size={48} />
+              <div style={{ flex: 1 }}><strong>{request.name}</strong><p>{request.greeting || "想加你为好友"}</p></div>
+              <button className="w4-btn" onClick={() => declineRequest(request.id)}>拒绝</button>
+              <button className="w4-btn is-primary" onClick={() => acceptRequest(request.id)}>接受</button>
+            </div>)}
+          </div> : null}
+
+          {!loading && !error && events.length === 0 && extraRequests.length === 0 ? (
             <div className="disc-state">
               <div className="disc-state-icon">
                 <Bell size={28} strokeWidth={1.6} />
@@ -248,7 +273,7 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
                           <Heart size={11} strokeWidth={0} fill="currentColor" />
                         ) : ev.type === "comment" ? (
                           <MessageSquare size={11} strokeWidth={2.1} />
-                        ) : (
+                        ) : ev.type === "system" ? <Bell size={11} strokeWidth={2.1}/> : (
                           <UserPlus size={11} strokeWidth={2.1} />
                         )}
                       </span>
@@ -263,7 +288,7 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
                         >
                           {ev.persona.nickname}
                         </button>
-                        <span className="disc-ai-tag sm">AI</span>
+                        <span className="disc-ai-tag sm">{ev.type === "system" ? "系统" : "AI"}</span>
                         <span>{TYPE_TEXT[ev.type] ?? ev.type}</span>
                         <span className="disc-event-time">
                           {relTimeOf(ev.scheduled_at || ev.created_at)}

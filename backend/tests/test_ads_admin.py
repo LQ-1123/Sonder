@@ -169,6 +169,8 @@ def test_assignments_preview_stats_and_deliveries(client, db):
             " '2026-11-12T04:00:00+00:00','','{}','{}')",
             (cid, campaign["brand_id"], persona_id),
         )
+    # Stats require immutable exposure evidence; a mutable status is no longer an exposure.
+    ads.record_event(db, user_id="u1", delivery_id="ad_test1", event_type="impression")
     listed = client.get("/api/admin/ads/deliveries", params={"campaign_id": cid}).json()["items"]
     assert listed and listed[0]["id"] == "ad_test1"
     stats = client.get("/api/admin/ads/stats", params={"campaign_id": cid}).json()["items"]

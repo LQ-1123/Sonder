@@ -38,6 +38,23 @@ def test_pool_flags_forward_to_isolated_seed_and_per_account_fake(tmp_path):
     assert "--fish-per-account" not in smoke.fake_arguments(default, 9000)
 
 
+def test_fake_upstream_exercises_current_structured_writer_and_reviewer_contract():
+    from openai import AsyncOpenAI
+    from app.config import LLMSettings
+    from app.llm.client import LLMClient
+    from app.v3.quality_engine import generate
+    async def check():
+        fake=fake_upstreams.build_app(fake_cfg(llm_json_latency=0))
+        client=LLMClient(LLMSettings(api_key='synthetic-perf-key',base_url='http://fake/v1',model='fake-chat'))
+        client._client=AsyncOpenAI(api_key='synthetic-perf-key',base_url='http://fake/v1',http_client=httpx.AsyncClient(transport=httpx.ASGITransport(fake)))
+        try:
+            result=await generate(client,context={'user_text':'I had a busy day.'},language='en',channel='chat')
+            assert result.status=='accepted' and result.text
+            assert result.trace['calls']==2
+        finally:await client.aclose()
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("flag,value", [("--pool-fish-accounts", "-1"), ("--pool-fish-concurrency", "0"), ("--pool-llm-concurrency", "-1")])
 def test_invalid_pool_counts_are_rejected(tmp_path, flag, value):
     with pytest.raises(SystemExit):

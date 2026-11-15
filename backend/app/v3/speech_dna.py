@@ -1533,6 +1533,8 @@ async def _call_llm_for_examples(llm: Any, persona: Mapping[str, Any], dna: dict
     except asyncio.TimeoutError:
         log.warning("ensure_persona_dna: LLM 生成示例超时，使用确定性示例库")
         return []
+    except __import__('app.v3.content_budget',fromlist=['BudgetExhausted']).BudgetExhausted:
+        raise
     except Exception as exc:  # noqa: BLE001 - LLM 失败必须静默兜底
         log.warning(
             "ensure_persona_dna: LLM 生成示例失败（%s: %s），使用确定性示例库",
@@ -1658,6 +1660,8 @@ async def ensure_persona_dna(
                 dna_ensured, example_rows, used_llm = await _ensure_one_persona(
                     db, llm, persona, force=force, llm_ready=llm_ready
                 )
+            except __import__('app.v3.content_budget',fromlist=['BudgetExhausted']).BudgetExhausted:
+                raise
             except Exception as exc:  # noqa: BLE001 - 单个人物失败不能拖垮启动
                 log.warning(
                     "ensure_persona_dna: 跳过 %s（%s: %s）",
@@ -1671,6 +1675,8 @@ async def ensure_persona_dna(
             summary["llm"] = bool(summary["llm"] or used_llm)
         if summary["dna"] or summary["examples"]:
             _mark_dna_version(db)
+    except __import__('app.v3.content_budget',fromlist=['BudgetExhausted']).BudgetExhausted:
+        raise
     except Exception as exc:  # noqa: BLE001 - 契约要求永不抛异常
         log.warning("ensure_persona_dna 整体失败（已忽略）：%s: %s", type(exc).__name__, exc)
     return summary

@@ -92,3 +92,13 @@ pip-install-*/
 
 # Root-level temp dirs created by local tooling (browser fixtures, test workspaces)
 /tmp*/
+
+# Local agent caches and scratch copies (preserve locally, never publish).
+.mimosa/
+/__copybackend/
+/__lowtest/
+/__newdir/
+/email-auth-probe-*/
+/email-unique-*/
+/tmp*.db
+/backend/.write-probe

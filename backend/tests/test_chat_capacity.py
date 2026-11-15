@@ -230,10 +230,12 @@ async def test_memory_friends_share_one_background_generation_slot(tmp_path):
     client, services, db = _client(tmp_path)
     peak = active = 0
     release = asyncio.Event()
+    entered = asyncio.Event()
     async def memory(*args, **kwargs):
         nonlocal peak, active
         active += 1
         peak = max(peak, active)
+        entered.set()
         try:
             await release.wait()
             return {'updated': False}
@@ -244,10 +246,11 @@ async def test_memory_friends_share_one_background_generation_slot(tmp_path):
         friend = db.create_friend({'name': f'Friend {i}'})
         db.add_message(friend['id'], 'user', 'hello')
         services.chat._schedule_memory(friend['id'])
-    await asyncio.sleep(.05)
+    await asyncio.wait_for(entered.wait(), 2)
     assert peak == 1
     release.set()
     await asyncio.gather(*list(services.chat._tasks))
+    assert peak == 1
     await services.chat.aclose()
     db.close()
 

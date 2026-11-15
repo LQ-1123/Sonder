@@ -1,0 +1,23 @@
+{
+  "date": "2026-11-15",
+  "symptom": "Text chat intermittently returns HTTP 503, including repeated greetings to the screenshot character",
+  "cause": "Editorial review accepted a reply with optional new character details, but the subsequent memory permission check rejected the details and failed the complete reply. The memory check was absent from the bounded editorial repair path.",
+  "reproduction": {
+    "environment": "Production model and in-memory copy of production database; synthetic greeting; no user message or reply inserted into production",
+    "before": { "quality_status": "accepted", "proposed_details": 1, "valid_details": 0 },
+    "after": { "pipeline_trials": 3, "accepted": 3, "memory_rejections_repaired": 2, "model_calls_per_trial": [2, 3, 3] }
+  },
+  "implementation": "Pass the same memory validator into candidate review. A memory rejection consumes the existing one-repair allowance; validate the repaired declarations again before delivery. Persisted messages/facts still receive the final transaction check.",
+  "deployment": {
+    "id": "chat-send-20261115-030617",
+    "backup": "/root/deploy-backup/chat-send-20261115-030617",
+    "files": {
+      "backend/app/v3/quality_engine.py": "e4acd09e4a2c7cd49279aabb745fd1a90669c7653993b58526de3b504e65fc76",
+      "backend/app/v2/chat_service.py": "a7c340a40f26e98af4edc0b4e376d854f9098f5f7c702b58f0fc615b6c8b0171"
+    },
+    "health_status": 200,
+    "ongoing_web_search_work_deployed": false
+  },
+  "tests": { "chat_regressions_passed": 75, "includes_memory_rejection_repair_and_failed_repair_tests": true },
+  "limits": "Production send failure was observed in nginx logs; the repeated post-fix model checks did not deliver messages to the user's live conversation. User can retry the existing client message ID without clearing application data."
+}

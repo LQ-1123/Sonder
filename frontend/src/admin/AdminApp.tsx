@@ -95,6 +95,7 @@ const AdsSection = dynamic(() => import("./sections/AdsSection"), {
   ssr: false,
   loading: () => <LoadingState />,
 });
+const SafetySection = dynamic(() => import("./sections/SafetySection"), {ssr:false,loading:()=> <LoadingState/>});
 
 function sectionFor(route: AdminRoute) {
   switch (route.name) {
@@ -123,6 +124,8 @@ function sectionFor(route: AdminRoute) {
     // P3
     case "users":
       return <UsersSection />;
+    case "userSafety":
+      return <SafetySection />;
     case "userDetail":
       return <UserDetailSection userId={route.userId} />;
     case "worldEvents":

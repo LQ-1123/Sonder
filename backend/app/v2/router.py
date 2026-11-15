@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 from app.llm import runtime_config as llm_runtime
 from app.logging_utils import get_logger
 from app.capacity import CapacityError, env_int
+from app.v3.quality_engine import QualityUnavailable
 from app.v2 import moments as moments_mod
 from app.v2 import translate as translate_mod
 from app.v2 import user_moments as user_moments_mod
@@ -199,31 +200,18 @@ async def _teen_gate(
         log.debug("记录使用时长失败（忽略）: %s", exc)
 
 
-def _friendship_set_status(services: Any, friend_id: str, status: str) -> None:
-    """V2 好友申请接受/拒绝时，同步 V3 的 ``friendships`` 状态（表可能不存在，忽略即可）。"""
-    db = services.db
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    try:
-        with db._lock, db.conn:  # noqa: SLF001 - 与 DB 共用连接与锁
-            db.conn.execute(
-                "UPDATE friendships SET status=?, updated_at=? WHERE friend_id=? AND user_id=?",
-                (status, now, friend_id, current_user_id()),
-            )
-    except Exception as exc:  # noqa: BLE001
-        log.debug("同步 friendship 状态失败: %s", exc)
-
-
 def _friendship_drop(services: Any, friend_id: str) -> None:
-    """删除好友时清掉对应的 V3 好友关系。"""
+    """User removal also consumes old request notifications."""
+    from app.v3.friendship_decisions import sync_events
     db = services.db
-    try:
-        with db._lock, db.conn:  # noqa: SLF001
-            db.conn.execute(
-                "DELETE FROM friendships WHERE friend_id=? AND user_id=?",
-                (friend_id, current_user_id()),
-            )
-    except Exception as exc:  # noqa: BLE001
-        log.debug("清理 friendship 失败: %s", exc)
+    with db._lock, db.conn:
+        if not db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='friendships'").fetchone():
+            return
+        row = db.conn.execute("SELECT * FROM friendships WHERE friend_id=? AND user_id=?",
+                              (friend_id, current_user_id())).fetchone()
+        if row:
+            sync_events(db, current_user_id(), str(row["persona_id"]), "declined", remove=True)
+            db.conn.execute("DELETE FROM friendships WHERE id=?", (row["id"],))
 
 
 def _ad_public(msg: dict) -> dict | None:
@@ -1246,12 +1234,15 @@ async def get_friend(request: Request, friend_id: str) -> dict:
 @router.post("/friends/{friend_id}/accept")
 async def accept_friend(request: Request, friend_id: str) -> dict:
     services = _services(request)
+    from app.v3.friendship_decisions import decide_friend
+    result = await _thread(decide_friend, services.db, current_user_id(), friend_id, accept=True)
+    if result is None:
+        raise HTTPException(status_code=404, detail="好友不存在")
+    if result["status"] != "accepted":
+        return result
     friend = await _thread(services.db.get_friend, friend_id)
     if friend is None:
-        raise HTTPException(status_code=404, detail="好友不存在")
-    if friend.get("status") != "active":
-        friend = await _thread(services.db.update_friend, friend_id, status="active")
-    _friendship_set_status(services, friend_id, "accepted")
+        return {"status": "declined", "friend_id": ""}
     friend_owner = str(friend.get("owner_user_id") or current_user_id())
     existing = await _thread(services.db.recent_messages, friend_id, 1)
     if existing:
@@ -1279,12 +1270,11 @@ async def accept_friend(request: Request, friend_id: str) -> dict:
 @router.post("/friends/{friend_id}/decline")
 async def decline_friend(request: Request, friend_id: str) -> dict:
     services = _services(request)
-    friend = await _thread(services.db.get_friend, friend_id)
-    if friend is None:
+    from app.v3.friendship_decisions import decide_friend
+    result = await _thread(decide_friend, services.db, current_user_id(), friend_id, accept=False)
+    if result is None:
         raise HTTPException(status_code=404, detail="好友不存在")
-    _friendship_set_status(services, friend_id, "declined")
-    await _thread(services.db.delete_friend, friend_id)
-    return {"ok": True}
+    return {"ok": True, **result}
 
 
 @router.delete("/friends/{friend_id}")
@@ -1685,6 +1675,9 @@ async def chat_image(
             image.content_type or "",
             text,
         )
+    except QualityUnavailable:
+        raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
+                            headers={"Retry-After": "3"}) from None
     except CapacityError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc),
                             headers={'Retry-After': str(exc.retry_after)}) from None
@@ -1725,6 +1718,9 @@ async def chat_voice(
                 raise HTTPException(status_code=413, detail='语音文件过大，请缩短录音')
             result = await services.chat._handle_voice_admitted(
                 friend_id, data, audio.filename or 'voice.webm', duration_ms, None)
+    except QualityUnavailable:
+        raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
+                            headers={"Retry-After": "3"}) from None
     except CapacityError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc),
                             headers={'Retry-After': str(exc.retry_after)}) from None
@@ -1749,6 +1745,9 @@ async def chat_text(request: Request, friend_id: str, body: TextTurnBody) -> dic
         result = await services.chat.handle_text(
             friend_id, body.text, body.context, client_message_id=body.client_message_id
         )
+    except QualityUnavailable:
+        raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
+                            headers={"Retry-After": "3"}) from None
     except CapacityError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc),
                             headers={'Retry-After': str(exc.retry_after)}) from None
@@ -1782,6 +1781,9 @@ async def retry_message_audio(request: Request, message_id: str) -> dict:
         return {'message': _message_public(await services.chat.retry_audio(message_id))}
     except KeyError:
         raise HTTPException(status_code=404, detail='消息不存在') from None
+    except QualityUnavailable:
+        raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
+                            headers={"Retry-After": "3"}) from None
     except CapacityError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc),
                             headers={'Retry-After': str(exc.retry_after)}) from None
@@ -1805,6 +1807,9 @@ async def request_message_suggestion(request: Request, message_id: str) -> dict:
                 friend_name=friend.get('name', ''), friend_context=friend.get('personality_prompt', '')[:200],
                 language=services.chat._reply_language(friend), strict=True)
             await _thread(services.db.update_message, message_id, suggestion=suggestion)
+    except QualityUnavailable:
+        raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
+                            headers={"Retry-After": "3"}) from None
     except CapacityError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc),
                             headers={'Retry-After': str(exc.retry_after)}) from None

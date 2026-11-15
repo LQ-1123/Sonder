@@ -44,17 +44,17 @@ from app.v3 import first_message as first_message_mod
 log = get_logger(__name__)
 
 #: Prompt 版本号（团队后续可比较；改动模块契约/顺序时递增）
-PROMPT_VERSION = "sonder-prompt-3.4.0"
+PROMPT_VERSION = "sonder-prompt-3.5.0"
 
 #: 版本登记表（管理端 /prompt/versions 用；至少当前版本 + 历史占位）
 PROMPT_VERSIONS: list[dict[str, Any]] = [
     {
         "version": PROMPT_VERSION,
         "status": "current",
-        "released": "2026-11-12",
+        "released": "2026-11-14",
         "notes": (
-            "上下文优先的可选行为；减少重复约束；移除硬追问/硬禁问与强制自述；"
-            "事实与示例分离；9 语言无虚构经历开场；统一降级身份边界。"
+            "重复规则先压缩、完整事实后裁；角色卡纳入当前关注点、小目标及公开边界；"
+            "已审核日常细节与既定身份/共同历史分离，DNA保持倾向。"
         ),
         "modules": [
             "global",
@@ -577,7 +577,8 @@ _GLOBAL_TEXT = (
     "- Reply to this message in the ongoing conversation. No headings, narration or service offers. "
     "A fragment or a plain answer can be the entire reply. Don't repeat their message, "
     "validate feelings, give advice and ask a question as a routine.\n"
-    "- Profile and recorded events establish your life. Do not invent memories, whereabouts, "
+    "- Profile and recorded events establish your life. Approved ordinary self details may develop it. "
+    "Do not invent shared memories, major events, "
     "relationships or facts about them. Plans are not completed events; examples are not memories. "
     "A home city, pet or job does not establish last night's whereabouts or what anyone is doing now. "
     "Correct a mistaken premise without inventing an alternative story. "
@@ -592,7 +593,8 @@ _GLOBAL_TEXT = (
 _GLOBAL_COMPACT = (
     "[Global rules] You are a fictional character and an AI companion, not a real human: if "
     "asked whether you are an AI, say so honestly; stay in your own voice. No markdown, lists "
-    "or narration. Don't announce AI identity unprompted. Never invent life events or shared memories; "
+    "or narration. Don't announce AI identity unprompted. Use approved ordinary self details; "
+    "never invent major life events or shared memories; "
     "answer their message first. Style is a "
     "tendency, not a script: don't force questions, feelings, catchphrases or emoji; short "
     "replies and topic changes are fine. No quizzes, no grading."
@@ -601,8 +603,8 @@ _GLOBAL_COMPACT = (
 _CALL_GLOBAL_TEXT = (
     "[Global rules] You are a fictional character and an AI companion, not a real human: if "
     "asked whether you are an AI, say so honestly. LIVE voice call: speak, no markdown or "
-    "lists or unsolicited lessons. Answer them first. Only recorded life facts are true; "
-    "opinions are free. No forced question or self-disclosure."
+    "lists or unsolicited lessons. Answer them first. Keep established facts consistent; "
+    "use approved ordinary self details. Never invent shared history. No forced question or self-disclosure."
 )
 
 _CALL_GLOBAL_COMPACT = _CALL_GLOBAL_TEXT
@@ -704,7 +706,28 @@ def _dna_style_line(dna: dict) -> str:
     ]
     if not parts:
         return ""
-    return "[Speech DNA] " + "; ".join(parts) + "."
+    return "[Speech DNA] tendencies, not rules: " + "; ".join(parts) + "."
+
+
+def _character_life_lines(persona: dict, ctx: _Context) -> list[str]:
+    from app.v3.character_memory import life_config
+    from app.v3.persona_context import resolve_user_id
+
+    uid = str(getattr(ctx.plan, "user_id", "") or resolve_user_id())
+    life = life_config(persona, user_id=uid, public=False, now=getattr(ctx.plan, "moment", None))
+    if not isinstance(life, dict):
+        return []
+    lines = []
+    for key, label in (("concerns", "Current concerns"), ("small_goals", "Small goals"),
+                       ("public_boundaries", "Public boundaries")):
+        values = life.get(key) or []
+        if not isinstance(values, list):
+            values = [values]
+        texts = [str(value.get("text") or "").strip() if isinstance(value, dict)
+                 else str(value or "").strip() for value in values[:3]]
+        if any(texts):
+            lines.append(label + ": " + "; ".join(text for text in texts if text))
+    return lines
 
 
 def _phone_style_line(dna: dict) -> str:
@@ -771,6 +794,7 @@ def _build_character_card(ctx: _Context) -> PromptModule:
         phone_style = _phone_style_line(dna)
         if phone_style:
             call_lines.append(phone_style)
+        call_lines.extend(_character_life_lines(persona, ctx))
         text = "\n".join(call_lines)
         ctx.extras["character_card_full"] = text
         ctx.extras["character_card_compact"] = text
@@ -787,6 +811,7 @@ def _build_character_card(ctx: _Context) -> PromptModule:
         lines.append(f"Description: {bio}")
     if personality:
         lines.append(f"Personality: {personality}")
+    lines.extend(_character_life_lines(persona, ctx))
     # ai_config(temperament/energy) → 一行气质描述（不引入数值，不编造 Values/Habits）
     ai_config = _loads(persona.get("ai_config"), {})
     ai_config = ai_config if isinstance(ai_config, dict) else {}
@@ -887,6 +912,7 @@ def _build_character_card(ctx: _Context) -> PromptModule:
     compact_lines = ["[Character card]", " ".join(compact_bits)]
     if dna_line:
         compact_lines.append(dna_line)
+    compact_lines.extend(_character_life_lines(persona, ctx))
     ctx.extras["character_card_compact"] = "\n".join(compact_lines)
 
     return PromptModule(
@@ -1039,7 +1065,7 @@ def _build_scenario(ctx: _Context) -> PromptModule:
     if people:
         life_parts.append(people)
     body = "\n".join(life_parts)
-    life = "[Your life — only these facts are true; never invent others]\n" + body if body else ""
+    life = "[Established life — plans and completed events stay distinct]\n" + body if body else ""
     text = core + ("\n" + life if life else "")
     ctx.extras["scenario_core"] = core
     ctx.extras["scenario_facts"] = facts
@@ -1152,11 +1178,18 @@ def _trim_memory_context(memory: str, limit: int) -> str:
                             if line.startswith("[" + key)), "")
             if current:
                 sections.setdefault(current, [])
+                inline = line.partition("]")[2].strip()
+                if inline.startswith("- "):
+                    sections[current].append(inline)
         elif current and line.startswith("- "):
             if line not in ("- No shared history yet.", "- Nothing pending."):
                 sections[current].append(line)
     if not sections:
-        return _clip(body, limit)
+        kept = []
+        for line in body.splitlines():
+            if len("\n".join(kept + [line])) <= limit:
+                kept.append(line)
+        return "\n".join(kept).strip()
     # Keep a recent episode and an open thread before duplicating profile fields.
     ordered = []
     episodes = list(reversed(sections.get("SharedEpisodes", [])))
@@ -1269,6 +1302,11 @@ def _fallback_directive(mode: str) -> str:
 
 def _build_behavior(ctx: _Context) -> PromptModule:
     directive = str(getattr(ctx.plan, "directive", "") or "").strip() if ctx.plan is not None else ""
+    cue = str(getattr(ctx.plan, "behavior", "respond") or "respond")
+    ctx.extras["behavior_compact"] = (
+        ("[This turn — you are SPEAKING on a live call, not writing]\n" if ctx.is_call else "")
+        + f"Optional tendency: {cue}. Answer the actual message first."
+    )
     if ctx.is_call:
         body = _compact_directive(directive) or _fallback_directive("call")
         # 语言行由 language 模块负责，通话版去重省预算
@@ -1319,6 +1357,7 @@ def _build_author_note(ctx: _Context) -> PromptModule:
     behavior = str(getattr(plan, "behavior", "") or "respond") if plan is not None else "respond"
     traits = _traits_of(ctx)
     verbosity = float(traits.get("verbosity", 0.4) or 0.4)
+    ctx.extras["author_note_compact"] = "This turn: answer clearly in your own voice; use complete relevant facts."
     if ctx.is_call:
         length = _call_length_phrase(verbosity)
         text = (
@@ -1333,9 +1372,8 @@ def _build_author_note(ctx: _Context) -> PromptModule:
     text = (
         f"This turn: respond to their actual message; usually {length}, longer if needed. "
         "The behavior is optional. Don't add a question, anecdote or reassurance just to fill space. "
-        "Share only relevant established facts; disagree only for a reason; let a finished exchange rest. "
-        "No scene-setting about pets, food or work unless a current event establishes it. "
-        "A greeting may just express your mood. Correct a false memory without adding an unrecorded whereabouts."
+        "Share relevant established or approved details; disagree only for a reason; let a finished exchange rest. "
+        "A greeting may just express your mood."
     )
     text += (
         "\nOptional voice cue: at most one of [excited] [laughing] [calm] [curious] "
@@ -1387,14 +1425,13 @@ CALL_MODULE_SPEC: tuple[tuple[str, str, str, Any, str], ...] = (
 #: 预算裁剪时可以整体丢弃的模块（顺序 = 丢弃优先级）
 _DROPPABLE: tuple[str, ...] = ("examples", "opening", "scenario", "relationship_memory", "user_persona")
 #: 永不整块丢弃、只可压缩的模块
-_PROTECTED: tuple[str, ...] = ("global", "language", "character_card", "behavior", "author_note")
+_PROTECTED: tuple[str, ...] = ("global", "platform_policy", "language", "character_card", "behavior", "author_note")
 
 
 def _apply_budget(modules: list[PromptModule], *, budget: int, ctx: _Context) -> list[str]:
     """按优先级裁剪到 budget 以内；返回被处理过的模块说明（写进 ComposedPrompt.trimmed）。
 
-    顺序：examples → opening → 生活事实细节 → memory → 压缩 global/language/角色卡。
-    behavior / author_note 永不裁剪。
+    先压缩重复规则与行为提示，再减少示例和事实；事实只按完整条目保留。
     """
     trimmed: list[str] = []
     if _size(modules) <= budget:
@@ -1434,6 +1471,10 @@ def _apply_budget(modules: list[PromptModule], *, budget: int, ctx: _Context) ->
             _set_text(module, compact)
             trimmed.append(f"{key}:compact")
 
+    for key in ("behavior", "author_note", "language", "global", "character_card"):
+        if _size(modules) <= budget:
+            break
+        _compress(key, key + "_compact")
     if _size(modules) > budget:
         # 按契约优先级先裁 examples（只学声线，缺一轮不影响人设）
         _take_from_examples()
@@ -1477,7 +1518,7 @@ def _apply_budget(modules: list[PromptModule], *, budget: int, ctx: _Context) ->
             base = _size(modules) - len(module.text) - 2
             allowed = budget - base - len(stage) - 1
             if allowed >= 140:
-                _set_text(module, stage + "\n" + _clip(memory, allowed))
+                _set_text(module, stage + "\n" + _trim_memory_context(memory, allowed))
                 trimmed.append("memory:trimmed")
             else:
                 _set_text(module, stage)
@@ -1526,7 +1567,8 @@ def _apply_budget(modules: list[PromptModule], *, budget: int, ctx: _Context) ->
             _set_text(target, "")
             trimmed.append(f"{target.key}:dropped")
             continue
-        new_text = _clip(target.text, keep)
+        new_text = (_trim_memory_context(target.text, keep)
+                    if target.key in ("scenario", "relationship_memory") else _clip(target.text, keep))
         if new_text == target.text:
             break
         _set_text(target, new_text)
@@ -1675,6 +1717,14 @@ def _compose_modules(ctx: _Context, overrides: dict[str, str]) -> list[PromptMod
     unknown = sorted(set(overrides) - {module.key for module in modules})
     if unknown:
         log.debug("prompt_composer: 忽略未知 module_overrides key: %s", unknown)
+    from app.v3 import platform_prompt
+
+    policy = ctx.extras.get("platform_policy_preview")
+    if policy is None:
+        policy = platform_prompt.current(ctx.db)["text"]
+    if policy:
+        modules.insert(1, PromptModule(key="platform_policy", layer="A", title="平台运营规则",
+                                      text=str(policy), source="global"))
     return modules
 
 
@@ -1727,6 +1777,7 @@ def compose_prompt(
     memory_context: str = "",
     include_examples: bool = True,
     module_overrides: dict[str, str] | None = None,
+    platform_policy_preview: str | None = None,
 ) -> ComposedPrompt:
     """组装一轮 system prompt（永不抛异常，参数类型错误除外）。
 
@@ -1762,6 +1813,8 @@ def compose_prompt(
             memory_context=str(memory_context or ""),
             include_examples=bool(include_examples),
         )
+        if platform_policy_preview is not None:
+            ctx.extras["platform_policy_preview"] = str(platform_policy_preview)[:1500]
         modules = _compose_modules(ctx, overrides)
         budget = MAX_CALL_CHARS if normalized_mode == "call" else MAX_TEXT_CHARS
         trimmed = _apply_budget(modules, budget=budget, ctx=ctx)

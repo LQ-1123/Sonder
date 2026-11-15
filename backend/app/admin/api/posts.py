@@ -49,6 +49,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from app.admin.api import deps
+from app.v3 import publisher
 from app.logging_utils import get_logger
 
 log = get_logger(__name__)
@@ -59,12 +60,12 @@ router = APIRouter(prefix="/posts")
 _DB_NOT_READY: dict[str, Any] = {"ok": False, "issues": ["数据库未就绪"]}
 
 #: ``post_queue`` 的合法状态（与契约 §2 一致）。
-QUEUE_STATUSES: tuple[str, ...] = ("queued", "published", "cancelled")
+QUEUE_STATUSES: tuple[str, ...] = ("queued", "review", "waiting_media", "failed", "published", "cancelled")
 
 #: 队列单条动态的公共查询列（带角色昵称/头像字段，供前端直接渲染）。
 _QUEUE_COLUMNS = (
-    "q.id, q.persona_id, q.content, q.media, q.source_type, q.source_event_id,"
-    " q.status, q.publish_at, q.created_at, q.published_post_id,"
+    "q.*,"
+
     " p.nickname, p.avatar, p.avatar_seed, p.avatar_style, p.avatar_options,"
     " p.gender, p.country, p.age"
 )
@@ -162,9 +163,11 @@ def _queue_public(row: Any) -> dict[str, Any]:
         "publish_at": str(row["publish_at"] or ""),
         "created_at": str(row["created_at"] or ""),
         "published_post_id": str(row["published_post_id"] or ""),
+        **{key: row[key] for key in ("reason","source_version","review_state","attempts","updated_at","local_date") if key in row.keys()},
     }
 
 def _queue_row(db: Any, queue_id: str) -> Any:
+    publisher.ensure(db)
     with db._lock:  # noqa: SLF001
         return db.conn.execute(
             f"SELECT {_QUEUE_COLUMNS} FROM post_queue q"
@@ -306,31 +309,19 @@ async def list_pending_posts(
     request: Request,
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
+    status: str = Query("active"),
 ) -> dict:
     """待发队列：``post_queue.status='queued'``，按排期时间升序（无排期的排最后）。"""
     db = deps.db(request)
     if db is None:
         return _DB_NOT_READY
-    try:
-        with db._lock:  # noqa: SLF001
-            total = int(
-                db.conn.execute(
-                    "SELECT COUNT(*) AS n FROM post_queue WHERE status='queued'"
-                ).fetchone()["n"]
-                or 0
-            )
-            rows = db.conn.execute(
-                f"SELECT {_QUEUE_COLUMNS} FROM post_queue q"
-                " LEFT JOIN personas p ON p.id=q.persona_id"
-                " WHERE q.status='queued'"
-                " ORDER BY CASE WHEN q.publish_at='' THEN 1 ELSE 0 END,"
-                " q.publish_at, q.created_at DESC, q.id"
-                " LIMIT ? OFFSET ?",
-                (int(limit), int(offset)),
-            ).fetchall()
-    except sqlite3.Error as exc:  # pragma: no cover - 极老库
-        log.debug("读取待发队列失败（忽略）: %s", exc)
-        return {"ok": True, "total": 0, "offset": int(offset), "limit": int(limit), "items": []}
+    publisher.ensure(db)
+    if status not in (*QUEUE_STATUSES,"active","all"):raise HTTPException(400,"invalid_status")
+    where="status IN ('queued','review','waiting_media','failed')" if status=="active" else "1=1" if status=="all" else "status=?"
+    params=() if status in ("active","all") else (status,)
+    with db._lock:
+        total=db.conn.execute("SELECT COUNT(*) FROM post_queue WHERE "+where,params).fetchone()[0]
+        rows=db.conn.execute(f"SELECT {_QUEUE_COLUMNS} FROM post_queue q LEFT JOIN personas p ON p.id=q.persona_id WHERE "+where.replace("status","q.status")+" ORDER BY COALESCE(NULLIF(q.publish_at,''),q.created_at),q.id LIMIT ? OFFSET ?",(*params,int(limit),int(offset))).fetchall()
     return {
         "ok": True,
         "total": total,
@@ -434,55 +425,66 @@ async def create_post(request: Request, body: dict = Body(...)) -> dict:
     if issues:
         return {"ok": False, "issues": issues}
 
-    if publish_now:
-        key = source_event_id or f"admin_post:{uuid.uuid4().hex[:12]}"
-        detail, created = _publish_persona_post(
-            db, persona=persona, content=content, media=media, source_event_id=key
-        )
-        _audit(
-            request,
-            "posts.publish",
-            f"posts/{detail.get('id', '')}",
-            f"立即发布 persona={persona_id} 长度={len(content)} 图片={len(media)} created={created}",
-        )
-        return {"ok": True, "published": True, "created": created, "post": detail}
-
-    queue_id = f"pq_{uuid.uuid4().hex[:12]}"
-    now = _now_iso()
     try:
-        with db._lock, db.conn:  # noqa: SLF001
-            db.conn.execute(
-                "INSERT INTO post_queue (id, persona_id, content, media, source_type,"
-                " source_event_id, status, publish_at, created_at, published_post_id)"
-                " VALUES (?,?,?,?,?,?,'queued',?,?,'')",
-                (
-                    queue_id,
-                    persona_id,
-                    content,
-                    _dumps(media),
-                    "event" if source_event_id else "manual",
-                    source_event_id,
-                    publish_at,
-                    now,
-                ),
-            )
-    except sqlite3.Error as exc:
-        log.warning("写入待发队列失败: %s", exc)
-        return {"ok": False, "issues": [f"写入失败：{type(exc).__name__}"]}
+        item=publisher.enqueue(db,persona_id=persona_id,content=content,media=media,source_type="manual",
+            source_event_id=source_event_id,publish_at=publish_at or None)
+    except ValueError as exc:raise HTTPException(400,str(exc)) from None
+    delivery=publisher.publish_one(db,item["id"],request_now=True) if publish_now else {"published":False}
+    _audit(request,"posts.create","posts/"+item["id"],"排入统一发布队列")
+    row=_queue_row(db,item["id"])
+    post_id=delivery.get("post_id","")
+    return {"ok":True,"published":delivery.get("published",False),"created":delivery.get("created",False),
+            "id":item["id"],"item":_queue_public(row),"post_id":post_id,
+            "post":_post_public(db,post_id) if post_id else {},"reason":delivery.get("reason","")}
 
-    _audit(
-        request,
-        "posts.create",
-        f"posts/{queue_id}",
-        f"排期待发 persona={persona_id} 长度={len(content)} 图片={len(media)}",
-    )
-    row = _queue_row(db, queue_id)
-    return {
-        "ok": True,
-        "published": False,
-        "id": queue_id,
-        "item": _queue_public(row) if row is not None else {},
-    }
+
+@router.get("/status")
+async def publication_status(request:Request):
+    from app.v3 import content_budget,world_collection
+    db=deps.db(request)
+    if db is None:return _DB_NOT_READY
+    return {"ok":True,**publisher.status(db),"budget":content_budget.status(db),"collection":world_collection.status(db)}
+
+
+@router.put("/settings")
+async def publication_settings(request:Request,body:dict=Body(...)):
+    from app.v3 import content_budget,world_collection
+    db=deps.db(request)
+    if db is None:return _DB_NOT_READY
+    try:
+        if "publisher" in body:publisher.configure(db,body["publisher"])
+        if "budget" in body:content_budget.configure(db,body["budget"])
+        if "collection" in body:world_collection.configure(db,body["collection"])
+    except (ValueError,TypeError) as exc:raise HTTPException(400,str(exc)) from None
+    _audit(request,"posts.settings","posts/settings","更新采集与发布预算")
+    return await publication_status(request)
+
+
+@router.post("/generate")
+async def generate_drafts(request:Request,body:dict=Body(...)):
+    import random
+    db=deps.db(request)
+    if db is None:return _DB_NOT_READY
+    source=body.get("source","life")
+    if source not in ("life","world"):raise HTTPException(400,"source must be life or world")
+    ids=body.get("persona_ids") or []
+    count=body.get("random_n",0)
+    if not isinstance(ids,list) or any(not isinstance(x,str) for x in ids) or type(count) is not int or not 0<=count<=20 or len(ids)>20:raise HTTPException(400,"请选择最多20个角色或随机1至20个")
+    with db._lock:available=[row[0] for row in db.conn.execute("SELECT id FROM personas WHERE status='active'")]
+    if count:ids=random.sample(available,min(count,len(available)))
+    if not ids or any(pid not in available for pid in ids):raise HTTPException(400,"请选择有效角色")
+    event_ids=body.get("event_ids") or []
+    if not isinstance(event_ids,list) or any(not isinstance(x,str) for x in event_ids) or len(event_ids)>20:raise HTTPException(400,"invalid_event_ids")
+    queue=deps.queue(request)
+    if queue is None:raise HTTPException(503,"后台任务队列未就绪")
+    # One existing worker and durable idempotent sources; repeated clicks coalesce
+    # within a minute instead of multiplying provider loops.
+    import hashlib,time
+    payload={"source":source,"persona_ids":sorted(set(ids)),"event_ids":sorted(set(event_ids))}
+    digest=hashlib.sha256(_dumps(payload).encode()).hexdigest()[:20]
+    job_id=queue.enqueue("content_generate",payload,dedupe_key=f"content_generate:{int(time.time()//60)}:{digest}",priority=100)
+    _audit(request,"posts.generate",job_id,"排入后台生成任务")
+    return {"ok":True,"job_id":job_id,"persona_ids":payload["persona_ids"]}
 
 @router.put("/{queue_id}")
 async def update_post(request: Request, queue_id: str, body: dict = Body(...)) -> dict:
@@ -491,53 +493,19 @@ async def update_post(request: Request, queue_id: str, body: dict = Body(...)) -
     if db is None:
         return _DB_NOT_READY
 
-    qid = str(queue_id or "").strip()
-    row = _queue_row(db, qid)
-    if row is None:
-        return {"ok": False, "issues": ["队列条目不存在"]}
-    status = str(row["status"] or "")
-    if status == "published":
-        return {"ok": False, "issues": ["已发布，不能编辑"]}
-    if status != "queued":
-        return {"ok": False, "issues": [f"状态为 {status}，不能编辑"]}
-
-    data = body if isinstance(body, dict) else {}
-    updates: dict[str, Any] = {}
-    if "content" in data:
-        updates["content"] = str(data.get("content") or "").strip()
-    if "media" in data:
-        updates["media"] = _dumps(_normalize_media(data.get("media")))
-    if "publish_at" in data:
-        updates["publish_at"] = str(data.get("publish_at") or "").strip()
-    if not updates:
-        return {"ok": False, "issues": ["没有需要修改的字段"]}
-
-    content = updates.get("content", str(row["content"] or ""))
-    media = _normalize_media(
-        updates.get("media", _loads(row["media"], []))
-    )
-    issues = _validate_content(str(content or ""), media)
-    if issues:
-        return {"ok": False, "issues": issues}
-
-    sets = ", ".join(f"{name}=?" for name in updates)
-    try:
-        with db._lock, db.conn:  # noqa: SLF001
-            db.conn.execute(
-                f"UPDATE post_queue SET {sets} WHERE id=?", (*updates.values(), qid)
-            )
-    except sqlite3.Error as exc:  # pragma: no cover
-        log.warning("更新待发队列失败: %s", exc)
-        return {"ok": False, "issues": [f"写入失败：{type(exc).__name__}"]}
-
-    _audit(
-        request,
-        "posts.update",
-        f"posts/{qid}",
-        f"编辑待发字段：{', '.join(updates)}",
-    )
-    fresh = _queue_row(db, qid)
-    return {"ok": True, "item": _queue_public(fresh) if fresh is not None else {}}
+    qid=str(queue_id or "").strip()
+    row=_queue_row(db,qid)
+    if row is None:return {"ok":False,"issues":["队列条目不存在"]}
+    if row["status"]=="published":return {"ok":False,"issues":["已发布，不能编辑"]}
+    values={key:body[key] for key in ("content","media","publish_at") if key in body}
+    if "content" in values:values["content"]=str(values["content"] or "").strip()
+    if "media" in values:values["media"]=_normalize_media(values["media"])
+    issues=_validate_content(values.get("content",row["content"]),values.get("media",_loads(row["media"],[])))
+    if issues:return {"ok":False,"issues":issues}
+    try:publisher.edit(db,qid,values)
+    except ValueError as exc:return {"ok":False,"issues":[str(exc)]}
+    _audit(request,"posts.update","posts/"+qid,"编辑待发动态")
+    return {"ok":True,"item":_queue_public(_queue_row(db,qid))}
 
 @router.delete("/{queue_id}")
 async def cancel_post(request: Request, queue_id: str) -> dict:
@@ -580,57 +548,29 @@ async def publish_now(request: Request, queue_id: str) -> dict:
     if db is None:
         return _DB_NOT_READY
 
-    qid = str(queue_id or "").strip()
-    row = _queue_row(db, qid)
-    if row is None:
-        return {"ok": False, "issues": ["队列条目不存在"]}
-    status = str(row["status"] or "")
-    if status == "published" and str(row["published_post_id"] or ""):
-        return {
-            "ok": True,
-            "published": True,
-            "already": True,
-            "post_id": str(row["published_post_id"] or ""),
-            "post": _post_public(db, str(row["published_post_id"] or "")),
-        }
-    if status == "cancelled":
-        return {"ok": False, "issues": ["已取消，不能发布"]}
+    qid=str(queue_id or "").strip()
+    row=_queue_row(db,qid)
+    if row is None:return {"ok":False,"issues":["队列条目不存在"]}
+    if row["status"]=="cancelled":return {"ok":False,"issues":["已取消，不能发布"]}
+    result=publisher.publish_one(db,qid,request_now=True)
+    post_id=result.get("post_id","")
+    _audit(request,"posts.publish","posts/"+qid,"请求按统一节奏发布")
+    return {"ok":True,**result,"post":_post_public(db,post_id) if post_id else {},"item":_queue_public(_queue_row(db,qid))}
 
-    content = str(row["content"] or "")
-    media = _normalize_media(_loads(row["media"], []))
-    issues = _validate_content(content, media)
-    if issues:
-        return {"ok": False, "issues": issues}
 
-    persona = _persona_row(db, str(row["persona_id"] or ""))
-    if persona is None:
-        return {"ok": False, "issues": ["角色不存在"]}
+@router.post("/{queue_id}/approve")
+async def approve_post(request:Request,queue_id:str):
+    try:item=publisher.action(deps.db(request),queue_id,"approve")
+    except ValueError as exc:raise HTTPException(400,str(exc)) from None
+    _audit(request,"posts.approve","posts/"+queue_id,"审核通过")
+    return {"ok":True,"item":item}
 
-    source_event_id = str(row["source_event_id"] or "").strip() or f"queue:{qid}"
-    detail, created = _publish_persona_post(
-        db,
-        persona=persona,
-        content=content,
-        media=media,
-        source_event_id=source_event_id,
-    )
-    post_id = str(detail.get("id") or "")
-    try:
-        with db._lock, db.conn:  # noqa: SLF001
-            db.conn.execute(
-                "UPDATE post_queue SET status='published', published_post_id=? WHERE id=?",
-                (post_id, qid),
-            )
-    except sqlite3.Error as exc:  # pragma: no cover
-        log.warning("回填发布结果失败: %s", exc)
-        return {"ok": False, "issues": [f"回填失败：{type(exc).__name__}"], "post_id": post_id}
 
-    _audit(
-        request,
-        "posts.publish",
-        f"posts/{qid}",
-        f"立即发布队列条目 persona={row['persona_id']} post={post_id} created={created}",
-    )
-    return {"ok": True, "published": True, "created": created, "post_id": post_id, "post": detail}
+@router.post("/{queue_id}/retry")
+async def retry_post(request:Request,queue_id:str):
+    try:item=publisher.action(deps.db(request),queue_id,"retry")
+    except ValueError as exc:raise HTTPException(400,str(exc)) from None
+    _audit(request,"posts.retry","posts/"+queue_id,"重新预留发布时间")
+    return {"ok":True,"item":item}
 
 __all__ = ["QUEUE_STATUSES", "router"]

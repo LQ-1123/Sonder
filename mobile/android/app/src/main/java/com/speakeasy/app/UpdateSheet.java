@@ -172,6 +172,15 @@ final class UpdateSheet {
         Activity host = currentActivity(context);
         if (host == null) return;
         host.runOnUiThread(() -> {
+            // A failed download must not trap the user behind an unfinishable update.
+            mandatory = false;
+            if (current != null) current.setCancelable(true);
+            if (secondary != null) {
+                secondary.setVisibility(View.VISIBLE);
+                secondary.setEnabled(true);
+                secondary.setAlpha(1f);
+                secondary.setText("稍后重试");
+            }
             if (progressGroup != null) progressGroup.setVisibility(View.GONE);
             if (primary != null) {
                 primary.setEnabled(true);

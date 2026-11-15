@@ -35,6 +35,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { AdminApiError, apiDelete, apiGet, apiPost, apiPut, withQuery } from "../api";
 import { adminKeys } from "../queryKeys";
+import { DraftGenerator, PublicationControls } from "./PublicationControls";
 import {
   Badge,
   Button,
@@ -81,6 +82,8 @@ interface PendingRow {
   source_event_id?: string;
   source_event_title?: string;
   status?: string;
+  reason?: string;
+  review_state?: string;
   publish_at?: string;
   created_at?: string;
 }
@@ -126,10 +129,10 @@ interface MediaPayload {
 const PAGE_SIZE = 20;
 
 /**
- * 内容上限。后端 `event_posts.py::MAX_POST_CHARS = 400` 是动态正文的硬上限；
+ * 内容上限。后端 `event_posts.py::MAX_POST_CHARS = 2000` 是动态正文的硬上限；
  * 前端先按同一个数字给字数提示，避免"写完才被拒"。
  */
-const CONTENT_LIMIT = 400;
+const CONTENT_LIMIT = 2000;
 
 const SOURCE_TYPE_LABEL: Record<string, string> = {
   manual: "手动创建",
@@ -137,6 +140,7 @@ const SOURCE_TYPE_LABEL: Record<string, string> = {
   life: "生活事件",
   daily: "每日世界",
   auto: "自动生成",
+  world: "世界事件",
 };
 
 /* -------------------------------------------------------------------------- */
@@ -286,9 +290,11 @@ export default function PostsSection() {
 
   /* 待发队列 */
   const [pendingOffset, setPendingOffset] = useState(0);
+  const [pendingStatus, setPendingStatus] = useState("active");
   const [editTarget, setEditTarget] = useState<PendingRow | null>(null);
   const [editContent, setEditContent] = useState("");
   const [editPublishAt, setEditPublishAt] = useState("");
+  const [editMedia, setEditMedia] = useState<string[]>([]);
   const [cancelTarget, setCancelTarget] = useState<PendingRow | null>(null);
   const [publishTarget, setPublishTarget] = useState<PendingRow | null>(null);
 
@@ -312,12 +318,13 @@ export default function PostsSection() {
   const personas = personasQuery.data?.items ?? [];
 
   const pendingQuery = useQuery({
-    queryKey: [...adminKeys.postsPending(), pendingOffset, PAGE_SIZE],
+    queryKey: [...adminKeys.postsPending(), pendingOffset, PAGE_SIZE, pendingStatus],
     queryFn: () =>
       apiGet<ListPayload<PendingRow>>(
-        withQuery("/api/admin/posts/pending", { offset: pendingOffset, limit: PAGE_SIZE }),
+        withQuery("/api/admin/posts/pending", { offset: pendingOffset, limit: PAGE_SIZE, status: pendingStatus }),
       ),
     enabled: tab === "pending",
+    refetchInterval: tab === "pending" ? 10_000 : false,
   });
 
   const publishedQuery = useQuery({
@@ -341,7 +348,7 @@ export default function PostsSection() {
     queryKey: adminKeys.mediaLibrary({ limit: 48, purpose: "posts-compose" }),
     queryFn: () =>
       apiGet<MediaPayload>(withQuery("/api/admin/media/library", { limit: 48 })),
-    enabled: tab === "compose",
+    enabled: tab === "compose" || Boolean(editTarget),
   });
 
   const galleryImages = (mediaQuery.data?.items ?? [])
@@ -368,11 +375,11 @@ export default function PostsSection() {
       setMediaUrl("");
       setMediaInput("");
       setPublishAt("");
-      setTab(request.publishNow ? "published" : "pending");
-      if (request.publishNow) {
-        push(`已立即发布${asText(result.post_id) ? `（post ${asText(result.post_id)}）` : ""}`);
+      setTab(result.published ? "published" : "pending");
+      if (result.published) {
+        push(`已发布${asText(result.post_id) ? `（post ${asText(result.post_id)}）` : ""}`);
       } else {
-        push("已存入待发队列（不会立刻发布）");
+        push("已存入统一队列，将按角色当地日上限和最短间隔发布");
       }
     },
     onError: (error) => push(errorMessage(error), "error"),
@@ -419,16 +426,22 @@ export default function PostsSection() {
       ensureOk(
         await apiPost<ApiRecord>(`/api/admin/posts/${encodeURIComponent(queueId)}/publish-now`),
       ),
-    onSuccess: () => {
+    onSuccess: (result) => {
       setPublishTarget(null);
       invalidatePosts();
-      setTab("published");
-      push("已立即发布：现在可以在「已发」里看到");
+      setTab(result.published ? "published" : "pending");
+      push(result.published ? "已发布，可以在「已发」里查看" : `保留待发：${asText(result.reason) || "等待可用发布时间"}`);
     },
     onError: (error) => {
       setPublishTarget(null);
       push(errorMessage(error), "error");
     },
+  });
+
+  const reviewMutation = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: "approve" | "retry" }) => apiPost(`/api/admin/posts/${encodeURIComponent(id)}/${action}`, {}),
+    onSuccess: () => { invalidatePosts(); push("队列状态已更新；发布时间仍遵守统一上限"); },
+    onError: (error) => push(errorMessage(error), "error"),
   });
 
   /* ------------------------------ 交互 ------------------------------ */
@@ -466,6 +479,7 @@ export default function PostsSection() {
     setEditTarget(row);
     setEditContent(asText(row.content));
     setEditPublishAt(asText(row.publish_at));
+    setEditMedia(mediaUrls(row.media));
   };
 
   const saveEdit = () => {
@@ -482,7 +496,7 @@ export default function PostsSection() {
     updateMutation.mutate({
       queueId: editTarget.id,
       content: text,
-      media: mediaUrls(editTarget.media),
+      media: editMedia,
       publish_at: editPublishAt.trim(),
     });
   };
@@ -518,7 +532,7 @@ export default function PostsSection() {
         <div>
           <h1 className="admin-section-title">动态</h1>
           <p className="admin-section-desc">
-            待发队列是"还没出现在用户信息流里"的动态：可以编辑、软取消、或立刻发布。
+            在统一队列里查看排期、人工审核、授权配图与失败重试。默认每个角色每天最多2条、至少间隔4小时；手动发布共用当前设置。
             已发布的动态直接进入用户信息流，<strong>不可编辑</strong>。
           </p>
         </div>
@@ -562,12 +576,15 @@ export default function PostsSection() {
         <ErrorState title="角色列表不可用" issues={personasQuery.data.issues} />
       ) : null}
 
+      <PublicationControls />
+      <DraftGenerator />
       {/* ================= 待发队列 ================= */}
       {tab === "pending" ? (
         <>
           <div className="admin-card">
             <div className="admin-card-head">
               <h2 className="admin-card-title">待发队列</h2>
+              <Select aria-label="按发布状态筛选" value={pendingStatus} onChange={(value) => { setPendingStatus(value); setPendingOffset(0); }} options={[{value:"active",label:"所有待处理"},{value:"queued",label:"等待排期"},{value:"review",label:"待人工审核"},{value:"waiting_media",label:"等待授权图片"},{value:"failed",label:"发布失败"},{value:"cancelled",label:"已取消"},{value:"all",label:"全部记录"}]} />
               <span className="admin-card-sub">
                 共 {asNumber(pendingData?.total ?? pendingRows.length)} 条 · 只有发布后才会出现在用户信息流
               </span>
@@ -638,17 +655,24 @@ export default function PostsSection() {
                       ),
                     },
                     {
+                      key: "status",
+                      header: "状态与原因",
+                      render: (row) => <div className="admin-col"><Badge tone={row.status === "failed" ? "error" : row.status === "published" ? "success" : "info"}>{({queued:"等待排期",review:"待人工审核",waiting_media:"等待授权图片",failed:"发布失败",cancelled:"已取消",published:"已发布"} as Record<string,string>)[row.status || ""] || row.status}</Badge><span className="admin-muted">{row.reason || "—"}</span></div>,
+                    },
+                    {
                       key: "actions",
                       header: "操作",
                       render: (row) => (
                         <div className="admin-row">
                           <Button
                             size="sm"
-                            disabled={cancelMutation.isPending || publishNowMutation.isPending}
+                            disabled={row.status === "published" || row.status === "cancelled" || cancelMutation.isPending || publishNowMutation.isPending}
                             onClick={() => openEdit(row)}
                           >
                             编辑
                           </Button>
+                          {row.review_state === "pending" || row.status === "review" ? <Button size="sm" disabled={reviewMutation.isPending} onClick={() => reviewMutation.mutate({id:row.id,action:"approve"})}>审核通过</Button> : null}
+                          {row.status === "failed" ? <Button size="sm" disabled={reviewMutation.isPending} onClick={() => reviewMutation.mutate({id:row.id,action:"retry"})}>重试发布</Button> : null}
                           <Button
                             size="sm"
                             variant="ghost"
@@ -665,8 +689,9 @@ export default function PostsSection() {
                               publishNowMutation.isPending && publishNowMutation.variables === row.id
                             }
                             onClick={() => setPublishTarget(row)}
+                            disabled={row.status !== "queued"}
                           >
-                            立即发布
+                            按节奏发布
                           </Button>
                         </div>
                       ),
@@ -1007,11 +1032,9 @@ export default function PostsSection() {
               placeholder="例如 2026-11-12 18:00"
             />
           </Field>
-          {mediaUrls(editTarget?.media).length ? (
-            <p className="admin-muted" style={{ margin: 0 }}>
-              这条动态已有 {mediaUrls(editTarget?.media).length} 张图，编辑只改文字与时间，图片沿用原值。
-            </p>
-          ) : null}
+          <Field label="授权配图" htmlFor="edit-media" hint="世界动态需要图库中具备来源和授权记录的图片。">
+            <Select id="edit-media" value={editMedia[0] || ""} onChange={(value) => setEditMedia(value ? [value] : [])} options={[{value:"",label:"不配图"},...galleryImages.map((item) => ({value:item.url,label:item.label || item.url}))]} />
+          </Field>
         </div>
       </Drawer>
 
@@ -1041,8 +1064,8 @@ export default function PostsSection() {
       {/* ---------- 立即发布：确认 ---------- */}
       <ConfirmDialog
         open={Boolean(publishTarget)}
-        title="立即发布这条动态？"
-        confirmLabel="立即发布"
+        title="请求按节奏发布这条动态？"
+        confirmLabel="按节奏发布"
         busy={publishNowMutation.isPending}
         onConfirm={() => {
           if (publishTarget) publishNowMutation.mutate(publishTarget.id);
@@ -1051,7 +1074,7 @@ export default function PostsSection() {
         body={
           <div className="admin-col">
             <p style={{ margin: 0 }}>
-              发布后这条动态会立刻出现在该角色的用户信息流里，用户马上能看到。
+              有可用发布时间且来源仍有效时会发布；达到当地日上限、未达到最短间隔或角色休息时，保留在队列等待。
             </p>
             <p style={{ margin: 0 }}>
               <strong>发布后不可编辑、不可撤回</strong>（后端会拒绝编辑已发布内容）。确认内容与配图无误再继续。

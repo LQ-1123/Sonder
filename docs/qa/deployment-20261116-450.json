@@ -1,0 +1,97 @@
+{
+  "date": "2026-11-16",
+  "release": {
+    "release": "4.5.0",
+    "version_code": 450,
+    "deployed_at": "2026-11-15T17:40:28.971170+00:00",
+    "runtime_package_sha256": "f2afd6f9c433941b651c669897f061728847bfc987ccb23ae390da7f6912f624",
+    "apk_sha256": "5275158314e0385ca19bc76e2be2cddb82f6d26331204b46751b12237f8930ab",
+    "backup": "/root/deploy-backup/sonder-450-20261116-012622",
+    "counts_before": {
+      "v3_users": 26,
+      "v3_accounts": 5,
+      "personas": 40,
+      "friends": 4,
+      "messages": 9,
+      "user_posts": 2
+    },
+    "counts_after": {
+      "v3_users": 26,
+      "v3_accounts": 5,
+      "personas": 40,
+      "friends": 4,
+      "messages": 9,
+      "user_posts": 2
+    },
+    "database_integrity": "ok",
+    "service": "active"
+  },
+  "live_upstream_check": {
+    "synthetic_content_only": true,
+    "service_proxy_environment_matched": true,
+    "llm": {
+      "accepted": true,
+      "status": "accepted",
+      "calls": 2,
+      "model": "deepseek-flash",
+      "reason": ""
+    },
+    "fish": {
+      "audio_valid": true,
+      "bytes": 32808,
+      "provider": "fish"
+    }
+  },
+  "postflight": {
+    "service_active": true,
+    "traceback_count": 0,
+    "error_lines": 0,
+    "database_integrity": "ok",
+    "permanent_roles": 40,
+    "accounts": 5
+  },
+  "capacity_smoke": {
+    "label": "isolated-fake-only-smoke",
+    "duration_seconds": 62.8,
+    "users": 100,
+    "acceptance": {
+      "offered": 200,
+      "completed": 200,
+      "rejected": 0,
+      "failed": 0,
+      "missing_audio": 0,
+      "client_dropped": 0,
+      "user_busy": 0,
+      "cancelled": 0,
+      "playable_audio_fraction_of_offered": 1.0,
+      "within_deadline_fraction_of_offered": 1.0
+    },
+    "time_to_playable_ms": {
+      "n": 200,
+      "p50": 3108.0,
+      "p95": 3206.7,
+      "p99": 3251.5,
+      "max": 3291.9
+    },
+    "backend_peak_rss_mb": 147.9,
+    "external_provider_budget": 0,
+    "limitations": "60-second synthetic-provider test on production hardware; not real-provider sustained capacity or device verification"
+  },
+  "public_verification": {
+    "root_status": 200,
+    "landing_status": 200,
+    "health_status": 200,
+    "unauth_admin_status": 403,
+    "unauth_profile_status": 401,
+    "latest_version_code": 450,
+    "full_apk_download_sha256_matches": true,
+    "range_status": 206,
+    "android_origin_cors": true
+  },
+  "local_regression": {
+    "backend_passed": 1886,
+    "backend_skipped": 1,
+    "frontend_passed": 207,
+    "release_apk_build": true
+  }
+}

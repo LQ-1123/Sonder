@@ -30,6 +30,147 @@ log = get_logger(__name__)
 router = APIRouter(prefix="/api/v3/auth", tags=["auth"])
 
 
+class DeleteCodeIn(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=6, max_length=6)
+
+
+class DeleteConfirmIn(BaseModel):
+    confirmation_token: str = Field(min_length=32, max_length=128)
+    confirm: bool
+
+
+class DeleteReceiptIn(BaseModel):
+    receipt: str = Field(min_length=32, max_length=128)
+
+
+class RestrictedDeleteIn(BaseModel):
+    email:str=Field(min_length=5,max_length=254)
+
+
+@router.post("/deletion/restricted/request")
+async def restricted_deletion_request(body:RestrictedDeleteIn,request:Request)->dict:
+    from app.v3 import account_deletion
+    try:
+        return await asyncio.to_thread(account_deletion.request_restricted_code,_db(request),body.email,request.client.host if request.client else "unknown")
+    except (ValueError,email_codes.CodeError) as exc:
+        raise HTTPException(status_code=400,detail=str(exc)) from None
+
+
+@router.post("/deletion/restricted/verify")
+async def restricted_deletion_verify(body:DeleteCodeIn,request:Request)->dict:
+    from app.v3 import account_deletion
+    try:
+        uid=await asyncio.to_thread(account_deletion.restricted_owner,_db(request),challenge_id=body.challenge_id)
+        return await asyncio.to_thread(account_deletion.verify_code,_db(request),uid,body.challenge_id,body.code)
+    except ValueError as exc:raise HTTPException(status_code=400,detail=str(exc)) from None
+
+
+@router.post("/deletion/restricted/confirm")
+async def restricted_deletion_confirm(body:DeleteConfirmIn,request:Request,response:Response)->dict:
+    from app.v3 import account_deletion
+    try:
+        uid=await asyncio.to_thread(account_deletion.restricted_owner,_db(request),confirmation_token=body.confirmation_token)
+    except ValueError as exc:raise HTTPException(status_code=400,detail=str(exc)) from None
+    return await confirm_account_deletion(body,request,response,uid)
+
+
+class AppealProofIn(BaseModel):
+    email: str = Field(min_length=5,max_length=254)
+
+
+class AppealIn(BaseModel):
+    token: str = Field(min_length=32,max_length=128)
+    message: str = Field(min_length=1,max_length=1000)
+    case_id: str = Field(default="",max_length=128)
+
+
+@router.post("/appeal/request")
+async def appeal_proof(body: AppealProofIn, request: Request) -> dict:
+    from app.v3 import moderation
+    try:
+        return await asyncio.to_thread(moderation.request_appeal_proof, _db(request), body.email, request.client.host if request.client else "unknown")
+    except (ValueError,email_codes.CodeError) as exc:
+        raise HTTPException(status_code=400,detail=str(exc)) from None
+
+
+@router.post("/appeal/submit")
+async def submit_account_appeal(body: AppealIn, request: Request) -> dict:
+    from app.v3 import moderation
+    try:
+        return await asyncio.to_thread(moderation.submit_appeal, _db(request),body.token,body.message,case_id=body.case_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc)) from None
+
+
+@router.post("/deletion/request")
+async def request_deletion_code(request: Request, user_id: str = Depends(bind_current_user)) -> dict:
+    from app.v3 import account_deletion
+    try:
+        return await asyncio.to_thread(account_deletion.request_code, _db(request), user_id)
+    except email_codes.CodeError as exc:
+        raise _code_error(exc) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=429 if "频繁" in str(exc) else 400, detail=str(exc)) from None
+
+
+@router.post("/deletion/verify")
+async def verify_deletion_code(body: DeleteCodeIn, request: Request, user_id: str = Depends(bind_current_user)) -> dict:
+    from app.v3 import account_deletion
+    try:
+        return await asyncio.to_thread(account_deletion.verify_code, _db(request), user_id, body.challenge_id, body.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.post("/deletion/confirm")
+async def confirm_account_deletion(body: DeleteConfirmIn, request: Request, response: Response,
+                                   user_id: str = Depends(bind_current_user)) -> dict:
+    from app.v3 import account_deletion, calls
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="请明确确认注销")
+    try:
+        call_ids = [call_id for call_id, runtime in calls.RUNTIMES.items() if runtime.user_id == user_id]
+        result = await asyncio.to_thread(account_deletion.confirm, _db(request), user_id, body.confirmation_token, private_call_ids=call_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    # Terminate calls without persisting a summary/history after erasure starts.
+    for call_id, runtime in list(calls.RUNTIMES.items()):
+        if runtime.user_id == user_id:
+            await calls.finish_call(request.app, call_id, user_id, erase=True)
+    chat = getattr(getattr(request.app.state, "v2", None), "chat", None)
+    if chat:
+        with _db(request)._lock:
+            ids = {r[0] for r in _db(request).conn.execute("SELECT friend_id FROM account_deleted_friends WHERE user_id=?", (user_id,))}
+        for fid in ids:
+            task = getattr(chat, "_memory_tasks", {}).get(fid)
+            if task:
+                task.cancel()
+            getattr(chat,"_memory_last",{}).pop(fid,None)
+            getattr(chat,"_replying",{}).pop(fid,None)
+    voice=getattr(getattr(request.app.state,"v2",None),"voice",None)
+    if voice and hasattr(voice,"clear_cache"):
+        voice.clear_cache()
+    service=getattr(request.app.state,"v3",None)
+    if service:
+        for cache_name in ("_feed_cache",):
+            cache=getattr(service,cache_name,None)
+            if isinstance(cache,dict):cache.clear();cache["at"]=0
+    _clear_auth_cookies(response)
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@router.post("/deletion/status")
+async def account_deletion_status(body: DeleteReceiptIn, request: Request, response: Response) -> dict:
+    from app.v3 import account_deletion
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await asyncio.to_thread(account_deletion.status, _db(request), body.receipt)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+
+
 def _db(request: Request) -> Any:
     services = getattr(request.app.state, "v2", None)
     db = getattr(services, "db", None)

@@ -18,6 +18,8 @@ V3 的「捏人」只发生一次：**生成世界**——同时生成 N 个 AI 
 
 from __future__ import annotations
 
+from app.v3.role_policy import legacy_creation_enabled
+
 import os
 import time
 import uuid
@@ -35,6 +37,7 @@ from app.v3.schema import (
 from app.v3.avatar_style import ensure_avatar_options
 from app.v3.seed_data import PERSONAS, POSTS
 from app.v3.social_writing import PUBLIC_POST_STYLE, duplicate_post, post_text
+from app.v3 import social_writing as writing
 
 log = get_logger(__name__)
 
@@ -43,7 +46,7 @@ WORLD_AT_KEY = "world_generated_at"
 
 
 def world_path() -> str:
-    return (os.getenv("SE_WORLD_GEN", "seed") or "seed").strip().lower()
+    return (os.getenv("SE_WORLD_GEN", "workshop") or "workshop").strip().lower() if legacy_creation_enabled() else "workshop"
 
 
 def _now_iso() -> str:
@@ -93,27 +96,18 @@ def _post_rows() -> list[tuple[str, str, list[str], list[str]]]:
 # --------------------------------------------------------------------------- #
 # LLM 世界生成
 # --------------------------------------------------------------------------- #
-_WORLD_PROMPT = """Create ONE coherent fictional character and 2 recent public posts
-from that character's personal account. This is a shared social world.
+_WORLD_PROMPT = """Create ONE coherent fictional character for a shared social world.
+Write all biography and initial story fields in the character's native language.
+Give them distinct ordinary habits, preferences, boundaries and small goals, not a
+generic helpful or witty personality. Establish zero to three small initial_events
+as an independent story ledger, each with title, description and event_type. Do not
+write public posts. Do not invent real-world news, major experiences or weather.
+Also supply character_life: distinct ordinary concerns and small_goals, each with
+text and explicit visibility public/private, plus public_boundaries. No common template.
+JSON: {"nickname","bio","personality","interests":[],"language","country","city",
+"timezone","occupation","age","gender","character_life":{"concerns":[],"small_goals":[],"public_boundaries":[]},"initial_events":[{"title","description","event_type"}]}.
+"""
 
-Rules:
-- The character has an ordinary daily life, not a generic cheerful helper personality.
-- Describe personality through concrete habits, preferences, boundaries and blind spots.
-  People can be reserved, blunt, distracted, serious or enthusiastic in different contexts.
-  Do not give everyone the same coffee/book/rain identity or constant dry humour.
-- **All fields and posts must be written in the persona's native language** (`language`).
-  Examples: Korean persona -> Korean text; Italian persona -> Italian text.
-- Keep job, age, city/country, bio, interests and the experiences in posts consistent.
-- Each post <= 400 characters. Vary length, subject and form; avoid two matching punchlines.
-  The newest post comes first. Do not mention a time of day or today's weather without
-  supplied context. These posts establish the character's story, not real-world news.
-- interests: 3-4 lowercase english tags (e.g. coffee, running, books) for matching only.
-
-Output JSON only:
-{"nickname","bio","personality","interests":[...],"language":"en|ja|ko|de|es|it|pt|zh",
- "country","city","timezone","occupation","age","gender":"male|female",
- "posts":[{"content","tags":[...]}]}
-""" + "\n" + PUBLIC_POST_STYLE
 
 #: 语言 → 可用声线（保证文字与朗读同语言）
 _VOICE_BY_LANG: dict[str, list[str]] = {
@@ -154,6 +148,8 @@ def _insert_persona(db: Any, persona: dict, posts: list[dict]) -> int:
     import json
     from datetime import datetime, timedelta, timezone
 
+    if world_path() not in ('seed','llm'):
+        raise ValueError('workshop_required')
     pid = f"p_{uuid.uuid4().hex[:10]}"
     now = datetime.now(timezone.utc)
     lang = str(persona.get("language") or "en").strip().lower()
@@ -185,39 +181,20 @@ def _insert_persona(db: Any, persona: dict, posts: list[dict]) -> int:
                 str(persona.get("gender") or "female"),
                 str(persona.get("voice_id") or _VOICE_BY_LANG[lang][0]),
                 "",
-                json.dumps({"generated": "llm"}, ensure_ascii=False),
+                json.dumps({"generated": "llm", "character_life": writing.initial_life_config(persona)}, ensure_ascii=False),
                 "waiting_voice" if os.getenv("SE_VOICE_STRICT", "0").lower() in ("1", "true", "yes") else "active",
                 _now_iso(),
             ),
         )
-        written = 0
-        seen: list[str] = []
-        for index, post in enumerate(posts[:3]):
-            if not isinstance(post, dict):
-                continue
-            content = post_text(post.get("content"))
-            if not content or duplicate_post(content, seen):
-                continue
-            seen.append(content)
-            post_id = f"pp_{uuid.uuid4().hex[:12]}"
-            created = now - timedelta(hours=1 + index * 6 + (written % 5))
-            db.conn.execute(
-                "INSERT INTO persona_posts (id, persona_id, content, media, tags, language,"
-                " visibility, like_count, comment_count, created_at)"
-                " VALUES (?,?,?, '[]', ?, ?, 'public', 0, 0, ?)",
-                (
-                    post_id, pid, content,
-                    json.dumps(_canonical(post.get("tags") or persona.get("interests") or [], 16)),
-                    lang,
-                    created.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
-                ),
-            )
-            written += 1
-    return written
+    persona["id"] = pid
+    writing.establish_initial_events(db, pid, persona.get("initial_events") or [])
+    return 0
 
 
 async def generate_world_llm(db: Any, llm: Any, *, count: int | None = None) -> dict:
     """用 LLM 生成整个世界（人物 + 动态）。失败自动回落预置语料。"""
+    if world_path() not in ('seed','llm'):
+        return world_status(db)
     total = int(count or os.getenv("SE_WORLD_PERSONAS", "8") or 8)
     total = max(1, min(total, 16))
     created_personas = 0
@@ -238,7 +215,7 @@ async def generate_world_llm(db: Any, llm: Any, *, count: int | None = None) -> 
                 llm,
                 [{"role": "system", "content": _WORLD_PROMPT},
                  {"role": "user", "content": f"Create persona #{index + 1} of {total}."}],
-                schema_hint='{"nickname","bio","personality","interests":[],"posts":[{"content","tags":[]}]}',
+                schema_hint='{"nickname","bio","personality","interests":[],"initial_events":[{"title","description","event_type"}]}',
                 fallback=lambda: {},
                 temperature=1.0,
                 max_tokens=900,
@@ -250,12 +227,15 @@ async def generate_world_llm(db: Any, llm: Any, *, count: int | None = None) -> 
             if lang not in _VOICE_BY_LANG:
                 lang, gender = "en", "female"
             data["language"] = lang
+            from app.v3 import persona_bios
+            data=await persona_bios.fill(db,llm,data)
             voices = _VOICE_BY_LANG[lang]
             data.setdefault("voice_id", voices[index % len(voices)])
             posts = data.get("posts") or []
             if not isinstance(posts, list):
                 posts = []
-            created_posts += _insert_persona(db, data, posts)
+            _insert_persona(db, data, [])
+            created_posts += await writing.publish_initial_events(db, llm, data)
             created_personas += 1
         except Exception as exc:  # noqa: BLE001 - 单个失败不影响整体
             log.warning("世界生成第 %d 个人物失败: %s", index + 1, exc)
@@ -289,6 +269,11 @@ async def ensure_world(db: Any, llm: Any) -> dict:
       （语料升级，例如把英文世界升级为多语言世界，不会重复插入）
     - 来源是 LLM → 保持原样，不覆盖
     """
+    if world_path() not in ('seed','llm'):
+        with db._lock, db.conn:
+            db.conn.execute("UPDATE personas SET lifecycle='permanent',expires_at='' WHERE lifecycle IN ('guest','adopted','')")
+            db.conn.execute("DELETE FROM v3_meta WHERE key LIKE 'daily_batch:%'")
+        return world_status(db)
     status = world_status(db)
     if status["personas"] > 0:
         if status["source"] == "seed":

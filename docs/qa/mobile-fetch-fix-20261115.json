@@ -1,0 +1,35 @@
+{
+  "date": "2026-11-15",
+  "symptom": "Failed to fetch during packaged Android startup/session restore",
+  "root_cause": "Credentialed WebView fetch from https://localhost was not allowed by the API CORS credential policy",
+  "reproduction": {
+    "apk_version": "4.4.1/441",
+    "origin": "https://localhost",
+    "transport": "Actual Android WebView CapacitorWebFetch (browser fetch), credentials include",
+    "before": "TypeError: Failed to fetch; identical request with credentials omit returned 200",
+    "after": {
+      "/api/v3/auth/config": 200,
+      "/api/v3/auth/identity_with_invalid_diagnostic_token": 401,
+      "/api/v3/client/bootstrap_with_invalid_diagnostic_token": 401
+    },
+    "note": "Readable 401 confirms the browser reaches the authentication API; no real user's login or private bootstrap was used"
+  },
+  "fix": {
+    "file": "backend/app/main.py",
+    "allow_credentials": true,
+    "origins": "Explicit configured origins and https://localhost; wildcard excluded",
+    "expose_headers": ["Retry-After", "Content-Range", "Accept-Ranges", "Content-Length"],
+    "deployed": true,
+    "backup": "/root/deploy-backup/cors-20261115-001534",
+    "sha256": "73761c1ce4d365decad17550025ffd8ddfcabfc35d9732e51270a89e88216601"
+  },
+  "validation": {
+    "related_tests_passed": 79,
+    "allowed_preflight": 200,
+    "unknown_origin_preflight": 400,
+    "credentialed_webview_fetch": "passed",
+    "webview_startup_login_page": "visible after reload",
+    "webview_startup_failed_to_fetch_visible": false,
+    "apk_reinstallation_required": false
+  }
+}

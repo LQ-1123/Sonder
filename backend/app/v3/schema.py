@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+from app.v3.role_policy import legacy_creation_enabled
+
 import asyncio
 import os
 import sqlite3
@@ -260,6 +262,8 @@ CREATE TABLE IF NOT EXISTS social_event_attempts (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_attempts_user ON social_event_attempts(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attempts_generation_time ON social_event_attempts(created_at)
+WHERE event_type IN ('generation:comment','generation:friend_request');
 
 CREATE TABLE IF NOT EXISTS v3_meta (
     key TEXT PRIMARY KEY,
@@ -540,6 +544,8 @@ def ensure_schema(db: Any, *, seed: bool = True) -> None:
         db.conn.executescript(DDL)
         from app.v3.account_archive import ensure_archive_schema
         ensure_archive_schema(db)
+        from app.v3.character_memory import ensure_tables as ensure_character_memory_tables
+        ensure_character_memory_tables(db)
         # 轻量迁移：给老的 persona_posts 补 language 列（决定朗读声线）
         cols = {
             row[1]
@@ -646,8 +652,8 @@ def ensure_schema(db: Any, *, seed: bool = True) -> None:
         # 而新表默认是 'permanent'。统一一下，否则「常驻人物」过滤器找不到人。
         try:
             cur = db.conn.execute(
-                "UPDATE personas SET lifecycle='permanent'"
-                " WHERE COALESCE(lifecycle, '') = ''"
+                "UPDATE personas SET lifecycle='permanent',expires_at=''"
+                " WHERE COALESCE(lifecycle, '') IN ('','guest','adopted')"
             )
             if cur.rowcount:
                 log.info("migrated personas: %d 行 lifecycle '' → permanent", cur.rowcount)
@@ -667,6 +673,8 @@ def seed_if_needed(db: Any, *, force: bool = False) -> int:
 
     返回**新增**的 post 条数（0 表示没有新行）。
     """
+    if not legacy_creation_enabled():
+        return 0
     with db._lock, db.conn:  # noqa: SLF001
         row = db.conn.execute(
             "SELECT value FROM v3_meta WHERE key=?", (SEED_KEY,)
@@ -685,19 +693,7 @@ def seed_if_needed(db: Any, *, force: bool = False) -> int:
                 " bio, personality, interests, language, country, city, timezone, occupation,"
                 " age, gender, voice_id, archetype_id, ai_config, status, created_at, speech_dna)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-                " ON CONFLICT(id) DO UPDATE SET nickname=excluded.nickname,"
-                " avatar=excluded.avatar, avatar_seed=excluded.avatar_seed,"
-                " avatar_style=excluded.avatar_style,"
-                " bio=excluded.bio, personality=excluded.personality, interests=excluded.interests,"
-                " language=excluded.language, country=excluded.country, city=excluded.city,"
-                " timezone=excluded.timezone, occupation=excluded.occupation, age=excluded.age,"
-                " gender=excluded.gender,"
-                " voice_id=CASE WHEN personas.voice_id<>'' THEN personas.voice_id ELSE excluded.voice_id END,"
-                " archetype_id=excluded.archetype_id, ai_config=excluded.ai_config,"
-                " status=personas.status,"
-                # DNA 只在语料提供了非空值时才覆盖，保护已生成/已调优的旧数据
-                " speech_dna=CASE WHEN excluded.speech_dna NOT IN ('', '{}')"
-                " THEN excluded.speech_dna ELSE personas.speech_dna END",
+                " ON CONFLICT(id) DO NOTHING",
                 (
                     p["id"], p["nickname"], "", p.get("avatar_seed", ""), "avataaars",
                     p["bio"], p["personality"],
@@ -721,12 +717,6 @@ def seed_if_needed(db: Any, *, force: bool = False) -> int:
                 (str(p.get("language") or "en") for p in PERSONAS if p["id"] == pid), "en"
             )
             if post_id in existing:
-                # 已存在：刷新文案/标签/媒体/语言（保留原时间线），用于语料升级
-                db.conn.execute(
-                    "UPDATE persona_posts SET persona_id=?, content=?, media=?, tags=?, language=?"
-                    " WHERE id=?",
-                    (pid, content, _json(media), _json(tags), persona_lang, post_id),
-                )
                 continue
             db.conn.execute(
                 "INSERT INTO persona_posts (id, persona_id, content, media, tags, language,"

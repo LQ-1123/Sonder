@@ -30,6 +30,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AdminApiError, apiDelete, apiGet, apiPost, apiPut, withQuery } from "../api";
 import { adminKeys } from "../queryKeys";
 import { extractTavernStyleCandidates, type TavernStyleCandidate } from "../promptStyleImport";
+import PlatformPromptCard from "./PlatformPromptCard";
 import {
   Badge,
   Button,
@@ -434,7 +435,7 @@ export default function PromptSection() {
       apiPut<{ ok?: boolean; issues?: string[]; saved?: number }>("/api/admin/prompt/overrides", {
         persona_id: activePersonaId,
         mode,
-        modules: overrideDiff.save,
+        modules: Object.fromEntries(Object.entries({...modulesQuery.data?.saved,...overrideDiff.save}).filter(([key])=>!overrideDiff.remove.includes(key))),
       }),
     onSuccess: (data) => {
       if (data?.ok === false) {
@@ -644,6 +645,7 @@ export default function PromptSection() {
 
   return (
     <section className="admin-section">
+      <PlatformPromptCard />
       <ToastStack toasts={toasts} />
 
       <div className="admin-section-head">

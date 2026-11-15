@@ -48,7 +48,6 @@ import { DiscoverIndex } from "./components/DiscoverIndex";
 import { NotesPane } from "./components/NotesPane";
 import { MePane } from "./components/MePane";
 import { SettingsPane } from "./components/SettingsPane";
-import { RequestsPane } from "./components/RequestsPane";
 import { EmptyState } from "./components/EmptyState";
 import { FeedView } from "./v3/FeedView";
 import { EventsView } from "./v3/EventsView";
@@ -220,7 +219,7 @@ function Shell() {
       case "contact":
         return <ContactDetailPane friendId={route.friendId} onBack={back} navigate={navigate} />;
       case "requests":
-        return <RequestsPane navigate={navigate} />;
+        return <EventsView navigate={navigate} />;
       case "discover":
         /* 手机：发现 = 二级菜单（动态 / 偶遇 / 通知）；桌面：左列菜单 + 右侧动态 */
         return <FeedView navigate={navigate} />;
@@ -342,7 +341,7 @@ function Shell() {
                 style={mobile ? undefined : { width: effListW, flex: "none" }}
               >
                 {section === "contacts" ? (
-                  <ContactsList route={route} navigate={navigate} requestsCount={requests.length} />
+                  <ContactsList route={route} navigate={navigate} />
                 ) : section === "discover" ? (
                   <DiscoverIndex
                     active={
@@ -379,7 +378,7 @@ function Shell() {
           <nav className="w4-tabbar w4-only-mobile" aria-label="主导航">
             {TAB_ITEMS.map((t) => {
               const badge =
-                t.key === "chats" ? unread : t.key === "contacts" ? requests.length : 0;
+                t.key === "chats" ? unread : t.key === "discover" ? requests.length : 0;
               const isDot = false;
               return (
                 <button

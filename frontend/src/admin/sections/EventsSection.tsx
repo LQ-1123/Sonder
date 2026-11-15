@@ -25,6 +25,7 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import WorldEventsSection from "./WorldEventsSection";
 
 import { AdminApiError, apiDelete, apiGet, apiPost, apiPut, withQuery } from "../api";
 import { adminKeys } from "../queryKeys";
@@ -133,7 +134,7 @@ interface EventsLexiconPayload {
   data?: { types?: Record<string, EventTypeSpec> };
 }
 
-type SectionTab = "persona" | "pool";
+type SectionTab = "persona" | "pool" | "world";
 
 const PAGE_SIZE = 20;
 const PREVIEW_LIMIT = 12;
@@ -502,7 +503,7 @@ export default function EventsSection() {
   const queryClient = useQueryClient();
   const { toasts, push } = useToasts();
 
-  const [tab, setTab] = useState<SectionTab>("persona");
+  const [tab, setTab] = useState<SectionTab>("world");
 
   /* ------------------------------ 角色事件 ------------------------------ */
 
@@ -890,15 +891,15 @@ export default function EventsSection() {
         <div>
           <h1 className="admin-section-title">事件</h1>
           <p className="admin-section-desc">
-            左边是角色身上真实发生过的生活事件，可以筛选回看、也可以手动补一条；
-            右边是「公共事件池」——写一条世界里的事件，让角色按契合度来领。
-            点「预演谁会领」会拿到一份<strong>不写库</strong>的评分排序，并逐项拆开告诉你为什么是 TA。
+            世界事件会按主题匹配角色，形成知情记忆，并在指定时间段内获取现实进展。
+            角色事件保留个人经历；旧公共事件池保留历史领取记录。
           </p>
         </div>
         <div className="admin-section-actions">
           <Button
             onClick={() => {
-              if (tab === "persona") void eventsQuery.refetch();
+              if (tab === "world") void queryClient.invalidateQueries({ queryKey: ["admin", "world-events"] });
+              else if (tab === "persona") void eventsQuery.refetch();
               else void poolQuery.refetch();
             }}
             disabled={eventsQuery.isFetching || poolQuery.isFetching}
@@ -913,18 +914,19 @@ export default function EventsSection() {
           value={tab}
           onChange={setTab}
           options={[
+            { value: "world", label: "世界事件" },
             { value: "persona", label: "角色事件" },
-            { value: "pool", label: "公共事件池" },
+            { value: "pool", label: "旧公共事件池" },
           ]}
         />
         <span className="admin-muted">
-          {tab === "persona"
+          {tab === "world" ? "知道世界发生了什么，不等于角色亲身到场" : tab === "persona"
             ? "角色事件的读写走 persona_events"
             : "公共池的「预演」只做评分，不会写库；「领取」才真正落库"}
         </span>
       </div>
 
-      {tab === "persona" ? (
+      {tab === "world" ? <WorldEventsSection /> : tab === "persona" ? (
         <>
           <div className="admin-card">
             <div className="admin-card-head">

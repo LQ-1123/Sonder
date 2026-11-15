@@ -1,6 +1,6 @@
 # Sonder 宣传页
 
-当前 GitHub 版本为 [v4.4.0](https://github.com/LQ-1123/speakeasy/releases/tag/v4.4.0)，该渠道与服务器宣传页、下载目录及 `/api/app/latest` 独立。本文的 4.3.1 线上观察属于 **2026-11-13 历史快照**；本次 GitHub 发布不表示宣传页已经更新。当前安装请以 GitHub Release 的 APK 与校验信息为准，渠道说明见 [APP_UPDATE.md](APP_UPDATE.md)。
+2026-11-14 已将服务器宣传页的版本、下载按钮、复制链接和二维码更新为 **4.4.1 / 441**，下载 [4.4.1 APK](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.4.1-441.apk)，与 `/api/app/latest` 一致。独立 GitHub 渠道仍为 [v4.4.0](https://github.com/LQ-1123/speakeasy/releases/tag/v4.4.0)。本文下方 4.3.1 观察保留为 **2026-11-13 历史快照**；本次更新结果见 [APK 验证记录](qa/apk-4.4.1-validation.json)，渠道说明见 [APP_UPDATE.md](APP_UPDATE.md)。
 
 宣传页源码：`frontend/public/hello/`。纯 HTML、CSS、JavaScript，无额外依赖；所有图片、截图、二维码都随页面提供，不请求第三方字体或图片服务。
 

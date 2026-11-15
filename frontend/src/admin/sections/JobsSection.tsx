@@ -43,6 +43,8 @@ const STATUS_TONE: Record<string, "success" | "error" | "warn" | "info" | undefi
 const KIND_LABEL: Record<string, string> = {
   world: "世界初始化",
   daily_world: "每日世界",
+  role_schedules: "角色当日日程",
+  content_generate: "动态草稿生成",
   life_events: "生活事件",
   persona_dna: "角色 DNA",
   voice_readiness: "音色就绪",
@@ -116,6 +118,10 @@ export default function JobsSection() {
   });
 
   const kinds = kindsQuery.data?.kinds ?? [];
+  const changeJob=async(id:string,action:"cancel"|"retry")=>{
+    try{const result=await apiPost<{ok:boolean}>(`/api/admin/jobs/${id}/${action}`);if(!result.ok)throw new Error("任务状态已变更，请刷新");await listQuery.refetch();push(action==="cancel"?"已取消任务，正在执行的请求结束后停止后续阶段":"已重新排队");}
+    catch(cause){push(String(cause),"error");}
+  };
 
   return (
     <section className="admin-section">
@@ -171,6 +177,7 @@ export default function JobsSection() {
             { value: "running", label: "运行中" },
             { value: "failed", label: "失败" },
             { value: "done", label: "完成" },
+            { value: "cancelled", label: "已取消" },
           ]}
         />
       </div>
@@ -191,6 +198,7 @@ export default function JobsSection() {
         <>
           <Table<JobRow>
             columns={[
+              {key:"actions",header:"操作",render:row=><div className="admin-row">{["queued","retry","running"].includes(row.status)?<Button size="sm" onClick={()=>void changeJob(row.id,"cancel")}>取消</Button>:null}{["failed","retry"].includes(row.status)?<Button size="sm" onClick={()=>void changeJob(row.id,"retry")}>重试</Button>:null}</div>},
               {
                 key: "kind",
                 header: "任务类型",

@@ -138,6 +138,34 @@ class DeviceIn(BaseModel):
     enabled: bool = True
 
 
+class TelemetryIn(BaseModel):
+    device_id: str = Field(min_length=8, max_length=128, pattern=r'^[A-Za-z0-9_:-]+$')
+    platform: Literal['android', 'ios', 'web', 'unknown'] = 'unknown'
+    app_version: str = Field(default='unknown', min_length=1, max_length=60, pattern=r'^[A-Za-z0-9._+() -]+$')
+    notification_permission: Literal['granted', 'denied', 'default', 'unknown'] = 'unknown'
+
+
+@router.post('/telemetry')
+async def telemetry(body: TelemetryIn, request: Request):
+    user = await require_user(request)
+    from app.v3 import engagement
+    await asyncio.to_thread(engagement.save_device, request.app.state.v2.db, user, **body.model_dump())
+    return {'ok': True}
+
+
+class ReadingIn(BaseModel):
+    session_id: str = Field(min_length=8, max_length=100, pattern=r'^[A-Za-z0-9_:-]+$')
+    active: bool
+
+
+@router.post('/engagement/feed')
+async def reading(body: ReadingIn, request: Request):
+    user = await require_user(request)
+    from app.v3 import engagement
+    result = await asyncio.to_thread(engagement.feed_tick, request.app.state.v2.db, user, body.session_id, active=body.active)
+    return {'ok': True, **result}
+
+
 @router.post('/devices')
 async def register_device(body: DeviceIn, request: Request):
     user = await require_user(request)
@@ -156,7 +184,13 @@ async def register_device(body: DeviceIn, request: Request):
                 release_revoked_devices(db)
             existing = db.conn.execute('SELECT user_id FROM client_devices WHERE registration_id=?', (body.registration_id,)).fetchone()
             if existing and existing[0] != user:
-                raise HTTPException(409, '设备已绑定其他身份')
+                if not (email_code_auth_enabled() and session is not None):
+                    raise HTTPException(409, '设备已绑定其他身份')
+                # registration_id 是这台手机的物理标识：同一台手机换了账号登录
+                # （旧账号没登出、或是 4.2 之前的匿名身份绑定）时，推送通道跟随
+                # 当前有效登录会话接管，否则新账号永远撞 409、后端看不到设备。
+                db.conn.execute('DELETE FROM client_devices WHERE registration_id=?', (body.registration_id,))
+                db.conn.execute('DELETE FROM client_device_sessions WHERE registration_id=?', (body.registration_id,))
             db.conn.execute('INSERT INTO client_devices VALUES (?,?,?,?,?,?) ON CONFLICT(registration_id) DO UPDATE SET enabled=excluded.enabled,vendor=excluded.vendor,updated_at=excluded.updated_at',
                             (body.registration_id,user,body.platform,body.vendor,int(body.enabled),time.time()))
             if session:

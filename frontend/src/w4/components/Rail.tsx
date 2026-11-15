@@ -46,13 +46,13 @@ export function Rail({
       label: "通讯录",
       icon: <UsersRound size={22} strokeWidth={1.7} />,
       route: { name: "contacts" },
-      badge: requests,
     },
     {
       key: "discover",
       label: "发现",
       icon: <Compass size={22} strokeWidth={1.7} />,
       route: { name: "discover" },
+      badge: requests,
     },
   ];
 

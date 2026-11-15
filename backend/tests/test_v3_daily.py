@@ -21,7 +21,6 @@ if str(BACKEND) not in sys.path:
 from app.v2.db import DB  # noqa: E402
 from app.v3.daily_world import (  # noqa: E402
     DAILY_PERSONAS,
-    POSTS_PER_PERSONA,
     daily_status,
     generate_daily,
     iso,
@@ -86,30 +85,47 @@ def test_fallback_persona_matches_language():
 
 
 def test_generate_daily_is_idempotent(daily_db):
+    def _contents() -> list[str]:
+        rows = daily_db.conn.execute(
+            "SELECT content FROM persona_posts WHERE persona_id LIKE 'p_%'"
+        ).fetchall()
+        return [str(row["content"]) for row in rows]
+
     first = asyncio.run(generate_daily(daily_db, None, day="2026-11-06"))
     assert first["skipped"] is False
     assert first["personas"] == DAILY_PERSONAS
-    assert first["posts"] == DAILY_PERSONAS * POSTS_PER_PERSONA
 
     guests = daily_db.conn.execute(
         "SELECT * FROM personas WHERE lifecycle='guest'"
     ).fetchall()
     assert len(guests) == DAILY_PERSONAS
     assert all(row["expires_at"] for row in guests)
-    posts = daily_db.conn.execute(
-        "SELECT * FROM persona_posts WHERE persona_id LIKE 'p_%'"
-    ).fetchall()
-    assert len(posts) == DAILY_PERSONAS * POSTS_PER_PERSONA
-    assert all(row["expires_at"] for row in posts)
+    # 不变量：人物动态内容不允许重复（模板兜底人物共用小池子，重复会被写入端去重）
+    contents = _contents()
+    assert contents == []  # No model: no automatic filler posts.
+    assert len({c.strip().casefold() for c in contents}) == len(contents)
+    assert all(row["expires_at"] for row in daily_db.conn.execute(
+        "SELECT expires_at FROM persona_posts WHERE persona_id LIKE 'p_%'"
+    ).fetchall())
 
     again = asyncio.run(generate_daily(daily_db, None, day="2026-11-06"))
     assert again["skipped"] is True
+    assert len(_contents()) == len(contents)
     status = daily_status(daily_db)
-    assert status["visible_posts"] >= DAILY_PERSONAS * POSTS_PER_PERSONA
+    assert status["visible_posts"] >= len(contents)
+
+
+def stored_public_posts(db):
+    """Existing content is fixture data; lifecycle behavior does not need a writer."""
+    with db._lock, db.conn:
+        for n, row in enumerate(db.conn.execute("SELECT id,language,expires_at FROM personas").fetchall()):
+            db.conn.execute("INSERT INTO persona_posts(id,persona_id,content,language,created_at,expires_at) VALUES(?,?,?,?,?,?)",
+                            (f"pp_existing_{n}", row["id"], f"Stored update {n}", row["language"], iso(now_local()), row["expires_at"]))
 
 
 def test_cleanup_keeps_interacted_and_recycles_guests(daily_db):
     asyncio.run(generate_daily(daily_db, None, day="2026-11-06"))
+    stored_public_posts(daily_db)
     posts = daily_db.conn.execute("SELECT * FROM persona_posts").fetchall()
     keep = posts[0]
     drop = posts[1]
@@ -138,8 +154,23 @@ def test_cleanup_keeps_interacted_and_recycles_guests(daily_db):
 
 
 def test_feed_hides_expired_posts_and_pages_by_10(daily_db, tmp_path):
-    # 用「今天」生成，避免跨天后 daily_status 的 generated 断言受日期影响
+    # 用「今天」生成，避免跨天后 daily_status 的 generated 断言受日期影响。
+    # 兜底模板池有跨人物去重，生成结果不足一页时手动补足独立内容。
     asyncio.run(generate_daily(daily_db, None))
+    stored_public_posts(daily_db)
+    with daily_db._lock, daily_db.conn:
+        sample = daily_db.conn.execute(
+            "SELECT persona_id, visibility, language, expires_at FROM persona_posts LIMIT 1"
+        ).fetchone()
+        for n in range(12):
+            daily_db.conn.execute(
+                "INSERT OR IGNORE INTO persona_posts (id, persona_id, content, media, tags, language,"
+                " visibility, like_count, comment_count, created_at, expires_at)"
+                " VALUES (?,?,?, '[]', '[]', ?, ?, 0, 0, ?, ?)",
+                (f"pp_extra_{n:02d}", str(sample["persona_id"]), f"unique feed filler {n}",
+                 str(sample["language"]), str(sample["visibility"]),
+                 iso(now_local()), str(sample["expires_at"])),
+            )
     app, _service = _make_app(daily_db, tmp_path)
     with TestClient(app) as client:
         headers = _register(client, "device_daily_feed")

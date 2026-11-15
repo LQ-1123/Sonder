@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.v3.role_policy import legacy_creation_enabled
+
 import os
 import sqlite3
 from datetime import timedelta

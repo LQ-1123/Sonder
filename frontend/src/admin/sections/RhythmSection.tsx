@@ -22,6 +22,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { AdminApiError, apiGet, apiPost, apiPut } from "../api";
 import { adminKeys } from "../queryKeys";
+import { PublicationControls } from "./PublicationControls";
 import {
   Badge,
   Button,
@@ -535,6 +536,7 @@ export default function RhythmSection() {
       </div>
 
       {issues.length ? <ErrorState title="校验未通过，未写入磁盘" issues={issues} /> : null}
+      <PublicationControls />
 
       <div className="admin-card">
         <div className="admin-card-head">

@@ -35,6 +35,17 @@ def is_archived(db: Any, user_id: str) -> bool:
 
 
 def user_is_available(db: Any, user_id: str) -> bool:
+    from app.v3.account_deletion import is_deleted
+    if is_deleted(db, user_id):
+        return False
+    try:
+        from app.v3.email_guard import is_banned
+        with db._lock:
+            account=db.conn.execute("SELECT email,status FROM v3_accounts WHERE user_id=?",(user_id,)).fetchone()
+            if account and (account['status']!='active' or is_banned(db.conn,account['email'])):
+                return False
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):raise
     if is_archived(db, user_id):
         return False
     from app.v3.auth_policy import email_code_auth_enabled

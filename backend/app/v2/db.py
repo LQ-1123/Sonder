@@ -21,6 +21,7 @@ import os
 import sqlite3
 import threading
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
@@ -841,6 +842,7 @@ class DB:
         audio_status: str = "",
         audio_error: str = "",
         reply_to_message_id: str = "",
+        commit: bool = True,
     ) -> dict:
         mid = _uuid()
         row = {
@@ -863,7 +865,7 @@ class DB:
         }
         cols = list(row)
         verb = "INSERT OR IGNORE" if client_message_id else "INSERT"
-        with self._lock, self.conn:
+        with self._lock, (self.conn if commit else nullcontext()):
             cursor = self.conn.execute(
                 f"{verb} INTO messages ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
                 tuple(row[c] for c in cols),
@@ -973,9 +975,11 @@ class DB:
         mood_tag: str = "",
         local_time_str: str = "",
         feed_date: str = "",
+        *,
+        commit: bool = True,
     ) -> dict:
         mid = _uuid()
-        with self._lock, self.conn:
+        with self._lock, (self.conn if commit else nullcontext()):
             self.conn.execute(
                 "INSERT INTO moments (id, friend_id, content, mood_tag, local_time_str, feed_date, is_replied, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, 0, ?)",

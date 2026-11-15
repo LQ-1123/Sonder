@@ -29,6 +29,11 @@ os.environ.setdefault("SE_EMAIL_CODE_AUTH", "0")
 # 需要真图的用例请显式 monkeypatch.setenv("SE_MEDIA_ENABLED", "1")。
 os.environ.setdefault("SE_MEDIA_ENABLED", "0")
 
+# Historical offline fixtures explicitly populate synthetic seed identities.
+# Production defaults to workshop-only; new workshop regressions override this.
+os.environ.setdefault("SE_WORLD_GEN", "seed")
+os.environ.setdefault("SE_ALLOW_LEGACY_ROLE_CREATION", "1")
+
 # 历史测试会直接调用客户端 /api/v2/settings/*（产品上已锁死，只允许管理端改）。
 # 测试环境放开编辑权限；管理端的锁定行为由 test_admin_config.py 显式验证。
 os.environ.setdefault("ALLOW_KEY_EDIT", "1")
@@ -44,6 +49,9 @@ os.environ.setdefault("STT_BACKEND", "mock")
 os.environ.setdefault("TTS_BACKEND", "tone")
 os.environ.setdefault("VAD_BACKEND", "energy")
 os.environ.setdefault("LLM_API_KEY", "")
+# Offline fixtures explicitly request demo replies; production defaults to 503
+# when a missing credential would otherwise silently switch to mock content.
+os.environ.setdefault("SE_CHARACTER_OFFLINE_DEMO", "1")
 os.environ.setdefault("TTS_PREWARM", "false")
 
 

@@ -1443,7 +1443,14 @@ def add_event(db: Any, event: dict) -> tuple[str, bool]:
     sql = f"INSERT INTO persona_events ({', '.join(_EVENT_COLUMNS)}) VALUES ({placeholders})"
     try:
         with db._lock, db.conn:  # noqa: SLF001
+            existing = _id_by_dedupe(db, row["dedupe_key"])
+            if existing:
+                return existing, False
+            from app.v3.character_memory import thread_reference_allowed, update_thread_for_event
+            if not thread_reference_allowed(db, row["persona_id"], row["metadata"], new=True):
+                return "", False
             db.conn.execute(sql, tuple(row[key] for key in _EVENT_COLUMNS))
+            update_thread_for_event(db, row, event_id=row["id"], now=row["updated_at"])
         return row["id"], True
     except sqlite3.IntegrityError:
         existing = _id_by_dedupe(db, row["dedupe_key"])
@@ -1639,6 +1646,8 @@ def refresh_statuses(db: Any, *, now: Any = None) -> int:
                 event["event_status"] = "completed"  # 本次迁移的目标状态：足量变化
                 _apply_completion_emotion(db, event, now_iso=now_iso)
                 _apply_completion_relationships(db, event, now_iso=now_iso)
+                from app.v3.character_memory import update_thread_for_event
+                update_thread_for_event(db, event, event_id=str(row["id"]), now=now_dt)
     except sqlite3.Error as exc:
         log.warning("refresh_statuses 失败（忽略）: %s", exc)
     return changed
@@ -2012,6 +2021,15 @@ People they actually know (participants may ONLY be these ids, or an empty list)
 Their recent life (background continuity, not today's new events):
 {recent_life}
 
+Shared ordinary details already said (respect their dates and expiry):
+{shared_facts}
+
+Unfinished life threads (owned by this character; continue one with a small step):
+{open_threads}
+
+Configured concerns, small goals and public boundaries:
+{character_life}
+
 Write {max_events} event(s) at most, and only events worth telling a friend about.
 Allowed event_type values: {types}
 Rules:
@@ -2038,11 +2056,18 @@ Rules:
 9. Biography, location and existing relationships are constraints. Interest in a topic
    is not a credential or an experience. Never turn an article, image or trend into
    something this persona personally witnessed or photographed.
+10. Prefer a modest next step on a recent unfinished thread or configured small goal.
+    Set thread_id to an exact owned thread id and continuation to progressed,
+    resolved or abandoned. For a genuinely new small thread, use a new thread_id
+    with continuation open and a short thread_title. A resolved/abandoned thread
+    stays closed. Never turn a user's private chat details into this shared life.
+    These are plans until their event window actually ends; do not claim future
+    progress has already happened. Do not invent major biography changes.
 
 Output JSON only:
 {{"events":[{{"event_type":"achievement","title":"...","description":"...",
  "start_time":"HH:MM","end_time":"HH:MM","participants":[],"location":"...",
- "visibility":"private"}}]}}
+ "visibility":"private","thread_id":"...","continuation":"progressed"}}]}}
 """
 
 #: LLM 没给时间时的兜底时长（分钟）
@@ -2058,7 +2083,7 @@ _FALLBACK_START_HOURS: tuple[int, ...] = (9, 11, 14, 16, 19, 20)
 
 def _narrative_prompt(
     persona: dict, day: str, acquaintances: list[dict], blocks: list[dict], max_events: int,
-    *, recent_events: list[dict] | None = None,
+    *, recent_events: list[dict] | None = None, shared_context: dict | None = None,
 ) -> str:
     routine = "\n".join(
         f"- {block.get('start')}-{block.get('end')} {block.get('label')}"
@@ -2083,6 +2108,8 @@ def _narrative_prompt(
     people = "\n".join(_person_line(item) for item in acquaintances) or (
         "- (nobody listed: participants must be an empty list)"
     )
+    from app.v3.character_memory import life_config
+    shared = shared_context or {}
     return _NARRATIVE_PROMPT.format(
         nickname=_clip(persona.get("nickname") or "someone", 40),
         age=persona.get("age") or 27,
@@ -2102,6 +2129,9 @@ def _narrative_prompt(
             for event in (recent_events or [])[:6]
             if event.get("event_status") != "cancelled"
         ) or "- (no recorded recent events; do not invent a past history)",
+        shared_facts=json.dumps(shared.get("facts", []), ensure_ascii=False),
+        open_threads=json.dumps(shared.get("threads", []), ensure_ascii=False),
+        character_life=json.dumps(life_config(persona), ensure_ascii=False),
         max_events=max(1, int(max_events)),
         types=", ".join(NARRATIVE_EVENT_TYPES),
     )
@@ -2155,6 +2185,7 @@ def _coerce_narrative_event(
     acquaintances: list[dict],
     *,
     rng: random.Random | None = None,
+    db: Any = None,
 ) -> dict | None:
     """把 LLM 返回的一条原始事件校验/规范成事件 dict；不可用返回 None。
 
@@ -2235,6 +2266,35 @@ def _coerce_narrative_event(
         visibility = "public" if event_type in public_types else "private"
     # 地点只认 LLM 明确给出的具体地点；不拿城市名兜底（否则 prompt 里会出现 "at Lisbon"）
     location = _clip(raw.get("location") or "", 120)
+    thread_meta = _as_dict(raw.get("metadata"))
+    thread_id = _clip(raw.get("thread_id") or thread_meta.get("thread_id") or "", 120)
+    continuation = str(raw.get("continuation") or thread_meta.get("continuation") or "").lower().strip()
+    thread_fields = {}
+    if thread_id:
+        # Existing references keep their exact IDs so the ownership check can
+        # reject foreign/closed threads. Only genuinely new labels receive a
+        # server-controlled namespace; two characters can both start "shelf".
+        existing_thread = None
+        if db is not None and continuation in {"open", "active"}:
+            try:
+                with db._lock:
+                    existing_thread = db.conn.execute(
+                        "SELECT id FROM character_life_threads WHERE id=?", (thread_id,),
+                    ).fetchone()
+            except sqlite3.Error:
+                pass
+        if continuation in {"open", "active"} and existing_thread is None:
+            namespace = f"ct_{hashlib.sha256(pid.encode('utf-8')).hexdigest()[:12]}:"
+            if not thread_id.startswith(namespace):
+                suffix = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()[:8]
+                thread_id = f"{namespace}{_slug(thread_id, limit=64)}-{suffix}"
+        thread_fields = {
+            "thread_id": thread_id,
+            "continuation": continuation or "progressed",
+            "thread_title": _clip(raw.get("thread_title") or thread_meta.get("thread_title") or title, 160),
+        }
+    elif continuation:
+        return None
 
     return {
         "persona_id": pid,
@@ -2255,6 +2315,7 @@ def _coerce_narrative_event(
             "generated_by": "llm",
             "participant_names": names,
             "index": index,
+            **thread_fields,
         },
         "dedupe_key": f"{pid}:{event_type}:{day}:{index}",
         "day": str(day),
@@ -2321,7 +2382,13 @@ async def generate_narrative_events(
         limit = 2
 
     recent = _recent_narrative_context(db, pid, str(day), tz_name)
-    prompt = _narrative_prompt(persona, str(day), acquaintances, blocks, limit, recent_events=recent)
+    from app.v3.character_memory import context_for, thread_reference_allowed
+    # This planner creates the character's own private life, before any public
+    # sharing decision. Empty user scope excludes all user/relationship memories
+    # while retaining the character's unresolved private life threads.
+    shared = context_for(db, pid, now=_now_utc())
+    prompt = _narrative_prompt(persona, str(day), acquaintances, blocks, limit,
+                               recent_events=recent, shared_context=shared)
     from app.v2.llm_json import complete_json_safe  # noqa: PLC0415 - 避免循环依赖
 
     try:
@@ -2330,12 +2397,14 @@ async def generate_narrative_events(
             [{"role": "user", "content": prompt}],
             schema_hint=(
                 '{"events":[{"event_type","title","description","start_time",'
-                '"end_time","participants","location","visibility"}]}'
+                '"end_time","participants","location","visibility","thread_id","continuation"}]}'
             ),
             fallback=None,
             temperature=0.9,
             max_tokens=900,
         )
+    except __import__('app.v3.content_budget',fromlist=['BudgetExhausted']).BudgetExhausted:
+        raise
     except Exception as exc:  # noqa: BLE001 - LLM 失败 = 没有叙事事件，不是错误
         log.debug("叙事事件生成失败（回落到规则事件）: %s", exc)
         return []
@@ -2349,8 +2418,10 @@ async def generate_narrative_events(
     existing = _events_on_day(db, str(day), [pid] + [item["id"] for item in acquaintances])
     accepted: list[dict] = []
     for index, raw in enumerate(raw_events[:limit], start=1):
-        event = _coerce_narrative_event(raw, persona, str(day), index, acquaintances, rng=rng)
+        event = _coerce_narrative_event(raw, persona, str(day), index, acquaintances, rng=rng, db=db)
         if event is None:
+            continue
+        if not thread_reference_allowed(db, pid, event.get("metadata"), new=True):
             continue
         pool = [
             item for item in (existing + accepted)
@@ -2515,6 +2586,8 @@ async def generate_day_events(
                     if NARRATIVE_EVENTS_PER_DAY_DEFAULT > 0
                     else []
                 )
+            except __import__('app.v3.content_budget',fromlist=['BudgetExhausted']).BudgetExhausted:
+                raise
             except Exception as exc:  # noqa: BLE001 - 静默回落规则事件
                 log.debug("叙事事件异常（回落到规则事件）: %s", exc)
                 narrative = []

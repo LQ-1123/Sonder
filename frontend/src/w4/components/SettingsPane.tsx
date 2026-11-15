@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 设置。只保留 提醒 / 外观与触感 / 隐私与数据 / 关于。
+ * 设置首页列出全部分区、设备管理与账号操作，分区内容按路由打开。
  *
  * 模型、密钥、语音识别/合成配置已全部收进本机管理端（/admin），客户端不再提供
  * 任何配置入口，避免零基础客户误改后整个应用不可用。
@@ -20,9 +20,11 @@ import type { ThemePreference } from "../../theme/types";
 import type { Route } from "../model";
 import { Segmented, Switch } from "../ui";
 import { AccountSection } from "./AccountSection";
+import { DeleteAccountPane } from "./DeleteAccountPane";
+import { clientBuildVersion } from "../v3/buildVersion";
 import { RecommendAdsSection } from "./RecommendAdsSection";
 import { usePreferences } from "../v3/preferences";
-import { nativeBridge, type ClientPreferences, type NativeNotificationStatus } from "../v3/clientApi";
+import { nativeBridge, pushBindState, registerDeviceTracked, subscribePushBind, type ClientPreferences, type NativeNotificationStatus, type PushBindState } from "../v3/clientApi";
 import {
   markPushPrompted,
   openSystemNotificationSettings,
@@ -32,12 +34,13 @@ import {
 import "../styles/profile.css";
 import "../styles/notifications.css";
 
-type SettingsSectionKey = "account" | "notify" | "recommend" | "appearance" | "privacy" | "about";
+type SettingsSectionKey = "account" | "devices" | "notify" | "recommend" | "appearance" | "privacy" | "about";
 
 const SECTIONS: ReadonlyArray<{ key: SettingsSectionKey; label: string; icon: ReactNode }> = [
   { key: "account", label: "账号", icon: <ShieldCheck size={18} strokeWidth={1.8} /> },
+  { key: "devices", label: "设备管理", icon: <ShieldCheck size={18} strokeWidth={1.8} /> },
   { key: "notify", label: "提醒", icon: <Bell size={18} strokeWidth={1.8} /> },
-  { key: "recommend", label: "推荐", icon: <Sparkles size={18} strokeWidth={1.8} /> },
+  { key: "recommend", label: "合作推荐", icon: <Sparkles size={18} strokeWidth={1.8} /> },
   { key: "appearance", label: "外观与触感", icon: <Palette size={18} strokeWidth={1.8} /> },
   { key: "privacy", label: "隐私与数据", icon: <ShieldCheck size={18} strokeWidth={1.8} /> },
   { key: "about", label: "关于", icon: <Info size={18} strokeWidth={1.8} /> },
@@ -52,28 +55,31 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
 export function SettingsPane({
   section,
   navigate,
+  onDeleteAccount,
 }: {
   section?: string;
   navigate: (r: Route) => void;
+  onDeleteAccount?: () => void;
 }) {
-  const initialSection: SettingsSectionKey = SECTIONS.some((item) => item.key === section)
+  const [deleting, setDeleting] = useState(false);
+  const active: SettingsSectionKey | null = SECTIONS.some((item) => item.key === section)
     ? (section as SettingsSectionKey)
-    : "notify";
-  const [active, setActive] = useState<SettingsSectionKey>(initialSection);
+    : null;
 
+  if (deleting) return <DeleteAccountPane onBack={() => setDeleting(false)} />;
   return (
     <div className="w4-main">
       <div className="w4-head">
-        <button className="w4-icon-btn" onClick={() => navigate({ name: "me" })} aria-label="返回">
+        <button className="w4-icon-btn" onClick={() => navigate(active ? { name: "settings" } : { name: "me" })} aria-label="返回">
           <ChevronLeft size={18} />
         </button>
         <div className="w4-head-main">
-          <div className="w4-head-title">设置</div>
+          <div className="w4-head-title">{SECTIONS.find((item) => item.key === active)?.label || "设置"}</div>
         </div>
       </div>
 
       <div className="w4-settings-layout">
-        <nav className="w4-settings-nav" aria-label="设置分区">
+        {!active ? <nav className="w4-settings-index" aria-label="设置分区">
           {SECTIONS.map((item) => (
             <button
               key={item.key}
@@ -82,25 +88,27 @@ export function SettingsPane({
               onClick={() => {
                 if (active === item.key) return;
                 haptic("selection");
-                setActive(item.key);
+                navigate({ name: "settings", section: item.key });
               }}
             >
               <span className="w4-settings-nav-icon">{item.icon}</span>
               {item.label}
             </button>
           ))}
-        </nav>
+          <AccountSection view="actions" onDeleteAccount={onDeleteAccount ?? (() => setDeleting(true))} />
+        </nav> : null}
 
-        <div className="w4-settings-body">
+        {active ? <div className="w4-settings-body">
           <div className="w4-settings-card">
-            {active === "account" ? <AccountSection /> : null}
+            {active === "account" ? <AccountSection view="account" /> : null}
+            {active === "devices" ? <AccountSection view="devices" /> : null}
             {active === "notify" ? <NotifySection /> : null}
             {active === "recommend" ? <RecommendAdsSection /> : null}
             {active === "appearance" ? <AppearanceSection /> : null}
             {active === "privacy" ? <PrivacySection /> : null}
             {active === "about" ? <AboutSection /> : null}
           </div>
-        </div>
+        </div> : null}
       </div>
     </div>
   );
@@ -114,6 +122,11 @@ function NotifySection() {
   const error = usePreferences((state) => state.error);
   const native = typeof window === "undefined" ? undefined : nativeBridge();
   const [status, setStatus] = useState<NativeNotificationStatus | null>(null);
+  /* 后端绑定状态：极光注册成功 ≠ 服务器已记录这台设备，失败要让用户看见。 */
+  const [bind, setBind] = useState<PushBindState | null>(null);
+
+  useEffect(() => setBind(pushBindState()), []);
+  useEffect(() => subscribePushBind(() => setBind(pushBindState())), []);
 
   const refresh = useCallback(() => setStatus(systemNotificationStatus()), []);
 
@@ -193,6 +206,15 @@ function NotifySection() {
           .filter(Boolean)
           .join(" · ")
       : null;
+  /* 极光已注册但后端绑定失败/未确认：只显示失败，成功保持安静（避免多一行噪音）。 */
+  const bindHint =
+    native && status?.pushState === "registered"
+      ? bind?.ok === false
+        ? `设备未同步到服务器：${bind.error || "上报失败"}。点「重新注册推送」重试；仍失败请退出账号重新登录后再试。`
+        : bind?.ok === true
+          ? null
+          : "正在把设备同步到服务器…"
+      : null;
 
   return (
     <section>
@@ -205,6 +227,9 @@ function NotifySection() {
           </div>
           {hint ? <p className="se-push-status-hint">{hint}</p> : null}
           {pushDiagnostic ? <p className="se-push-status-hint is-diagnostic">{pushDiagnostic}</p> : null}
+          {bindHint ? (
+            <p className={`se-push-status-hint ${bind?.ok === false ? "is-diagnostic" : ""}`}>{bindHint}</p>
+          ) : null}
           {status?.networkResult ? (
             <p className="se-push-status-hint is-diagnostic" style={{ whiteSpace: "pre-line" }}>
               {status.networkResult}
@@ -237,6 +262,10 @@ function NotifySection() {
                 onClick={() => {
                   haptic("selection");
                   native.requestPush?.();
+                  /* 原生对同一个 registrationId 只派发一次事件：重试必须主动
+                     再上报一次后端，否则失败后点重试什么都不会发生。 */
+                  const registrationId = status?.registrationId;
+                  if (registrationId) void registerDeviceTracked(registrationId, status?.vendor);
                   refresh();
                 }}
               >
@@ -430,7 +459,7 @@ function AboutSection() {
       <div className="w4-about">
         <div className="w4-about-row">
           <span>版本</span>
-          <span>4.1.2</span>
+            <span>{clientBuildVersion()}</span>
         </div>
         <div className="w4-about-row">
           <span>创作者</span>

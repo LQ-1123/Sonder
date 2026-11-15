@@ -109,13 +109,13 @@ async def renew_ticket(call_id: str, request: Request) -> dict:
     return payload(REGISTRY.get_resumable(call_id, user), ticket)
 
 
-async def finish_call(app, call_id: str, user: str) -> None:
+async def finish_call(app, call_id: str, user: str, *, erase: bool = False) -> None:
     CALL_SESSIONS.pop(call_id, None)
     call = REGISTRY.owned(call_id, user)
     runtime = RUNTIMES.pop(call_id, None)
     if call:
         REGISTRY.end(call_id, user)
-    if call or runtime:
+    if (call or runtime) and not erase:
         # 青少年模式：挂断即结束"连续会话"窗口（累计时长保留）。
         # 门禁清理失败不能影响通话收尾，所以整段吞掉异常。
         try:
@@ -143,7 +143,11 @@ async def finish_call(app, call_id: str, user: str) -> None:
             await runtime.socket.send_json({"type": "ended", "call_id": call_id,
                                            "sequence": runtime.sequence + 1, "turn_id": ""})
             await runtime.socket.close(code=1000)
-    if not runtime.summarized:
+    if erase:
+        runtime.history.clear()
+        runtime.pending.clear()
+        runtime.media.clear()
+    if not runtime.summarized and not erase:
         runtime.summarized = True
         context = set_current_user(user)
         try:
@@ -243,6 +247,7 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
         reset_current_user(context)
         return
     send_lock = asyncio.Lock()
+    connected_at = time.time()
     pcm = bytearray()
     streamer = None
     stt_task = None
@@ -275,13 +280,15 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
             await emit("transcript", turn_id, text=text, final=True)
             await emit("responding", turn_id)
             async with asyncio.timeout(45):
-                async for audio in reply_audio(services.chat, friend, text, list(runtime.history), audio_dir=runtime.audio_dir):
+                async for audio in reply_audio(services.chat, friend, text, list(runtime.history), audio_dir=runtime.audio_dir,
+                                                turn_index=max(0, len(runtime.seen_turns) - 1),
+                                                reservation_id=f"call:{call_id}:{turn_id}"):
                     if runtime.current_turn != turn_id:
                         return
                     audio_id = uuid.uuid4().hex
                     media_ticket = await asyncio.to_thread(retain_private_audio, runtime, audio_id,
                         audio['path'], runtime.audio_dir)
-                    runtime.offer_audio(audio_id, turn_id, audio["text"], audio["index"])
+                    runtime.offer_audio(audio_id, turn_id, audio["text"], audio["index"], quality=audio.get("quality"))
                     await emit("audio", turn_id, audio_id=audio_id, text=audio["text"],
                                audio_url=f"/api/v3/calls/{call_id}/audio/{audio_id}?ticket={media_ticket}",
                                duration_ms=audio.get("duration_ms", 0), index=audio["index"])
@@ -294,6 +301,8 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
             log.warning("call failure call=%s turn=%s kind=%s", call_id, turn_id, type(exc).__name__)
             if runtime.current_turn == turn_id:
                 await report(str(exc) if isinstance(exc, RuntimeError) else "call-turn-failed", turn_id)
+        finally:
+            runtime.finish_generation(turn_id)
 
     async def start_text(text: str, turn_id: str):
         if not text.strip():
@@ -324,6 +333,8 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
                     audio, language=call.language, fast=True), 12)
                 if meta.get("backend") in ("mock", "tone", "error"):
                     text = ""
+            if text.strip():
+                runtime.has_user_voice = True
             await start_text(text, turn_id)
         except asyncio.TimeoutError:
             final_segments.clear()
@@ -440,7 +451,8 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
             elif kind == "text":
                 await start_text(str(command.get("text") or "")[:2000], turn_id)
             elif kind == "playback_done":
-                if runtime.acknowledge(str(command.get("audio_id") or ""), turn_id):
+                if runtime.acknowledge(str(command.get("audio_id") or ""), turn_id, db=services.db,
+                                       source_ref=f"call:{call_id}:{turn_id}", user_id=call.user_id):
                     runtime.media.pop(str(command.get("audio_id") or ""), None)
                     log.info("call played call=%s turn=%s", call_id, turn_id)
             elif kind == "playback_failed":
@@ -454,6 +466,7 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
+        disconnected_at = time.time()
         owns_socket = runtime.socket is ws
         if owns_socket:
             runtime.interrupt()
@@ -464,6 +477,13 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
                     await task
         if streamer:
             await streamer.close()
+        # Count actual authenticated socket time; ticket waiting and reconnect gaps do not count.
+        from datetime import datetime, timezone
+        from app.v3 import engagement
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(engagement.record_interval, services.db, call.user_id, "call",
+                f"{call_id}:{socket_version}", datetime.fromtimestamp(connected_at, timezone.utc),
+                datetime.fromtimestamp(disconnected_at, timezone.utc), voice=runtime.has_user_voice and runtime.played_turns > 0)
         if runtime.socket is ws:
             runtime.socket = None
         elif runtime.disconnect_version != socket_version:

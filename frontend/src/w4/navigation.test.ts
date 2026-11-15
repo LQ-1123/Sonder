@@ -17,7 +17,7 @@ describe("four-tab routes", () => {
     expect(sectionOf({ name: "chats" })).toBe("chats");
     expect(sectionOf({ name: "contacts" })).toBe("contacts");
     expect(sectionOf({ name: "contact", friendId: "f1" })).toBe("contacts");
-    expect(sectionOf({ name: "requests" })).toBe("contacts");
+    expect(sectionOf({ name: "requests" })).toBe("discover");
     expect(sectionOf({ name: "expressions" })).toBe("me");
   });
 
@@ -29,7 +29,7 @@ describe("four-tab routes", () => {
   it("backs from a detail to its parent destination", () => {
     expect(backRoute({ name: "chat", friendId: "f1" })).toEqual({ name: "chats" });
     expect(backRoute({ name: "expressions" })).toEqual({ name: "me" });
-    expect(backRoute({ name: "requests" })).toEqual({ name: "contacts" });
+    expect(backRoute({ name: "requests" })).toEqual({ name: "discover" });
   });
 });
 
@@ -90,7 +90,7 @@ describe("back 与 tab 根", () => {
       { name: "discoverMoments" },
       { name: "moments" },
       { name: "events" },
-      { name: "settings", section: "notify" },
+      { name: "settings" },
       { name: "expressions" },
       { name: "requests" },
     ] as const;
@@ -99,6 +99,7 @@ describe("back 与 tab 根", () => {
     }
     expect(backRoute({ name: "discoverFeed" })).toEqual({ name: "discover" });
     expect(backRoute({ name: "moments" })).toEqual({ name: "discover" });
+    expect(backRoute({ name: "settings", section: "notify" })).toEqual({ name: "settings" });
   });
 
   it("isTabRoot 只认四个主 tab", () => {

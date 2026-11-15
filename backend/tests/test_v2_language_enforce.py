@@ -8,6 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def legacy_language_rewrite_contract(monkeypatch):
+    # This suite explicitly covers the compatibility generation/rewrite route.
+    monkeypatch.setenv("SE_CHARACTER_QUALITY", "0")
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:

@@ -42,13 +42,21 @@ def test_strict_daily_generation_keeps_failed_verification_waiting(tmp_path, mon
 
     monkeypatch.setattr(catalog, "verify_voice", unavailable)
     pid, written = asyncio.run(_insert_persona(
-        db, {"nickname": "Waiting", "language": "en", "posts": [{"content": "A quiet day."}]},
+        db, {"nickname": "Waiting", "language": "en", "initial_events": [{"title": "Glazed the bowl"}]},
         day="2026-11-09", expires_at="2099-01-01T00:00:00+00:00",
     ))
     row = db.conn.execute("SELECT status FROM personas WHERE id=?", (pid,)).fetchone()
     assert row[0] == "waiting_voice"
-    assert written == 1
-    assert db.conn.execute("SELECT visibility FROM persona_posts WHERE persona_id=?", (pid,)).fetchone()[0] == "waiting_voice"
+    assert written == 0
+    assert db.conn.execute("SELECT count(*) FROM persona_events WHERE persona_id=?", (pid,)).fetchone()[0] == 1
+    from app.v3.social_writing import publish_initial_events
+
+    class Writer:
+        async def complete_json(self, *args, **kwargs):
+            raise AssertionError("A person waiting for voice verification cannot publish")
+
+    assert asyncio.run(publish_initial_events(db, Writer(), {"id": pid})) == 0
+    assert db.conn.execute("SELECT count(*) FROM persona_posts WHERE persona_id=?", (pid,)).fetchone()[0] == 0
     db.close()
 
 

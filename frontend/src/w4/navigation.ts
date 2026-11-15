@@ -13,8 +13,8 @@ export function sectionOf(route: Route): Section {
       return "chats";
     case "contacts":
     case "contact":
-    case "requests":
       return "contacts";
+    case "requests":
     case "discover":
     case "discoverFeed":
     case "discoverMoments":
@@ -77,9 +77,9 @@ export function backRoute(route: Route): Route {
     case "discoverMoments":
     case "moments":
     case "events": return { name: "discover" };
-    case "settings":
+    case "settings": return route.section ? { name: "settings" } : { name: "me" };
     case "expressions": return { name: "me" };
-    case "requests": return { name: "contacts" };
+    case "requests": return { name: "discover" };
     default: return route;
   }
 }

@@ -1,6 +1,17 @@
 # Sonder Android
 
-Current release: **v4.4.0 / versionCode 440**. Download [Sonder-v4.4.0-release.apk](https://github.com/LQ-1123/speakeasy/releases/download/v4.4.0/Sonder-v4.4.0-release.apk); the [GitHub Release notes](https://github.com/LQ-1123/speakeasy/releases/tag/v4.4.0) contain the SHA-256 and verification scope. This Release has one attached APK asset. A GitHub release does not publish to the application's server-side updater or change its landing page.
+Current server release: **v4.4.1 / versionCode 441**. Download [Sonder 4.4.1 APK](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.4.1-441.apk). The server updater and landing page now point to this build. SHA-256: `3c63675dce13a61f12948e62256df0cfe90458d7a1425d287a2e744249bf92d6`. It includes the latest embedded frontend and uses the existing release certificate. The separate [GitHub v4.4.0 Release](https://github.com/LQ-1123/speakeasy/releases/tag/v4.4.0) remains unchanged.
+
+For 4.4.1: 14 JVM tests passed; all 141 packaged web assets match this build; Android API 36 emulator upgrade from 4.3.5 preserved the original install timestamp and launched the email login page without observed fatal/WebView errors. Public full download matches the SHA-256, and Range download returns 206. This does not establish physical-device microphone, lock-screen push or OEM delivery acceptance. See [the validation record](../docs/qa/apk-4.4.1-validation.json).
+
+Honor integration build: **4.4.2 / 442**, available for physical-device verification
+at [the 4.4.2 APK download](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.4.2-442.apk).
+It packages the Honor adapter and public App ID `104603783` using the existing
+release certificate. SHA-256: `c92d9d606d57e7846edbd4c20e20d393531df4dea53e252e9dd6a7a4d26433d6`.
+14 release JVM tests pass; all 141 packaged assets match; emulator signed upgrade
+and cold launch pass. Honor token registration and OEM delivery still require
+the configured Honor/JPush consoles and an attached physical Honor device. The
+server's default updater remains on 4.4.1. See [the Honor integration record](../docs/qa/honor-push-4.4.2-validation.json).
 
 Web experience: <https://47-104-24-236.sslip.io>. Sign in with an email verification code; a new account needs an invitation. To request an internal test code, contact [yulinsun547@gmail.com](mailto:yulinsun547@gmail.com). This project contact does not represent a third-party service provider.
 
@@ -10,7 +21,7 @@ The Android app packages the frontend export and serves it from `https://localho
 
 ```powershell
 .\mobile\build-apk.ps1 -ApiBase https://47-104-24-236.sslip.io -Mode release `
-  -VersionCode 440 -VersionName 4.4.0 -BuildRoot D:/speakeasy-android-build
+  -VersionCode 442 -VersionName 4.4.2 -BuildRoot D:/speakeasy-android-build
 cd mobile\android
 .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug -PbuildRoot=D:/speakeasy-android-build --console=plain
 ```
@@ -25,7 +36,7 @@ The three `meta-data` nodes are required by JPush and are declared by this app (
 
 The API must use an HTTPS origin with no path, query, fragment or credentials. `apiBase` can also come from `SPEAKEASY_API_BASE`; its default is the existing HTTPS deployment. Keep this origin the same as the frontend's `NEXT_PUBLIC_API_BASE`. No long-term token goes in a URL. Signing configuration remains in the ignored `android/keystore.properties`. Do not regenerate the signing key when shipping an upgrade. A local release build can fall back to debug signing if that file is absent: a successful `assembleRelease` alone is not evidence of release signing. Check the manifest version and `apksigner verify --print-certs` against the original certificate before distribution.
 
-The script writes an ignored local `deliverables/SpeakEasy-v4.4.0-release.apk`. The public GitHub asset is named `Sonder-v4.4.0-release.apk`; use the Release download above for installation. Keep keystores, passwords, `local.properties`, provider secrets and user data out of source and Release assets. See [the update guide](../docs/APP_UPDATE.md) for the separate server update channel.
+The script writes an ignored local `deliverables/SpeakEasy-v4.4.1-release.apk`. The server publishes `speakeasy-4.4.1-441.apk`; use the server download above for this version. Keep keystores, passwords, `local.properties`, provider secrets and user data out of source and Release assets. See [the update guide](../docs/APP_UPDATE.md).
 
 On Windows, Gradle's JVM test worker may fail to load test classes under a non-ASCII directory. Use `-PbuildRoot=D:/speakeasy-android-build` (or `build-apk.ps1 -BuildRoot D:/speakeasy-android-build`) to put outputs in an ASCII path. This changes output directories, not source files.
 
@@ -57,6 +68,32 @@ MEIZU_APPKEY=
 ```
 
 Create/register this exact package ID and release certificate fingerprint in JPush and each OEM developer console; enable their push APIs and configure each OEM server credential in JPush. Huawei/Honor applications require their own app IDs and matching certificate registrations; follow vendor console instructions for any project service configuration required by the chosen SDK/account. Keep vendor configuration files and keys out of git. Do not use another package's credentials or debug signing fingerprints for the release package.
+
+For this release package, the public Honor App ID `104603783` is stored in
+`android/gradle.properties`. This enables `cn.jiguang.sdk.plugin:honor:6.3.0` in
+the APK; its transitive dependencies include Honor Push SDK `10.0.31.302`.
+Ignored `local.properties` and environment variables take precedence. The adapter
+merges `cn.jpush.android.service.JHonorService` and the `com.hihonor.push.app_id`
+metadata, obtains the Honor token and reports it to JPush. Keep using JPush
+initialization and registration IDs for `/api/v3/client/devices`; do not install a
+second `HonorMessageService` or initialize a separate direct Honor push flow.
+No Honor Client Secret, vendor App Secret or JPush Master Secret belongs in the
+APK. The checked JPush 6.3.0 adapter guide requires the app ID and matching release
+signature; it does not require adding an MCS Gradle plugin or `mcs-services.json`
+to this adapter integration.
+
+The JPush console must also contain the credentials belonging to the Honor
+application, not the JPush application's Master Secret. Current Honor application
+pages show OAuth Client ID/Client Secret, while JPush may also show a legacy
+App Secret field. Check the corresponding Push service details and current
+JPush instructions for the account; do not assume the old field is equivalent
+to the OAuth Client Secret. See [the Honor parameter guide](https://docs.jiguang.cn/jpush/client/Android/android_3rd_param)
+and [the Android adapter guide](https://docs.jiguang.cn/jpush/client/Android/android_3rd_guide).
+Successful packaging or an ordinary JPush registration does not prove Honor
+delivery. On a supported signed physical Honor device, verify token acquisition
+and the JPush vendor binding, then background the app and check the JPush delivery
+record identifies Honor. Test notification opening and duplicate suppression as
+well. Do not use Android Settings' Force stop as a normal background-delivery test.
 
 The backend that actually sends pushes also needs the JPush credentials in its ignored `.env` (never in the APK): `JPUSH_APP_KEY` (same 24-character AppKey) and `JPUSH_MASTER_SECRET` (server-only secret), then restart the `speakeasy` service. The client AppKey alone only lets the app register a device; without the server pair the outbox marks events `push_status=unconfigured` and no push leaves the server.
 

@@ -16,7 +16,7 @@
     ``POST /voice-pool/preview``（返回 mp3 字节）
 
 预览
-    ``GET /preview-personas``（试捏人物，不写库、不调模型）
+    ``GET /preview-personas``（试捏人物，不写库，简介由模型按最终属性生成）
 
 注意：``voice_pool`` / ``daily_world`` 保持**函数内延迟导入**，与迁移前一致——
 这些模块会拉起音频与素材依赖，管理台其它分区不该为此付费。
@@ -39,6 +39,11 @@ router = APIRouter()
 #: 数据库未就绪时的统一降级响应（沿用旧管理端的 200 + ok=False 约定）。
 _DB_NOT_READY: dict[str, Any] = {"ok": False, "issues": ["数据库未就绪"]}
 
+
+def _llm(request: Request):
+    engines=getattr(request.app.state,'engines',None) or getattr(getattr(request.app.state,'v2',None),'engines',None)
+    return getattr(engines,'llm',None)
+
 # --------------------------------------------------------------------------- #
 # 角色工坊：全量重捏 / 单角色属性 / 新建测试角色
 # --------------------------------------------------------------------------- #
@@ -46,11 +51,21 @@ _DB_NOT_READY: dict[str, Any] = {"ok": False, "issues": ["数据库未就绪"]}
 async def preview_personas(
     request: Request, count: int = 3, language: str = "en"
 ) -> dict:
-    """按当前素材池试捏人物（不写库、不调模型），用于预览管理台改动的效果。"""
+    """素材池选属性，模型按个体设定生成简介；预览不写角色资料。"""
     try:
         from app.v3 import daily_world  # noqa: PLC0415
 
-        return daily_world.preview_personas(count=count, language=language)
+        result=daily_world.preview_personas(count=count, language=language)
+        llm=_llm(request)
+        if llm is not None:
+            from app.v3 import persona_bios
+            bios=[]
+            for person in result['personas']:
+                person['bio']=await persona_bios.generate(deps.db(request),llm,person,additional_bios=bios)
+                bios.append(person['bio'])
+            result['bio_source']='llm'
+        else:result['bio_source']='pending'
+        return result
     except Exception as exc:  # noqa: BLE001
         return {"error": f"{type(exc).__name__}: {exc}", "personas": []}
 
@@ -78,6 +93,7 @@ async def admin_persona_rebuild_preview(request: Request) -> dict:
 
 @router.post("/personas/rematch-media")
 async def admin_rematch_media(request: Request, body: dict = Body(...)) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     """修正存量图文帖：用 LLM 按图片内容重写文案（图片不变，文字与图相关）。"""
     persona_studio, db, _service, _store = deps.studio(request)
     if db is None:
@@ -88,6 +104,7 @@ async def admin_rematch_media(request: Request, body: dict = Body(...)) -> dict:
 
 @router.post("/personas/rebalance-genders")
 async def admin_rebalance_genders(request: Request, body: dict = Body(...)) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     """把现有 AI 角色性别调整到大致 1:1（保留角色 ID/好友/聊天，只换名字/性别/头像/声音）。"""
     persona_studio, db, service, _store = deps.studio(request)
     if db is None:
@@ -98,6 +115,7 @@ async def admin_rebalance_genders(request: Request, body: dict = Body(...)) -> d
 
 @router.post("/personas/redistribute-voices")
 async def admin_redistribute_voices(request: Request) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     """把素材池音色均匀重新分配给全部角色。"""
     persona_studio, db, service, _store = deps.studio(request)
     if db is None:
@@ -106,6 +124,7 @@ async def admin_redistribute_voices(request: Request) -> dict:
 
 @router.post("/personas/regenerate-posts")
 async def admin_regenerate_posts(request: Request, body: dict = Body(...)) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     """重建全部角色的动态（每人 N 条、错峰、按语言素材库随机）。"""
     persona_studio, db, service, _store = deps.studio(request)
     if db is None:
@@ -116,6 +135,7 @@ async def admin_regenerate_posts(request: Request, body: dict = Body(...)) -> di
 
 @router.post("/personas/init-life")
 async def admin_init_life_layer(request: Request) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     """补齐作息表 / Speech DNA / 示例对话 / 人物关系（0 次 LLM）。"""
     persona_studio, db, service, _store = deps.studio(request)
     if db is None:
@@ -126,6 +146,7 @@ async def admin_init_life_layer(request: Request) -> dict:
 
 @router.post("/personas/rebuild")
 async def admin_persona_rebuild(request: Request, body: dict = Body(...)) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     persona_studio, db, service, store = deps.studio(request)
     if db is None:
         return _DB_NOT_READY
@@ -137,14 +158,21 @@ async def admin_persona_rebuild(request: Request, body: dict = Body(...)) -> dic
         auto_friend_users=bool(body.get("auto_friend_users")),
         confirm=str(body.get("confirm") or ""),
         conversation_store=store,
+        llm=_llm(request),
     )
 
 @router.post("/personas")
 async def admin_create_persona(request: Request, body: dict = Body(...)) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     persona_studio, db, service, _store = deps.studio(request)
     if db is None:
         return _DB_NOT_READY
     payload = {k: v for k, v in body.items() if k not in ("bind_user_id", "posts")}
+    if _llm(request) is not None:
+        from app.v3 import persona_bios
+        try:payload=await persona_bios.fill(db,_llm(request),payload)
+        except persona_bios.BioUnavailable as exc:
+            return {'ok':False,'issues':[str(exc)]}
     posts = body.get("posts") or []
     if isinstance(posts, str):
         posts = [line for line in posts.splitlines() if line.strip()]
@@ -155,6 +183,85 @@ async def admin_create_persona(request: Request, body: dict = Body(...)) -> dict
         bind_user_id=str(body.get("bind_user_id") or ""),
         posts=[str(x) for x in posts][:5],
     )
+
+@router.post('/personas/bio-preview')
+async def bio_preview(request:Request,body:dict=Body(...))->dict:
+    from app.v3 import persona_bios
+    if deps.db(request) is None:return _DB_NOT_READY
+    try:bio=await persona_bios.generate(deps.db(request),_llm(request),body)
+    except persona_bios.BioUnavailable as exc:return {'ok':False,'issues':[str(exc)]}
+    return {'ok':True,'bio':bio}
+
+
+@router.post('/personas/repair-bios')
+async def repair_bios(request:Request,body:dict=Body(default={}))->dict:
+    from app.v3 import persona_bios
+    studio,db,service,_store=deps.studio(request)
+    if db is None:return _DB_NOT_READY
+    result=await persona_bios.repair_legacy(db,_llm(request),limit=max(1,min(100,int(body.get('limit') or 50))))
+    studio.invalidate(service)
+    return result
+
+
+# Persistent single-role workshop; static paths live outside /personas/{id}.
+def _workshop_call(request, action, *args, **kwargs):
+    from app.admin import workshop
+    db = deps.db(request)
+    if db is None:
+        raise HTTPException(status_code=503, detail='database_unavailable')
+    try:
+        return action(db, *args, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.get('/workshop/drafts')
+async def workshop_list(request: Request):
+    from app.admin import workshop
+    return {'ok':True,'drafts':_workshop_call(request,workshop.list_drafts)}
+
+
+@router.post('/workshop/drafts')
+async def workshop_create(request: Request, body: dict = Body(default={})):
+    from app.admin import workshop
+    return {'ok':True,'draft':_workshop_call(request,workshop.create,str(body.get('persona_id') or ''))}
+
+
+@router.get('/workshop/drafts/{draft_id}')
+async def workshop_get(request: Request, draft_id: str):
+    from app.admin import workshop
+    return {'ok':True,'draft':_workshop_call(request,workshop.get,draft_id)}
+
+
+@router.put('/workshop/drafts/{draft_id}/steps/{step}')
+async def workshop_step(request: Request, draft_id: str, step: int, body: dict = Body(...)):
+    from app.admin import workshop
+    return {'ok':True,'draft':_workshop_call(request,workshop.save_step,draft_id,step,body)}
+
+
+@router.post('/workshop/drafts/{draft_id}/preview')
+async def workshop_preview(request: Request, draft_id: str):
+    from app.admin import workshop
+    return {'ok':True,**_workshop_call(request,workshop.preview,draft_id)}
+
+
+@router.post('/workshop/drafts/{draft_id}/verify-voice')
+async def workshop_verify_voice(request: Request, draft_id: str):
+    from app.admin import workshop
+    from app.voice.catalog import verify_voice
+    draft = _workshop_call(request,workshop.get,draft_id)
+    payload = draft['payload']
+    provider,ref = ('fish',str(payload['fish_voice_id'])) if payload.get('fish_voice_id') else ('edge',str(payload.get('voice_id') or ''))
+    verified = await verify_voice(deps.db(request),provider,ref,language=str(payload.get('language') or 'en'))
+    return {'ok':verified,'issues':[] if verified else ['voice_verification_failed']}
+
+
+@router.post('/workshop/drafts/{draft_id}/activate')
+async def workshop_activate(request: Request, draft_id: str):
+    from app.admin import workshop
+    _studio,_db,service,_store = deps.studio(request)
+    return _workshop_call(request,workshop.activate,draft_id,service)
+
 
 @router.get("/personas/{persona_id}")
 async def admin_get_persona(request: Request, persona_id: str) -> dict:
@@ -174,19 +281,18 @@ async def admin_update_persona(request: Request, persona_id: str, body: dict = B
 
 @router.post("/personas/{persona_id}/reroll")
 async def admin_reroll_persona(request: Request, persona_id: str, body: dict = Body(...)) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     persona_studio, db, service, _store = deps.studio(request)
-    result = persona_studio.reroll_persona(
-        db,
-        persona_id,
-        regen_voice=bool(body.get("regen_voice", True)),
-        regen_avatar=bool(body.get("regen_avatar", True)),
-    )
+    options=dict(regen_voice=bool(body.get("regen_voice",True)),regen_avatar=bool(body.get("regen_avatar",True)))
+    if _llm(request) is not None:result=await persona_studio.reroll_with_bio(db,persona_id,llm=_llm(request),**options)
+    else:result=persona_studio.reroll_persona(db,persona_id,**options)
     if result.get("ok"):
         persona_studio.invalidate(service)
     return result
 
 @router.delete("/personas/{persona_id}")
 async def admin_delete_persona(request: Request, persona_id: str) -> dict:
+    raise HTTPException(status_code=409, detail="workshop_required")
     persona_studio, db, service, store = deps.studio(request)
     return persona_studio.delete_persona(
         db, service, persona_id, backup=True, conversation_store=store
@@ -201,6 +307,27 @@ async def get_voice_pool(request: Request) -> dict:
     from app.admin import voice_pool  # noqa: PLC0415
 
     return voice_pool.status(deps.db(request))
+
+
+@router.post("/voice-pool/import")
+async def import_voice_metadata(request: Request, body: dict = Body(...)) -> dict:
+    from app.admin import voice_pool
+    try:
+        result=await voice_pool.import_metadata(str(body.get("reference_id") or ""))
+    except Exception:
+        return {"ok":False,"issues":["无法读取音色元数据，请检查ID、凭据及权限；可手动补全"]}
+    request.state.audit_action="voice.metadata.import"
+    request.state.audit_target=str(body.get("reference_id") or "")
+    return result
+
+
+@router.post("/voice-pool/metadata")
+async def edit_voice_metadata(request: Request, body: dict = Body(...)) -> dict:
+    from app.admin import voice_pool
+    result=voice_pool.edit_metadata(str(body.get("reference_id") or ""),body.get("fields") if isinstance(body.get("fields"),dict) else {})
+    request.state.audit_action="voice.metadata.edit"
+    request.state.audit_target=str(body.get("reference_id") or "")
+    return result
 
 @router.get("/voice-pool/models")
 async def list_voice_pool_models(request: Request, refresh: bool = False) -> dict:

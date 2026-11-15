@@ -1,50 +1,10 @@
-"""事件驱动的社交内容：生活事件 → Persona 多视角动态 → Persona 评论 → 聊天事实块。
+"""Optional public posts and comments from explicitly shareable character events.
 
-产品动机
---------
-过去的「人物动态」是独立随机生成的文案：信息流里 Emily 发了句爵士乐，聊天里 Emily
-却完全不知道自己昨天去过酒吧。人物没有「生活」，只有一张嘴。
-
-本模块把动态变成**生活事件的公开表达**：一条 ``persona_events`` 记录（例如
-「Emily 和 Sophie 周五晚去了爵士酒吧」，status=completed，participants=[Emily, Sophie]）
-可以派生出**挂在同一个 event_id 上的多条动态**——每个参与者用自己的 Speech DNA 声线，
-写自己那一侧看到的版本。它们是同一件事的不同视角，而不是两件互相矛盾的事。
-
-设计要点
---------
-1. **事实约束**：写动态时 prompt 里只有事件事实（title / description / location /
-   participants / 时间）。显式禁止新增地点、人物、日期、数字，禁止提「我是 AI」。
-   生成结果还要过一遍 :func:`post_content_violations` 校验，违规就不写库——宁可没有，
-   也不要一条编造事实的动态。
-2. **不编造**：LLM 不可用/失败 → 返回 ``None``，**不写库**。本模块**没有**模板兜底：
-   模板做不到「多视角」，而且会凭空造出事件里没有的细节。
-3. **幂等**：全部以数据库查询判定，不用内存标记。
-   - 动态：``(source_event_id, persona_id)`` 已存在 → 直接返回已有行；
-   - 评论：``(post_id, author_persona_id)`` 已存在 → 直接返回已有行；
-   - 批处理：:func:`run_posts_cycle` 只挑「还没派生过动态」的事件（事件级闸门），
-     第二次运行新增 0 条；可用 ``since_hours`` 只看最近 N 小时内结束的事件，
-     避免首次启动把历史事件全部补发（省钱，也更符合产品直觉）。
-4. **允许什么都不发生**：:func:`should_post` 先算概率再掷骰子；daily_routine / meal
-   这类琐事默认概率很低；**每个人物有自己的发帖预算**（:func:`persona_post_budget`，2..8），
-   话痨和冷淡的人频率本来就不该一样。
-5. **纯读取**：:func:`persona_recent_facts` 只读不改库，供聊天注入「已发生」的
-   真实事实（planned 事件必须标成 "not happened yet"，cancelled 绝不出现）。
-6. **当天感（阶段二）**：批处理挑事件时按 :data:`VALUE_TIERS` **价值优先**再按时间正序
-   ——当天信息流先出现 achievement / social 这类值得分享的事，而不是先刷一堆 meal；
-   :func:`run_posts_cycle` 有**每日配额**（``SE_EVENT_POSTS_PER_DAY``，缺省 8），
-   不会一天冒出几十条事件动态；:func:`comment_backfill` 给「已经发出去但还没人互动」的
-   老动态补一条 AI 评论，让互动不只集中在「这一轮刚发的」动态上（可 ``SE_COMMENT_BACKFILL=0`` 关）。
-7. **关系张力（阶段三）**：:func:`comment_probability` 读 ``persona_relationships.tension``
-   （只读，life-events 负责写）并按 ``max(TENSION_PENALTY_FLOOR, 1 - TENSION_PENALTY_STEP*tension)``
-   打折——刚吵过架的两个人不会立刻在对方动态下热情评论，这是关系真实感的一部分。
-
-依赖说明
---------
-本模块**不依赖** ``app.v3.life_events`` / ``app.v3.speech_dna``（并行开发的模块）：
-- 事件查询、DNA 解析、时间工具都在本文件内自带安全实现，测试只需直接 INSERT
-  ``persona_events`` 行即可；
-- 若 ``app.v3.speech_dna`` 已可用，会优先用它的 ``dna_prompt_block`` 作为声线描述
-  （单一事实来源），不可用时回落本地的紧凑描述。
+Every public writer uses the bounded quality engine. Private and friends-only
+records require an explicit public_summary; participation never grants publication
+permission. Individual interests and posting habits affect sharing. Queue order
+rotates by age, and daily limits are ceilings. Declined/invalid decisions are final;
+only technical unavailability gets bounded retries, including partial event success.
 """
 
 from __future__ import annotations
@@ -54,11 +14,14 @@ import math
 import os
 import random
 import re
+import sqlite3
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from app.logging_utils import get_logger
+from app.v3 import social_writing as writing
 from app.v3.social_writing import (
     PUBLIC_POST_STYLE, duplicate_post, history_block, persona_profile, post_text, recent_posts,
 )
@@ -81,8 +44,8 @@ STATUS_COMPLETED = "completed"
 STATUS_CANCELLED = "cancelled"
 
 #: 正文/评论长度上限（与 life_posts 的动态长度一致，便于信息流排版）
-MAX_POST_CHARS = 400
-MAX_COMMENT_CHARS = 160
+MAX_POST_CHARS = writing.MAX_POST_CHARS
+MAX_COMMENT_CHARS = writing.MAX_COMMENT_CHARS
 
 #: 概率上限：再爱分享的人也不是 100%（允许「今天不想发」）
 MAX_SHARE_PROBABILITY = 0.95
@@ -158,8 +121,8 @@ COMMENT_BACKFILL_WINDOW_HOURS = 6.0
 #: 事件可见性 → 分享权重。private 只是「没那么想公开」，不是禁止（人物可以挑着说）。
 VISIBILITY_SHARE_FACTOR: dict[str, float] = {
     "public": 1.0,
-    "friends": 0.90,
-    "private": 0.62,
+    "friends": 0.0,
+    "private": 0.0,
 }
 
 #: 本模块内部依赖的 10 个数值化特质（0..1），与 speech_dna.dna_traits 的契约一致；
@@ -529,12 +492,19 @@ def share_probability(persona: dict, dna_traits: dict, event: dict) -> float:
     warmth = traits["warmth"]
 
     base = 0.10 + 0.45 * disclosure + 0.20 * closeness + 0.05 * warmth
-    event_type = str(ev.get("event_type") or "").strip().lower()
-    type_weight = EVENT_TYPE_SHARE_WEIGHT.get(event_type, DEFAULT_EVENT_SHARE_WEIGHT)
-    visibility = str(ev.get("visibility") or "").strip().lower()
-    visibility_weight = VISIBILITY_SHARE_FACTOR.get(visibility, 1.0)
-
-    prob = base * type_weight * visibility_weight * _mood_factor(data)
+    public = writing.public_event(ev)
+    if not public:
+        return 0.0
+    # What matters is this person's interests and posting habits, not a global
+    # ranking in which every achievement outranks every meal.
+    interests = _tokens(data.get("interests") or [])
+    topic = _tokens(" ".join(str(public.get(k) or "") for k in ("title", "description", "event_type")))
+    aliases = {"meal": {"food", "cooking", "coffee", "baking"},
+               "work": {"engineering", "ceramics", "design"},
+               "travel": {"travel", "walking", "photography"}}
+    topic |= aliases.get(str(public.get("event_type") or ""), set())
+    relevance = 0.65 + 0.35 * min(2, len(interests & topic))
+    prob = base * relevance * _mood_factor(data)
     return _clamp(prob, 0.0, MAX_SHARE_PROBABILITY)
 
 
@@ -722,68 +692,6 @@ def _event_facts_block(event: dict, participant_names: dict[str, str] | None = N
     return "EVENT FACTS (these are the ONLY true details; nothing else is known):\n" + "\n".join(lines)
 
 
-def _post_messages(
-    *,
-    persona: dict,
-    event: dict,
-    participant_names: dict[str, str],
-    recent: list[str] | None = None,
-) -> list[dict]:
-    """写动态的 prompt。事实只来自 event；声线来自 DNA。"""
-    ev = _as_dict(event)
-    code = _language_of(persona)
-    lang_name = _language_name(code)
-    dna = dna_from_persona(persona)
-    style = _style_block(persona, dna, language=code)
-    others = [
-        participant_names.get(pid, pid)
-        for pid in _participants(ev)
-        if pid != str(persona.get("id") or "")
-    ]
-
-    system = [
-        f"Write as {persona.get('nickname') or 'someone'}, the fictional character below,",
-        "posting about their own recorded life. Stay in their everyday voice.",
-        _persona_block(persona),
-    ]
-    if style:
-        system.append(style)
-    system.append(PUBLIC_POST_STYLE)
-    system.append(
-        "This is a public POST, not a chat reply: do not write it as an answer to a message."
-    )
-    if others:
-        system.append(
-            "You were there with " + ", ".join(others)
-            + ". They may write their own post about the same thing, so write only YOUR angle."
-        )
-    system_text = "\n".join(part for part in system if part)
-
-    rules = (
-        "RULES (all mandatory):\n"
-        "1. Use ONLY the event facts below. Do NOT invent places, people, dates, times, "
-        "or numbers. If a detail is not listed, leave it out.\n"
-        "2. Choose what YOU would actually share from this event. A detail, reaction, "
-        "or plain observation is enough. Feelings and first-person pronouns are optional. "
-        "Do not mechanically retell the event card or disclose private conflict details.\n"
-        "3. Do not write someone else's perspective.\n"
-        f"4. Write in {lang_name} ({code}), at most {MAX_POST_CHARS} characters. "
-        "A few words can be a complete post; do not pad it.\n"
-        "5. The event is completed, but its date may not be today. Use the supplied dates; "
-        "do not invent 'just now', weather, food, dialogue, outcomes or photo ownership.\n"
-        '6. Output JSON only: {"content": "..."}. Return {"content": ""} if there is '
-        "nothing this person would share."
-    )
-    user_text = (
-        _event_facts_block(ev, participant_names) + "\n\n"
-        + history_block(recent or []) + "\n\n" + rules
-    )
-    return [
-        {"role": "system", "content": system_text},
-        {"role": "user", "content": user_text},
-    ]
-
-
 def _comment_messages(
     *,
     commenter: dict,
@@ -793,7 +701,7 @@ def _comment_messages(
     relationship: dict,
 ) -> list[dict]:
     """评论 prompt：只能就「看到的动态 + 共享事件事实」说话，不得新增细节。"""
-    ev = _as_dict(event)
+    ev = writing.public_event(_as_dict(event))
     code = _language_of(commenter)
     lang_name = _language_name(code)
     dna = dna_from_persona(commenter)
@@ -834,7 +742,7 @@ def _comment_messages(
         "do not imply you were there or know unpublished event details."
     )
     user_text = (
-        'Their post: "' + str(post.get("content") or "")[:400] + '"\n\n'
+        'Their post: "' + str(post.get("content") or "")[:MAX_POST_CHARS] + '"\n\n'
         + shared_facts + "\n\n" + rules
     )
     return [
@@ -845,40 +753,6 @@ def _comment_messages(
 
 # --------------------------------------------------------------------------- #
 # LLM 调用（失败一律返回空串 → 上层返回 None，不写库）
-# --------------------------------------------------------------------------- #
-async def _llm_text(
-    llm: Any,
-    messages: list[dict],
-    *,
-    key: str,
-    schema_hint: str,
-    max_tokens: int = 260,
-) -> str:
-    if llm is None or getattr(llm, "uses_mock", False):
-        # 没有真实模型 = 宁可不发，也不编造
-        return ""
-    try:
-        from app.v2.llm_json import complete_json_safe  # noqa: PLC0415
-
-        data = await complete_json_safe(
-            llm,
-            messages,
-            schema_hint=schema_hint,
-            fallback=lambda: None,
-            temperature=0.9,
-            max_tokens=max_tokens,
-        )
-    except Exception as exc:  # noqa: BLE001 - LLM 挂掉不能拖垮后台循环
-        log.warning("事件动态 LLM 调用失败（%s: %s）", type(exc).__name__, exc)
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    value = data.get(key)
-    return value.strip() if isinstance(value, str) else ""
-
-
-# --------------------------------------------------------------------------- #
-# 数据库读写
 # --------------------------------------------------------------------------- #
 def _event_id(db: Any, event: dict) -> str:
     """事件 id：优先 event['id']，其次按 dedupe_key 反查（没有 id 就无法保证幂等）。"""
@@ -1043,74 +917,23 @@ def _relationship(db: Any, persona_a: str, persona_b: str) -> dict:
     return _row_dict(row)
 
 
-def _insert_post(db: Any, *, persona: dict, event: dict, event_id: str, content: str) -> dict:
+def _insert_post(db: Any, *, persona: dict, event: dict, event_id: str, content: str, generation: Any = None,
+                 commit: bool = True) -> dict:
     """写一条事件动态（调用方已确认不存在）。幂等由调用方在同一把锁内复核。"""
-    post_id = f"pp_{uuid.uuid4().hex[:12]}"
-    now = _now_iso()
-    metadata = {
-        "event_id": event_id,
-        "event_title": str(event.get("title") or ""),
-        "event_type": str(event.get("event_type") or ""),
-        "event_status": str(event.get("event_status") or ""),
-        "event_start_time": str(event.get("start_time") or ""),
-        "event_location": str(event.get("location") or ""),
-        "participants": _participants(event),
-        "prompt_version": PROMPT_VERSION,
-    }
-    values = (
-        post_id,
-        str(persona.get("id") or ""),
-        content,
-        "[]",                                    # media：事件动态是纯文字
-        _dumps([str(event.get("event_type") or "")] if event.get("event_type") else []),
-        _language_of(persona),
-        "public",
-        0,
-        0,
-        now,
-        "",                                      # expires_at：事件动态长期可见
-        POST_KIND_FEED,
-        "",
-        "",
-        event_id,
-        POST_TYPE_EVENT,
-        now,
-        _dumps(metadata),
-    )
-    with db._lock, db.conn:  # noqa: SLF001
-        # 同一把锁内复核：并发/重入时仍然只会有一条 (event_id, persona_id)
-        existing = db.conn.execute(
-            "SELECT * FROM persona_posts WHERE source_event_id=? AND persona_id=? LIMIT 1",
-            (event_id, str(persona.get("id") or "")),
-        ).fetchone()
-        if existing is not None:
-            return _row_to_post(existing)
-        db.conn.execute(
-            "INSERT INTO persona_posts (id, persona_id, content, media, tags, language,"
-            " visibility, like_count, comment_count, created_at, expires_at, post_kind,"
-            " alt_text, source_ref, source_event_id, post_type, published_at, metadata)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            values,
-        )
-        row = db.conn.execute("SELECT * FROM persona_posts WHERE id=?", (post_id,)).fetchone()
-    return _row_to_post(row)
-
-
-def _update_post(db: Any, post_id: str, *, content: str, persona: dict) -> dict:
-    """force=True 时原地重写正文（不新增行 → 幂等键始终唯一）。"""
-    now = _now_iso()
-    with db._lock, db.conn:  # noqa: SLF001
-        row = db.conn.execute("SELECT * FROM persona_posts WHERE id=?", (post_id,)).fetchone()
-        base = _row_to_post(row)
-        old_meta = base.get("metadata") if isinstance(base.get("metadata"), dict) else {}
-        merged = dict(old_meta)
-        merged.update({"content_updated_at": now, "prompt_version": PROMPT_VERSION})
-        db.conn.execute(
-            "UPDATE persona_posts SET content=?, language=?, metadata=? WHERE id=?",
-            (content, _language_of(persona), _dumps(merged), post_id),
-        )
-        row = db.conn.execute("SELECT * FROM persona_posts WHERE id=?", (post_id,)).fetchone()
-    return _row_to_post(row)
+    from app.v3 import publisher
+    payload = {"event_id":event_id,"event_title":event.get("title",""),
+               "event_type":event.get("event_type",""),"post_kind":POST_KIND_FEED}
+    with db._lock:
+        actual=db.conn.execute("SELECT * FROM persona_events WHERE id=?",(event_id,)).fetchone()
+    if actual:
+        payload.update(life_event_id=event_id,source_snapshot=publisher._life_snapshot(dict(actual)))
+    row=publisher.enqueue(db,persona_id=persona["id"],content=content,source_type="event",
+        source_event_id=event_id,payload=payload,generation=generation)
+    result=publisher.publish_one(db,row["id"])
+    if not result.get("published"): return {}
+    with db._lock:
+        saved=db.conn.execute("SELECT * FROM persona_posts WHERE id=?",(result["post_id"],)).fetchone()
+    return _row_to_post(saved)
 
 
 def _insert_comment(
@@ -1155,17 +978,10 @@ async def generate_post_for_participant(
     rng: random.Random | None = None,
     force: bool = False,
 ) -> dict | None:
-    """为某个参与者生成一条事件动态（幂等）。
+    """Publish one completed event through quality review, preserving existing posts.
 
-    - 事实只来自 ``event``（title/description/location/participants/时间），
-      prompt 里显式禁止新增地点、人物、日期、数字；
-    - 用该 persona 的 Speech DNA 声线、母语书写；
-    - 写入 ``persona_posts``：``source_event_id`` / ``post_type='life_event'`` /
-      ``published_at`` / ``metadata={'event_title','event_type',...}``；
-    - 同一 ``(event_id, persona_id)`` 已存在 → 直接返回已有行（``force=True`` 时
-      原地重写正文，**不新增行**）；
-    - LLM 不可用/失败/产出违反事实 → 返回 ``None``（不写库、不编造）；
-    - 只对 ``completed`` 事件发动态（planned/cancelled 不得当成已发生）。
+    Only expressly public source fields enter generation. New compatible public
+    details commit after the selected text has been successfully persisted.
     """
     ev = _as_dict(event)
     person = _as_dict(persona)
@@ -1182,7 +998,7 @@ async def generate_post_for_participant(
 
     status = str(ev.get("event_status") or "").strip().lower()
     existing = _find_post(db, event_id, persona_id)
-    if existing and not force:
+    if existing:
         # 幂等优先：即使事件状态后来被改（refresh_statuses 的边界情况），
         # 已经发过的动态仍然原样返回，不会消失或重复。
         return existing
@@ -1190,35 +1006,45 @@ async def generate_post_for_participant(
         log.debug("事件 %s 状态为 %s，不生成「已发生」动态", event_id, status or "(空)")
         return None
 
-    participant_names = _display_names(db, _participants(ev))
+    from app.v3 import publisher
+    publisher.ensure(db)
+    with db._lock:
+        pending=db.conn.execute("SELECT id FROM post_queue WHERE persona_id=? AND source_event_id=? AND source_type='event' AND status IN ('queued','review','waiting_media','failed')",(persona_id,event_id)).fetchone()
+    if pending: return None
+    previous = writing.generation_record(db, event_id, persona_id)
+    if previous.get("status") in ("declined", "invalid"):
+        return None
+    trigger = writing.public_event(ev)
+    if not trigger:
+        return None
     history = recent_posts(db, persona_id)
-    messages = _post_messages(persona=person, event=ev,
-                              participant_names=participant_names, recent=history)
-    content = await _llm_text(
-        llm, messages, key="content",
-        schema_hint='{"content": "a personal post, or empty to skip"}',
-        max_tokens=600,
-    )
-    content = post_text(content, limit=MAX_POST_CHARS)
-    if not content or (not force and duplicate_post(content, history)):
+    result = await writing.generate_public(db, llm, person, trigger=trigger, recent=history)
+    if result.status != "accepted":
+        writing.generation_record(db, event_id, persona_id, result)
         return None
-    problems = post_content_violations(content, ev, person)
-    if problems:
-        log.info("事件动态被事实校验拦下（%s）：%s", ",".join(problems), content[:80])
+    content = post_text(result.text, limit=MAX_POST_CHARS)
+    if not content or duplicate_post(content, history):
         return None
+    from app.v3 import publisher
+    payload={"event_id":event_id,"event_title":ev.get("title",""),"event_type":ev.get("event_type",""),
+             "post_kind":POST_KIND_FEED}
+    with db._lock:
+        actual=db.conn.execute("SELECT * FROM persona_events WHERE id=?",(event_id,)).fetchone()
+    if actual:
+        payload.update(life_event_id=event_id,source_snapshot=publisher._life_snapshot(dict(actual)))
+    row=publisher.enqueue(db,persona_id=persona_id,content=content,source_type="event",
+        source_event_id=event_id,payload=payload,generation=result)
+    delivery=publisher.publish_one(db,row["id"])
+    if delivery.get('reason')=='delivery_failed':
+        from app.v3.quality_engine import GenerationResult
+        writing.generation_record(db,event_id,persona_id,GenerationResult('unavailable',reason='delivery_failed'))
+    else:writing.generation_record(db,event_id,persona_id,result)
+    if not delivery.get("published"): return None
+    with db._lock:
+        post=_row_to_post(db.conn.execute("SELECT * FROM persona_posts WHERE id=?",(delivery["post_id"],)).fetchone())
+    writing.record_public_trace(db,result,post["id"],person)
+    return post
 
-    from app.v3.social_writing import grounded_post
-
-    content = await grounded_post(
-        llm, content, source={"event": _event_facts_block(ev, participant_names)},
-        language=_language_of(person), limit=MAX_POST_CHARS,
-    )
-    if not content or post_content_violations(content, ev, person) or (not force and duplicate_post(content, history)):
-        return None
-
-    if existing and force:
-        return _update_post(db, str(existing.get("id")), content=content, persona=person)
-    return _insert_post(db, persona=person, event=ev, event_id=event_id, content=content)
 
 
 async def generate_event_posts(
@@ -1261,10 +1087,17 @@ async def generate_event_posts(
             skipped.append({"persona_id": persona_id, "reason": "persona_missing"})
             continue
 
+        prior = writing.generation_record(db, event_id, persona_id)
+        if prior.get("status") in ("declined", "invalid"):
+            skipped.append({"persona_id": persona_id, "reason": prior["status"]})
+            continue
         traits = dna_traits_for(persona)
         count = _recent_post_count(db, persona_id)
-        if not should_post(persona=persona, dna_traits=traits, event=ev,
+        if prior.get("status") != "unavailable" and not should_post(persona=persona, dna_traits=traits, event=ev,
                            recent_post_count=count, rng=rng):
+            from app.v3.quality_engine import GenerationResult
+
+            writing.generation_record(db, event_id, persona_id, GenerationResult("declined", reason="not_interested"))
             skipped.append({"persona_id": persona_id, "reason": "should_post_false"})
             continue
 
@@ -1273,7 +1106,9 @@ async def generate_event_posts(
             posts.append(post)
             created += 1
         else:
-            skipped.append({"persona_id": persona_id, "reason": "generation_failed"})
+            record = writing.generation_record(db, event_id, persona_id)
+            reason = "generation_failed" if record.get("status") == "unavailable" else (record.get("status") or "declined")
+            skipped.append({"persona_id": persona_id, "reason": reason})
     return {"posts": posts, "skipped": skipped}
 
 
@@ -1316,27 +1151,19 @@ async def maybe_persona_comment(
     if rng.random() >= prob:
         return None
 
-    ev = _as_dict(event)
-    participant_names = _display_names(db, _participants(ev)) if ev else {}
-    messages = _comment_messages(
-        commenter=person, post=post_data, event=ev,
-        participant_names=participant_names, relationship=relationship,
-    )
-    text = await _llm_text(
-        llm, messages, key="comment",
-        schema_hint='{"comment": "one short comment"}',
-        max_tokens=180,
-    )
-    text = post_text(text, limit=MAX_COMMENT_CHARS)
+    # A public comment sees the published post and explicitly public event fields.
+    # Being a participant does not authorize leaking a private event ledger.
+    trigger = {"kind": "public_post", "post_id": post_id, "content": post_data.get("content") or "",
+               "event": writing.public_event(_as_dict(event)), "relationship": {
+                   k: relationship[k] for k in ("relation_type", "closeness", "tension") if k in relationship}}
+    result = await writing.generate_public(db, llm, person, trigger=trigger, channel="comment",
+                                          allow_new_details=False)
+    text = post_text(result.text, limit=MAX_COMMENT_CHARS) if result.status == "accepted" else ""
     if not text:
         return None
-    problems = post_content_violations(text, ev, person)
-    # 评论更短、更口语，只拦「提到 AI」和「编造地名/年份」；太短不算错
-    problems = [p for p in problems if p != "too_short"]
-    if problems:
-        log.info("评论被事实校验拦下（%s）：%s", ",".join(problems), text[:60])
-        return None
-    return _insert_comment(db, post=post_data, commenter=person, content=text)
+    comment = _insert_comment(db, post=post_data, commenter=person, content=text)
+    writing.record_public_trace(db, result, str(comment["id"]), person, channel="comment")
+    return comment
 
 
 # --------------------------------------------------------------------------- #
@@ -1381,7 +1208,7 @@ def _record_posts_attempt(
         if not isinstance(meta, dict):
             meta = {}
         attempts = int(_as_float(meta.get("posts_attempts"), 0)) + 1
-        final = generated > 0 or not retryable or attempts >= POSTS_EVAL_RETRY_LIMIT
+        final = not retryable or attempts >= POSTS_EVAL_RETRY_LIMIT
         meta["posts_attempts"] = attempts
         meta["posts_generated"] = int(generated)
         meta["posts_last_attempt_at"] = now
@@ -1407,23 +1234,7 @@ def value_tier(event_type: Any) -> int:
 def _completed_event_rows(
     db: Any, *, day: str | None, limit: int, since_hours: float | None = None
 ) -> list[dict]:
-    """取「还没评估过」的 completed 事件，**先高价值、同层再先老后新**。
-
-    排序 = ``value_tier DESC, 事件结束时间 ASC, id ASC``：
-    - 价值优先：当天信息流应当先出现 achievement / social 这类值得分享的事件，
-      而不是先冒出一堆 meal / daily_routine（阶段二「当天感」的核心）；
-    - 同价值层内先老后新：后台每轮只处理 ``max_events`` 条，若按最新优先，队列会
-      永远停在最新那几条低概率事件上，生活系统看起来停摆；先老后新让积压被推完。
-
-    ``since_hours`` 用「事件真正结束的时间」做下界：
-    ``COALESCE(NULLIF(completed_at,''), NULLIF(end_time,''), start_time)``。
-    本项目的 ISO8601 字符串格式统一（``YYYY-MM-DDTHH:MM:SS+00:00``），
-    字典序即时间序，所以直接字符串比较即可（与项目其他地方一致）。
-
-    已经评估终结（metadata 有 ``posts_evaluated_at``）的事件不再返回——
-    这是「人决定不发就是不发」的产品语义，也是队列能往前走的关键
-    （否则每轮都在重试同样几条被概率拒绝的事件）。
-    """
+    """Oldest unfinalized completed events, without a shared story-type ranking."""
     sql = (
         "SELECT * FROM persona_events WHERE event_status=?"
         # 终结标记用 JSON 键名字面匹配；只做粗筛，最终以解析后的 metadata 为准
@@ -1440,8 +1251,7 @@ def _completed_event_rows(
         )
         params.append(_hours_ago_iso(float(since_hours)))
     sql += (
-        f" ORDER BY {_VALUE_TIER_SQL} DESC,"
-        " COALESCE(NULLIF(completed_at, ''), NULLIF(end_time, ''), start_time) ASC,"
+        " ORDER BY COALESCE(NULLIF(completed_at, ''), NULLIF(end_time, ''), start_time) ASC,"
         " id ASC LIMIT ?"
     )
     params.append(max(1, int(limit)))
@@ -1715,7 +1525,11 @@ async def run_posts_cycle(
         # 不依赖随机数：第一次若有人选择不发，也不会在下一次循环里突然补发。
         # 顺手给「老数据」补上终结标记（历史动态是本次改动之前生成的，没有 metadata），
         # 否则它们会每轮占掉候选名额。
-        if already:
+        retry_pending = any(
+            writing.generation_record(db, event_id, pid).get("status") == "unavailable"
+            for pid in _participants(event)
+        )
+        if already and not retry_pending:
             _record_posts_attempt(db, event_id, generated=len(already), retryable=False)
             stats["skipped"] += 1
             continue
@@ -1723,7 +1537,8 @@ async def run_posts_cycle(
         result = await generate_event_posts(
             db, llm, event, rng=rng, max_posts=remaining
         )
-        new_posts = list(result.get("posts") or [])
+        existing_ids = {str(post["id"]) for post in already}
+        new_posts = [post for post in result.get("posts") or [] if str(post["id"]) not in existing_ids]
         skipped_items = list(result.get("skipped") or [])
         stats["events"] += 1
         stats["posts"] += len(new_posts)

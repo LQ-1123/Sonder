@@ -68,8 +68,16 @@ function ResourceEditor({ provider, initial, defaults, quotaGroups, routeGroups,
   const [saving, setSaving] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
   const [savedError, setSavedError] = useState("");
+  const [models,setModels]=useState<string[]>([]);
+  const [discovering,setDiscovering]=useState(false);
+  const [discoveryMessage,setDiscoveryMessage]=useState("");
   const change = (key: keyof ResourceDraft, value: string) => setDraft((current) => ({ ...current, [key]: value }));
   const selectedQuota = quotaGroups.find((group) => group.id === draft.quota_group_id);
+  const discover=async()=>{
+    setDiscovering(true);setDiscoveryMessage("");
+    try{const result=await apiPost<{models:string[];message:string}>(`${PROVIDER_RESOURCES_PATH}/discover-models`,{base_url:draft.base_url,api_key:draft.api_key,resource_id:savedResource?.id});setModels(result.models);setDiscoveryMessage(result.message);}
+    catch(cause){setDiscoveryMessage(errorMessage(cause));}finally{setDiscovering(false);}
+  };
   const save = async () => {
     const errors = validateResourceDraft(draft, savedResource);
     setIssues(errors);
@@ -101,12 +109,14 @@ function ResourceEditor({ provider, initial, defaults, quotaGroups, routeGroups,
             <Field label="资源名称" htmlFor="pool-name"><TextInput id="pool-name" value={draft.name} onChange={(value) => change("name", value)} placeholder="例如：生产账号 A" /></Field>
             <Field label="API Key" htmlFor="pool-key" hint={savedResource ? "留空保留现有密钥；提交后输入框会清空" : "仅本次提交，之后只展示指纹"}><TextInput id="pool-key" type="password" value={draft.api_key} onChange={(value) => change("api_key", value)} /></Field>
             <Field label="Base URL" htmlFor="pool-base"><TextInput id="pool-base" value={draft.base_url} onChange={(value) => change("base_url", value)} placeholder="https://…" /></Field>
-            <Field label="模型" htmlFor="pool-model" hint="仅在相同模型内分配请求，不自动更换模型"><TextInput id="pool-model" value={draft.model} onChange={(value) => { setDraft((current) => ({ ...current, model: value, route_group_id: "" })); }} /></Field>
+            <Field label="模型" htmlFor="pool-model" hint="可获取列表或手填；选择后测试实际能力"><TextInput id="pool-model" value={draft.model} onChange={(value) => { setDraft((current) => ({ ...current, model: value, route_group_id: "" })); }} />{provider==="llm"?<><Button size="sm" disabled={discovering||!draft.base_url||(!draft.api_key&&!savedResource)} onClick={()=>void discover()}>{discovering?"获取中…":"获取模型列表"}</Button>{models.length?<Select value={draft.model} onChange={value=>change("model",value)} options={[{value:"",label:"选择模型"},...models.map(value=>({value,label:value}))]}/>:null}{discoveryMessage?<p className="admin-muted">{discoveryMessage}</p>:null}</>:null}</Field>
+          </div>
+          <details style={{marginTop:16}}><summary>高级：共享配额与并发保护</summary><div className="admin-form-grid">
             <Field label="配额组" htmlFor="pool-quota-group" hint="同一上游账号或同一份额度的密钥应共用一组，避免重复计算容量">
               <Select id="pool-quota-group" value={draft.quota_group_id} onChange={(value) => change("quota_group_id", value)} options={[...(!savedResource ? [{ value: "", label: "新建独立配额组" }] : []), ...quotaGroups.filter((group) => group.provider === provider).map((group) => ({ value: group.id, label: `${group.name} · 并发 ${group.concurrency_limit ?? "—"}` }))]} />
             </Field>
           </div>
-          {draft.quota_group_id ? <p className="admin-muted">共享上限：并发 {selectedQuota?.concurrency_limit ?? savedResource?.concurrency_limit ?? "—"} · RPM {cap(selectedQuota?.rpm_limit)} · TPM {cap(selectedQuota?.tpm_limit)}。调整整组上限请使用“高级：配额与路由组”。</p> : <LimitInputs draft={draft} onChange={change} />}
+          {draft.quota_group_id ? <p className="admin-muted">共享上限：并发 {selectedQuota?.concurrency_limit ?? savedResource?.concurrency_limit ?? "—"} · RPM {cap(selectedQuota?.rpm_limit)} · TPM {cap(selectedQuota?.tpm_limit)}。调整整组上限请使用“高级：配额与路由组”。</p> : <LimitInputs draft={draft} onChange={change} />}</details>
           {provider === "fish" ? <div className="admin-form-grid" style={{ marginTop: 12 }}>
             <Field label="支持的音色 ID（可选）" htmlFor="pool-voices" hint="以逗号或换行分隔；留空交由探测确认"><TextInput id="pool-voices" value={draft.voice_ids} onChange={(value) => change("voice_ids", value)} /></Field>
             <Field label="支持的语言（可选）" htmlFor="pool-languages" hint="例如 en, zh"><TextInput id="pool-languages" value={draft.languages} onChange={(value) => change("languages", value)} /></Field>
@@ -280,7 +290,8 @@ export default function ProviderResources({ defaults = {}, onModesChange }: {
           { key: "quota", header: "共享配额", render: (resource) => <><div>{quotas.find((group) => group.id === resource.quota_group_id)?.name ?? "独立配额组"}</div><div className="admin-muted">并发 {resource.concurrency_limit ?? "—"} · RPM {cap(resource.rpm_limit)} · TPM {cap(resource.tpm_limit)}</div><div className="admin-muted">日 {cap(resource.daily_limit)} / 月 {cap(resource.monthly_limit)}</div><div className="admin-muted">余额 {resource.balance_source === "manual" ? `${resource.balance_value ?? "—"}（手工）` : "未知"}</div></> },
           { key: "runtime", header: "运行情况", render: (resource) => {
             const runtime = stats.data?.resources[resource.id] ?? resource.runtime;
-            return <><div>使用中 {display(runtime?.active ?? runtime?.in_flight ?? runtime?.inflight)}</div><div className="admin-muted">冷却 {display(runtime?.cooldown_seconds ?? runtime?.cooldown_remaining ?? runtime?.cooldown_s)} 秒</div><div className="admin-muted">耗时均值 {display(runtime?.ewma_seconds)} 秒</div><div className="admin-muted">完成 {display(runtime?.completed)} · 失败 {display(runtime?.failures)}</div><div className="admin-muted">组今日请求 {display(runtime?.daily_requests)} · 本月 {display(runtime?.monthly_requests)}</div></>;
+            const active=Number(runtime?.active ?? runtime?.in_flight ?? runtime?.inflight ?? 0);const limit=Number(resource.concurrency_limit||1);
+            return <><div>使用中 {display(runtime?.active ?? runtime?.in_flight ?? runtime?.inflight)}</div><progress aria-label={`${resource.name}负载`} value={active} max={Math.max(1,limit)} style={{width:"100%",accentColor:resource.last_error?"#c33":"var(--admin-primary)"}}/><div className="admin-muted">冷却 {display(runtime?.cooldown_seconds ?? runtime?.cooldown_remaining ?? runtime?.cooldown_s)} 秒</div><div className="admin-muted">耗时均值 {display(runtime?.ewma_seconds)} 秒</div><div className="admin-muted">完成 {display(runtime?.completed)} · 失败 {display(runtime?.failures)}</div><div className="admin-muted">组今日请求 {display(runtime?.daily_requests)} · 本月 {display(runtime?.monthly_requests)}</div></>;
           } },
           { key: "actions", header: "操作", render: (resource) => <div className="admin-row" style={{ minWidth: 170 }}>
             <Button size="sm" disabled={Boolean(busy)} onClick={() => setEditor({ provider: resource.provider, resource })}>编辑</Button>

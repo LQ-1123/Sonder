@@ -12,7 +12,7 @@
  *   避免出现「英国名字 + 德国城市」。
  *
  * 预览捏人走 `GET /api/admin/preview-personas?count=&language=`，和真实兜底捏人
- * 用同一套取池逻辑，所以这里改完素材（保存后）立刻能看出效果；预览本身不写库、不调 LLM。
+ * 用同一套取池逻辑，所以这里改完素材（保存后）立刻能看出效果；预览不写库，简介由 LLM 按个体设定生成。
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -429,7 +429,7 @@ export default function PoolSection() {
             <span className="admin-card-sub">
               {preview.data.error
                 ? "预览失败"
-                : `${preview.data.count ?? 0} 个 · 不写库、不调模型，保存后才影响真实捏人`}
+                : `${preview.data.count ?? 0} 个 · 不写库，简介按每个人的设定生成`}
             </span>
           </div>
 

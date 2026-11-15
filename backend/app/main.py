@@ -106,18 +106,30 @@ async def lifespan(app: FastAPI):
         db, app.state.v2.voice, os.path.join(str(settings.data_path), "v3_audio"))
     app.state.session_store = SessionStore(ttl_s=float(os.getenv("SESSION_TTL_S", "3600")))
     app.state.background_jobs = DurableJobQueue(db.conn, lock=db._lock)
+    from app.v3 import account_deletion
+    from app.v3 import moderation
+    from app.v3 import daily_schedules
+    from app.admin import workshop
+    daily_schedules.ensure_schema(db)
+    workshop.ensure_schema(db)
+    moderation.ensure_schema(db)
+    account_deletion.ensure_schema(db)
 
     # No provider or world generation is awaited before serving requests.
     from app.providers.metrics import periodic_flush
+    from app.maintenance import publisher_loop
     tasks = [
+        asyncio.create_task(account_deletion.erasure_worker(db, str(settings.data_path)), name="account-erasure"),
         asyncio.create_task(maintenance_loop(app, settings, engines, app.state.background_jobs),
                             name="durable-maintenance"),
         asyncio.create_task(client_events.event_worker(db, app.state.v3), name="client-events"),
         asyncio.create_task(calls.cleanup_sessions(app), name="call-cleanup"),
         asyncio.create_task(periodic_flush(app.state.v2.provider_pool), name='provider-metrics'),
+        asyncio.create_task(moderation.mail_worker(db), name="moderation-mail"),
+        asyncio.create_task(publisher_loop(db), name="content-publisher"),
     ]
-    app.state.maintenance_task = tasks[0]
-    app.state.client_events_task = tasks[1]
+    app.state.maintenance_task = tasks[1]
+    app.state.client_events_task = tasks[2]
     if settings.tts.prewarm or settings.stt.backend != "mock":
         task = asyncio.create_task(engines.prewarm("all"), name="prewarm")
         app.state.warm_task = task
@@ -173,13 +185,19 @@ def create_app() -> FastAPI:
     _env_origins = [
         o.strip() for o in _os.getenv("CORS_ORIGINS", "").split(",") if o.strip()
     ]
+    # Account startup/session calls use credentials='include'. WebView's normal
+    # fetch path requires both an exact allowed origin and allow-credentials,
+    # including for unauthenticated/error responses. '*' is not an account origin.
+    _cors_origins = [origin for origin in (_env_origins or settings.server.cors_origins) if origin != "*"]
+    if not _env_origins and not _cors_origins:
+        _cors_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(dict.fromkeys([*(_env_origins or settings.server.cors_origins), "https://localhost"])),
-        allow_credentials=False,
+        allow_origins=list(dict.fromkeys([*_cors_origins, "https://localhost"])),
+        allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["*"],
+        expose_headers=["Retry-After", "Content-Range", "Accept-Ranges", "Content-Length"],
     )
 
     @app.middleware("http")

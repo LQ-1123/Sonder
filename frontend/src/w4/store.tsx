@@ -50,6 +50,7 @@ import { clientApi, nativeBridge } from "./v3/clientApi";
 import { connectClientEvents } from "./v3/clientEvents";
 import { queryClient } from "./queryClient";
 import { AudioPoller, CoalescedRefresh, eventRefreshTargets } from "./clientRefresh";
+import { subscribeSocialChanges } from "./socialChanges";
 import { canRequestSuggestion } from "./messageActions";
 import { addExpression as apiAddExpression } from "./api";
 import { playMessageSound, playRequestSound, unlockNotifyAudio } from "./notify";
@@ -284,14 +285,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const onVisible = () => { if (document.visibilityState === "visible") { void friendRefresh.run(); void threadRefresh.run(); } };
     const onKick = () => { void friendRefresh.run(); void threadRefresh.run(); };
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("speakeasy:refresh", onKick);
+    const stopSocial = subscribeSocialChanges(onKick);
     return () => {
       stopped = true;
       disconnect();
       friendRefresh.stop();
       threadRefresh.stop();
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("speakeasy:refresh", onKick);
+      stopSocial();
     };
   }, []);
   const toastTimer = useRef<number | null>(null);
@@ -652,39 +653,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, [showToast]);
 
-  const acceptRequest = useCallback(
-    (friendId: string) => {
-      const req = requests.find((r) => r.id === friendId);
-      if (!req) return;
-      setRequests((list) => list.filter((r) => r.id !== friendId));
-      setFriends((list) => [
-        { ...req, isRequest: false, requestNote: undefined, closeness: 1, unread: 1, lastActive: "刚刚" },
-        ...list,
-      ]);
-      setMessages((list) => [
-        ...list,
-        {
-          id: nextId("f"),
-          friendId,
-          from: "friend",
-          kind: "voice",
-          text: req.greeting,
-          translation: req.greetingZh,
-          durationMs: 5200,
-          time: new Date().toISOString(),
-          read: false,
-        },
-      ]);
-      showToast(`已添加 ${req.name}`, "success");
-      void apiAcceptFriend(friendId);
-    },
-    [requests, showToast],
-  );
+  const acceptRequest = useCallback((friendId: string) => {
+    void apiAcceptFriend(friendId).then((result) => {
+      showToast(result.status === "declined" ? "申请已拒绝" : "已添加好友", "success");
+    }).catch((error) => showToast(error instanceof Error ? error.message : "申请处理失败", "error"));
+  }, [showToast]);
 
   const declineRequest = useCallback((friendId: string) => {
-    setRequests((list) => list.filter((r) => r.id !== friendId));
-    showToast("已忽略");
-    void apiDeclineFriend(friendId);
+    void apiDeclineFriend(friendId).then((result) => {
+      showToast(result.status === "accepted" ? "已经是好友" : "申请已拒绝");
+    }).catch((error) => showToast(error instanceof Error ? error.message : "申请处理失败", "error"));
   }, [showToast]);
 
   const reloadAll = useCallback(async () => {

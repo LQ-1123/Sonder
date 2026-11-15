@@ -200,6 +200,9 @@ CREATE TABLE IF NOT EXISTS ads_events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ads_events_delivery ON ads_events(delivery_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ads_events_type ON ads_events(delivery_id,type,created_at);
+CREATE TRIGGER IF NOT EXISTS ads_events_immutable BEFORE UPDATE ON ads_events
+BEGIN SELECT RAISE(ABORT,'immutable_ad_event'); END;
 CREATE TABLE IF NOT EXISTS ads_chat_audit (
     delivery_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -697,7 +700,15 @@ def ad_opt_in_allowed(db: Any, user_id: str) -> tuple[bool, str]:
     account = accounts.account_for_user(db, user_id)
     if account is not None:
         caps = accounts.capabilities(db, user_id)
-        if caps["age"]["group"] != "adult" or not caps["age"]["verified"]:
+        group = str(caps["age"]["group"] or "unknown")
+        verified = bool(caps["age"]["verified"])
+        if not verified and accounts.age_verification_for(db, user_id) is None:
+            # 从未写过核验记录的邮箱账号（含本次修复前的老用户）：按资料自报生日
+            # 给口径，与前端「填真实生日即可开启」的提示一致；一旦存在任何核验
+            # 记录（自报/运营/监护码），以记录为准。
+            if profile_age_group(db, user_id) == "adult":
+                return True, ""
+        if group != "adult" or not verified:
             return False, "not_adult_verified"
         if not caps["features"].get("ads", False):
             return False, "ads_not_allowed"
@@ -1006,7 +1017,7 @@ def _reserve(
                 " confirmed_at, last_event_at, context) VALUES (?,?,?,?,?,?,?,?,'reserved',?,?,?,?,?,?)",
                 (delivery_id, user_id, campaign["id"], int(campaign["version"]),
                  campaign["brand_id"], channel, persona_id, creative["id"], reason, -1,
-                 _iso(moment), "", "", _dumps(context_extra or {})),
+                 _iso(moment), "", "", _dumps({**(context_extra or {}), "is_test": bool((campaign.get("constraints") or {}).get("is_test"))})),
             )
             db.conn.commit()
     except Exception as exc:  # noqa: BLE001
@@ -1192,8 +1203,8 @@ def record_event(
     with db._lock, db.conn:  # noqa: SLF001
         db.conn.execute(
             "INSERT INTO ads_events (id, delivery_id, user_id, type, payload, created_at)"
-            " VALUES (?,?,?,?,?,?)",
-            (_new_id("ae"), delivery_id, user_id, kind, _dumps(payload or {}), _iso(moment)),
+            " SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM ads_events WHERE delivery_id=? AND type=?)",
+            (_new_id("ae"), delivery_id, user_id, kind, _dumps(payload or {}), _iso(moment), delivery_id, kind),
         )
         db.conn.execute(
             "UPDATE ads_deliveries SET status=?, last_event_at=? WHERE id=?",
@@ -1240,26 +1251,62 @@ def preview(db: Any, campaign_id: str, *, channel: str = "chat") -> dict:
     }
 
 
-def campaign_stats(db: Any, campaign_id: str = "") -> dict:
+def campaign_stats(db: Any, campaign_id: str = "", *, period: str = "all", start: str = "", end: str = "", channel: str = "") -> dict:
+    """Deduplicate historical events by exposure/type; attribute all clicks to exposure time.
+
+    Range dates are inclusive Shanghai calendar dates. A late click updates its original
+    exposure cohort, never the click-date cohort. Tests are explicit delivery/campaign flags.
+    """
+    if period not in ("all", "day", "week", "month", "year"):
+        raise ValueError("Invalid reporting period")
+    for value in (start, end):
+        if value:
+            datetime.strptime(value, "%Y-%m-%d")
+    if start and end and start > end:
+        raise ValueError("Start must precede end")
+    if channel and channel not in CHANNELS:
+        raise ValueError("Invalid channel")
     if not _ensure(db):
         return {"items": []}
-    sql = (
-        "SELECT campaign_id,"
-        " SUM(CASE WHEN status IN ('delivered','impression','clicked') THEN 1 ELSE 0 END) AS delivered,"
-        " SUM(CASE WHEN status IN ('impression','clicked') THEN 1 ELSE 0 END) AS impressions,"
-        " SUM(CASE WHEN status='clicked' THEN 1 ELSE 0 END) AS clicks,"
-        " SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) AS closes,"
-        " SUM(CASE WHEN status='reported' THEN 1 ELSE 0 END) AS reports"
-        " FROM ads_deliveries"
-    )
-    params: list[Any] = []
-    if campaign_id:
-        sql += " WHERE campaign_id=?"
-        params.append(campaign_id)
-    sql += " GROUP BY campaign_id"
-    with db._lock:  # noqa: SLF001
-        rows = db.conn.execute(sql, tuple(params)).fetchall()
-    return {"items": [dict(r) for r in rows]}
+    local_date = "date(cohort_at,'+8 hours')"
+    bucket = {"all": "'all'", "day": local_date,
+              "week": f"date({local_date}, '-' || ((CAST(strftime('%w',{local_date}) AS INTEGER)+6)%7) || ' days')",
+              "month": "strftime('%Y-%m',cohort_at,'+8 hours')",
+              "year": "strftime('%Y',cohort_at,'+8 hours')"}[period]
+    sql = """WITH events AS (
+      SELECT delivery_id, MIN(CASE WHEN type='impression' THEN created_at END) exposure_at,
+       MAX(type='click') clicked,MAX(type='close') closed,MAX(type='report') reported
+      FROM ads_events GROUP BY delivery_id
+    ), evidence AS (
+      SELECT d.*,e.exposure_at,COALESCE(e.clicked,0) clicked,COALESCE(e.closed,0) closed,COALESCE(e.reported,0) reported,
+       COALESCE(e.exposure_at,NULLIF(d.confirmed_at,''),d.reserved_at) cohort_at
+      FROM ads_deliveries d LEFT JOIN events e ON e.delivery_id=d.id
+      LEFT JOIN ads_campaign_versions v ON v.campaign_id=d.campaign_id AND v.version=d.campaign_version
+      WHERE COALESCE(json_extract(CASE WHEN json_valid(d.context) THEN d.context ELSE '{}' END,'$.is_test'),
+       json_extract(CASE WHEN json_valid(v.payload) THEN v.payload ELSE '{}' END,'$.constraints.is_test'),0)<>1
+    ) SELECT campaign_id,""" + bucket + """ bucket,
+      SUM(CASE WHEN confirmed_at<>'' OR exposure_at IS NOT NULL THEN 1 ELSE 0 END) delivered,
+      SUM(exposure_at IS NOT NULL) impressions,
+      SUM(CASE WHEN exposure_at IS NOT NULL THEN clicked ELSE 0 END) clicks,
+      SUM(closed) closes,SUM(reported) reports FROM evidence WHERE 1=1"""
+    params = []
+    for column, value in (("campaign_id", campaign_id), ("channel", channel)):
+        if value:
+            sql += f" AND {column}=?"
+            params.append(value)
+    if start:
+        sql += f" AND {local_date}>=?"
+        params.append(start)
+    if end:
+        sql += f" AND {local_date}<=?"
+        params.append(end)
+    sql += " GROUP BY campaign_id,bucket ORDER BY bucket DESC,campaign_id"
+    with db._lock:
+        rows = [dict(r) for r in db.conn.execute(sql, params).fetchall()]
+    for row in rows:
+        row["ctr"] = row["clicks"] / row["impressions"] if row["impressions"] else 0
+    return {"items": rows, "timezone": "Asia/Shanghai", "period": period,
+            "cohort": "first_impression", "test_traffic_excluded": True}
 
 
 def list_deliveries(db: Any, *, user_id: str = "", campaign_id: str = "", limit: int = 100) -> list[dict]:

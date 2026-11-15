@@ -27,6 +27,7 @@ export type Route =
 
 export interface Friend {
   id: string;
+  personaId?: string;
   name: string;
   /** 后端捏人时定下的性别（male/female），用于匹配头像与声音 */
   gender?: string;
@@ -161,6 +162,7 @@ export interface Profile {
   gender?: "male" | "female" | "";
   /** 母语（语言代码，如 zh/en） */
   nativeLanguage?: string;
+  spokenLanguages?: string[];
   /** 各在练语言的当前水平：{ en: "能聊几句", de: "刚开始" } */
   levels?: Record<string, string>;
   weaknesses: string[];

@@ -24,6 +24,7 @@ import { adminKeys } from "../queryKeys";
 import { Badge, Button, ErrorState, Field, LoadingState, TextInput, useToasts, ToastStack } from "../ui";
 import type { ProviderModes, ResourceDraft, ResourceProvider } from "../providerResources";
 import ProviderResources from "./ProviderResources";
+import SearchConfigCard from "./SearchConfigCard";
 
 /* -------------------------------------------------------------------------- */
 /* 类型                                                                        */
@@ -360,6 +361,7 @@ export default function ConfigSection() {
 
       <div className="admin-col" style={{ gap: 20 }}>
         <ProviderResources defaults={defaults} onModesChange={setModes} />
+        <SearchConfigCard />
         <details className="admin-card">
           <summary>旧配置、模型默认设置与回退</summary>
           <p className="admin-muted">保留原来的 LLM、STT、TTS 与 Deepgram 配置。资源池启用时旧密钥不可修改；回退操作由上方各提供方卡片显式切换。</p>

@@ -42,6 +42,10 @@ def save_user_image(
     :func:`app.v3.media_access.register_uploaded_asset` 从数据目录定位应用库
     （``/api/v3/media/upload`` 路由目前没传 db 句柄，后续可由接线方显式传入）。
     """
+    if db is not None:
+        from app.v3.account_deletion import is_deleted
+        if is_deleted(db, user_id):
+            raise UploadError("账号已注销")
     if not raw:
         raise UploadError("图片内容为空")
     if len(raw) > MAX_BYTES:
@@ -78,12 +82,18 @@ def save_user_image(
     log.info("用户图片已保存 %s (%dx%d)", path, image.width, image.height)
     url = f"/uploads/{user_hash(user_id)}/{filename}"
     # 多用户隔离：登记 owner（相对 /uploads/ 的路径，含 per-user 目录，避免同图去重串号）
-    register_uploaded_asset(
+    registered = register_uploaded_asset(
         uploads_root,
         user_id,
         f"{user_hash(user_id)}/{filename}",
         db=db,
     )
+    if db is not None:
+        from app.v3.account_deletion import is_deleted
+        if is_deleted(db, user_id) or not registered:
+            if os.path.isfile(path):
+                os.remove(path)
+            raise UploadError("图片保存未完成，请重试")
     return {
         "url": url,
         "width": image.width,

@@ -61,7 +61,9 @@ class MockLLM:
 
 
 @pytest.fixture()
-def ctx(tmp_path):
+def ctx(tmp_path, monkeypatch):
+    # This suite preserves the legacy multimodal stream payload contract.
+    monkeypatch.setenv("SE_CHARACTER_QUALITY", "0")
     db = DB(str(tmp_path / "v2.db"))
     db.init()
     friend = db.create_friend(

@@ -15,9 +15,15 @@ from app.v3.identity import set_current_user, reset_current_user
 
 class FakeChat:
     def __init__(self, directory):
-        self.engines = SimpleNamespace(llm=SimpleNamespace(uses_mock=False, stream_chat=self.stream))
+        self.engines = SimpleNamespace(llm=SimpleNamespace(uses_mock=False, stream_chat=self.stream,
+                                                          complete_json=self.plan))
         self.audio=SimpleNamespace(audio_dir=str(directory))
-    def _call_turn_plan(self, *args): return None
+    def _call_turn_plan(self, *args, **kwargs): return None
+    async def plan(self, *args, **kwargs):
+        return {"directive": "Respond to their greeting", "facts": []}
+    def _quality_context(self, friend, text, history, plan, **kwargs):
+        return {"persona": {}, "user_text": text, "query": text, "history": history,
+                "known_facts": {}, "established_life": "", "user_id": friend.get("owner_user_id")}
     def _call_system_prompt(self, *args): return 'Respond briefly.'
     async def stream(self, *args, **kwargs): yield 'Hello there.'
     async def _synth_sentence(self, *args, **kwargs):

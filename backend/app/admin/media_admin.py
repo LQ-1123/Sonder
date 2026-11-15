@@ -366,50 +366,23 @@ async def fetch(
 
 async def _post_photo(db: Any, llm: Any, persona: dict[str, Any], image: dict[str, Any]) -> dict[str, Any] | None:
     """用一张图给人物发一条配文动态（LLM 按图写文案；失败则跳过）。"""
-    from app.admin import persona_studio as ps  # noqa: PLC0415
-
-    caption = ""
-    for _try in range(2):
-        try:
-            caption = await ps._llm_caption(llm, persona, image)  # noqa: SLF001
-        except Exception:  # noqa: BLE001
-            caption = ""
-        if caption:
-            break
-    if not caption:
-        return None
-    import uuid
-    from datetime import datetime, timedelta, timezone
-
-    created = datetime.now(timezone.utc) - timedelta(minutes=int(time.time() % 120) + 5)
-    source_ref = {
-        "kind": "stock_photo",
-        "caption": "llm",
-        "author": str(image.get("author") or ""),
-        "license": str(image.get("license") or ""),
-        "url": str(image.get("thumb_url") or ""),
-    }
-    try:
-        with db._lock, db.conn:  # noqa: SLF001
-            db.conn.execute(
-                "INSERT INTO persona_posts (id, persona_id, content, media, tags, language,"
-                " visibility, like_count, comment_count, created_at, expires_at,"
-                " post_kind, alt_text, source_ref)"
-                " VALUES (?,?,?,?, '[]', ?, 'public', 0, 0, ?, '', 'life_photo', ?, ?)",
-                (
-                    f"pp_{uuid.uuid4().hex[:12]}",
-                    str(persona["id"]),
-                    caption[:400],
-                    json.dumps([image["path"]], ensure_ascii=False),
-                    str(persona.get("language") or "en")[:8],
-                    created.isoformat(timespec="seconds"),
-                    str(image.get("title") or "")[:200],
-                    json.dumps(source_ref, ensure_ascii=False, separators=(",", ":")),
-                ),
-            )
-    except sqlite3.Error:
-        return None
-    return {"persona_id": persona["id"], "content": caption, "image": image["path"]}
+    from app.v3 import life_posts,publisher,content_budget
+    tags=image.get("tags") or []
+    if isinstance(tags,str):
+        try:tags=json.loads(tags)
+        except ValueError:tags=[]
+    with content_budget.scope(db):
+        data=await life_posts.image_caption(llm,persona,title=str(image.get("title") or ""),
+            tags=tags if isinstance(tags,list) else [],recent=life_posts.recent_posts(db,persona["id"]),db=db)
+    if not data:return None
+    row=publisher.enqueue(db,persona_id=persona["id"],content=data["content"],media=[image["path"]],source_type="life",
+        source_event_id="licensed_image:"+str(image["path"]),generation=data.get("_generation"),
+        payload={"post_kind":"life_photo","alt":data.get("alt") or image.get("title") or "",
+                 "source_ref":{"kind":"stock_photo","author":image.get("author") or "",
+                   "license":image.get("license") or "","url":image.get("source_url") or image.get("thumb_url") or ""}})
+    delivery=publisher.publish_one(db,row["id"])
+    return {"persona_id":persona["id"],"content":data["content"],"image":image["path"],
+            "queue_id":row["id"],"published":delivery.get("published",False)}
 
 
 async def fill(

@@ -3,6 +3,7 @@ import { queryClient } from "../queryClient";
 import { AUTH_EXPIRED_EVENT, AUTH_LOGOUT_EVENT } from "./session";
 import { EventBatch } from "./eventBatch";
 import { reconnectDelay } from "../clientRefresh";
+import { startDeviceTelemetry } from "./engagement";
 
 export interface ClientEvent { id: string; sequence: number; type: string; is_read?: boolean; replay?: boolean; friend_id?: string; post_id?: string; payload?: Record<string, unknown> }
 
@@ -13,6 +14,7 @@ export function connectClientEvents(onEvent: (events: ClientEvent[]) => void, on
   let timer: number | undefined;
   let sequence = 0;
   let attempts = 0;
+  let stopTelemetry: (() => void) | undefined;
   const seen = new Set<string>();
   const batch = new EventBatch((events) => {
     onEvent(events);
@@ -24,6 +26,7 @@ export function connectClientEvents(onEvent: (events: ClientEvent[]) => void, on
       await queryClient.ensureQueryData({ queryKey: ["client", "bootstrap"], queryFn: clientApi.bootstrap });
       const identity = await currentClientIdentity();
       if (!identity || stopped) return;
+      if (!stopTelemetry) stopTelemetry = startDeviceTelemetry();
       const cursorKey = `speakeasy.events.cursor.v1:${identity.user_id}`;
       let stored: string | null = null;
       try { stored = window.localStorage.getItem(cursorKey); } catch { /* privacy mode */ }
@@ -63,7 +66,7 @@ export function connectClientEvents(onEvent: (events: ClientEvent[]) => void, on
   const online = () => { socket?.close(); window.clearTimeout(timer); void connect(); };
   window.addEventListener("online", online);
   void connect();
-  const stop = () => { stopped = true; batch.stop(); socket?.close(); window.clearTimeout(timer); window.removeEventListener("online", online); };
+  const stop = () => { stopped = true; stopTelemetry?.(); batch.stop(); socket?.close(); window.clearTimeout(timer); window.removeEventListener("online", online); };
   window.addEventListener(AUTH_EXPIRED_EVENT, stop);
   window.addEventListener(AUTH_LOGOUT_EVENT, stop);
   return () => { stop(); window.removeEventListener(AUTH_EXPIRED_EVENT, stop); window.removeEventListener(AUTH_LOGOUT_EVENT, stop); };

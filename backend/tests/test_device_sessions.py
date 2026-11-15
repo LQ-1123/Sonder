@@ -29,11 +29,51 @@ def env(tmp_path, monkeypatch):
     db.close()
 
 
-def test_other_account_cannot_overwrite_push_binding_but_logout_releases_it(env):
+def test_account_switch_takes_over_push_binding(env):
+    """同一台手机换账号登录（旧账号未登出）：有效会话直接接管推送绑定。
+
+    registration_id 是设备的物理标识，推送通道跟随当前登录会话
+    （last-claim-wins）；否则换号后新账号永远 409、后端看不到设备。
+    """
     client, db, (alice, bob) = env
-    body = {"registration_id":"registration-12345", "platform":"android"}
+    body = {"registration_id": "registration-12345", "platform": "android"}
     assert client.post("/api/v3/client/devices", headers=alice, json=body).status_code == 200
-    assert client.post("/api/v3/client/devices", headers=bob, json=body).status_code == 409
+    assert client.post("/api/v3/client/devices", headers=bob, json=body).status_code == 200
+    assert db.conn.execute("SELECT user_id FROM client_devices").fetchone()[0] == "u_bob"
+    binding = db.conn.execute(
+        "SELECT user_id FROM client_device_sessions WHERE registration_id=?",
+        ("registration-12345",),
+    ).fetchone()
+    assert binding[0] == "u_bob"
+    # 旧账号在这台手机上重新登录也能拿回推送通道
+    assert client.post("/api/v3/client/devices", headers=alice, json=body).status_code == 200
+    assert db.conn.execute("SELECT user_id FROM client_devices").fetchone()[0] == "u_alice"
+
+
+def test_client_telemetry_is_authenticated_allowlisted_and_device_deduplicated(env):
+    from app.v3 import engagement
+    client, db, (alice, bob) = env
+    body = {"device_id": "installation-1234", "platform": "android", "app_version": "4.3.0",
+            "notification_permission": "denied", "secret": "NEVER-STORED"}
+    assert client.post("/api/v3/client/telemetry", json=body).status_code == 401
+    assert client.post("/api/v3/client/telemetry", headers=alice, json=body).status_code == 200
+    body["app_version"] = "4.3.1"
+    body["notification_permission"] = "granted"
+    assert client.post("/api/v3/client/telemetry", headers=alice, json=body).status_code == 200
+    result = engagement.user_rollup(db, "u_alice")
+    assert len(result["devices"]) == 1 and result["devices"][0]["app_version"] == "4.3.1"
+    assert "NEVER-STORED" not in str([dict(row) for row in db.conn.execute("SELECT * FROM engagement_devices")])
+    assert engagement.user_rollup(db, "u_bob")["devices"] == []
+    body["notification_permission"] = "token"
+    assert client.post("/api/v3/client/telemetry", headers=alice, json=body).status_code == 422
+    assert client.post("/api/v3/client/engagement/feed", headers=alice, json={"session_id": "feed-session-123", "active": True}).status_code == 200
+    assert engagement.user_rollup(db, "u_alice")["effective_days_7"] == 0
+
+
+def test_logout_releases_binding_for_next_login(env):
+    client, db, (alice, bob) = env
+    body = {"registration_id": "registration-12345", "platform": "android"}
+    assert client.post("/api/v3/client/devices", headers=alice, json=body).status_code == 200
     assert client.post("/api/v3/auth/logout", headers=alice).status_code == 200
     assert client.post("/api/v3/client/devices", headers=bob, json=body).status_code == 200
     assert db.conn.execute("SELECT user_id FROM client_devices").fetchone()[0] == "u_bob"

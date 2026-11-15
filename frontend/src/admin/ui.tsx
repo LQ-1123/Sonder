@@ -157,7 +157,7 @@ export function TextInput({
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
-  type?: "text" | "password" | "number" | "url" | "search";
+  type?: "text" | "password" | "number" | "url" | "search" | "datetime-local" | "date";
   invalid?: boolean;
   disabled?: boolean;
   id?: string;

@@ -133,6 +133,55 @@ def _last_audit(db) -> dict:
     return dict(row) if row is not None else {}
 
 
+def test_admin_content_is_public_or_submitted_and_private_profile_memories_never_leave(client, db):
+    from app.v3 import reports, engagement
+    _add_user(db, "privacy", device_key="privacy-device")
+    db.update_profile(user_id="privacy", fact_sheet={"profile": {"city": "Shanghai", "gender": "female"},
+                                                   "memories": ["PRIVATE-MEMORY"], "private": "PRIVATE-TEXT"})
+    # Provenance is captured by the explicit profile form, not inferred from fact_sheet.
+    client.app.state.v3.update_profile_fields(user_id="privacy", city="Shanghai")
+    _add_user_post(db, "privacy", "PUBLIC-POST", "public")
+    _add_user_post(db, "privacy", "PRIVATE-POST", "private")
+    _add_user_post(db, "privacy", "FRIENDS-POST", "friends")
+    with db._lock, db.conn:
+        db.conn.execute("UPDATE user_posts SET visibility='private' WHERE id='private'")
+        db.conn.execute("UPDATE user_posts SET visibility='friends' WHERE id='friends'")
+    reports.ensure_reports_schema(db)
+    reports.create_report(db, reporter_user_id="privacy", target_type="post", target_id="some-post",
+                          category="other", detail="SUBMITTED-MATERIAL")
+    engagement.record_action(db, "privacy", "comment", "comment-id")
+    detail = client.get("/api/admin/users/privacy").json()
+    body = json.dumps(detail)
+    assert "PUBLIC-POST" in body and "SUBMITTED-MATERIAL" in body
+    assert not any(secret in body for secret in ("PRIVATE-MEMORY", "PRIVATE-TEXT", "PRIVATE-POST", "FRIENDS-POST"))
+    assert detail["profile"]["city"] == "Shanghai"
+    assert detail["counts"]["posts"] == 1
+    assert detail["engagement"]["effective_days_7"] == 1
+    assert client.get("/api/admin/users").json()["items"][0]["counts"]["posts"] == 1
+
+
+def test_engagement_distributions_separate_unknown_self_reported_and_verified(client, db, monkeypatch):
+    from app.v3 import accounts, engagement
+    accounts.ensure_accounts_schema(db)
+    for uid in ("unknown", "self", "verified"):
+        _add_user(db, uid, device_key=f"device-{uid}")
+        with db._lock, db.conn:
+            db.conn.execute("INSERT INTO v3_accounts(user_id,email,password_hash,email_verified_at,created_at,updated_at) "
+                            "VALUES(?,?,'','verified','','')", (uid, f"{uid}@example.com"))
+    # A city extracted into private memories must never become a profile distribution.
+    db.update_profile(user_id="unknown", fact_sheet={"profile": {"city": "PRIVATE-CITY"}})
+    client.app.state.v3.update_profile_fields(user_id="self", city="Shanghai", gender="female")
+    accounts.set_age_verification(db, "self", age_group="adult", method="self_report")
+    accounts.set_age_verification(db, "verified", age_group="adult", method="ops")
+    engagement.record_action(db, "verified", "chat", "message-id")
+    payload = client.get("/api/admin/users/engagement-summary").json()
+    assert payload["accounts"] == 3 and payload["active_accounts_7"] == payload["active_accounts_30"] == 1
+    assert {(row["label"], row["source"], row["count"]) for row in payload["distributions"]["age"]} == {
+        ("unknown", "unknown", 1), ("adult", "self_reported", 1), ("adult", "verified", 1)}
+    assert "PRIVATE-CITY" not in json.dumps(payload)
+    assert {row["source"] for row in payload["distributions"]["city"]} == {"unknown", "self_reported"}
+
+
 # --------------------------------------------------------------------------- #
 # 列表 / 详情 / 候选角色
 # --------------------------------------------------------------------------- #
@@ -171,6 +220,51 @@ def test_list_users_masks_device_key_and_counts(client, db):
     assert sorted_by_posts["items"][0]["id"] == "u_a"
 
     assert client.get("/api/admin/users", params={"sort": "nope"}).status_code == 400
+
+
+@pytest.mark.parametrize("registered_name", ["", "Old name"])
+def test_user_list_and_detail_show_current_profile_nickname(client, db, registered_name):
+    _add_user(db, "u_named", device_key="device-named", display_name=registered_name)
+    db.update_profile(user_id="u_named", nickname="Lee")
+
+    listed = client.get("/api/admin/users", params={"scope": "all"}).json()
+    assert listed["items"][0]["display_name"] == "Lee"
+    detail = client.get("/api/admin/users/u_named").json()
+    assert detail["user"]["display_name"] == detail["profile"]["nickname"] == "Lee"
+
+    # Renaming in the app must immediately reach both admin views.
+    db.update_profile(user_id="u_named", nickname="New name")
+    renamed = client.get("/api/admin/users", params={"scope": "all"}).json()
+    assert renamed["items"][0]["display_name"] == "New name"
+    assert client.get("/api/admin/users/u_named").json()["user"]["display_name"] == "New name"
+
+
+@pytest.mark.parametrize("profile_nickname", [None, "", "   "])
+def test_admin_name_falls_back_to_registration_when_profile_name_is_absent(client, db, profile_nickname):
+    _add_user(db, "u_legacy", device_key="device-legacy", display_name="Legacy")
+    if profile_nickname is not None:
+        db.update_profile(user_id="u_legacy", nickname=profile_nickname)
+
+    listed = client.get("/api/admin/users", params={"scope": "all"}).json()
+    assert listed["items"][0]["display_name"] == "Legacy"
+    assert client.get("/api/admin/users/u_legacy").json()["user"]["display_name"] == "Legacy"
+
+
+def test_profile_nickname_search_applies_before_counting_and_pagination(client, db):
+    for uid, nickname in [("u_a", "Lee A"), ("u_b", "Lee B"), ("u_c", "Other")]:
+        _add_user(db, uid, device_key=f"device-{uid}", display_name="")
+        db.update_profile(user_id=uid, nickname=nickname)
+    _add_device(db, "reg-b", "u_b")
+
+    page = client.get("/api/admin/users", params={
+        "scope": "all", "search": "Lee", "limit": 1, "offset": 1,
+    }).json()
+    assert page["total"] == 2
+    assert [(item["id"], item["display_name"]) for item in page["items"]] == [("u_b", "Lee B")]
+
+    traced = client.get("/api/admin/users", params={"scope": "real", "search": "Lee"}).json()
+    assert traced["total"] == 1
+    assert [item["id"] for item in traced["items"]] == ["u_b"]
 
 
 def test_list_users_scope_separates_shells_from_traced_users(client, db):
@@ -291,6 +385,8 @@ def test_candidate_personas_excludes_friends_and_has_match_hint(client, db):
             "interests": json.loads(target["interests"]) if target["interests"] else [],
         },
     )
+    from app.v3 import engagement
+    engagement.save_profile_fields(db,"u_cand",city=target["city"],interests=json.loads(target["interests"]) if target["interests"] else [])
     with db._lock, db.conn:  # noqa: SLF001
         db.conn.execute(
             "INSERT INTO friendships (id, user_id, persona_id, status, friend_id,"
@@ -410,7 +506,7 @@ def test_assign_friend_validation(client, db):
     assert missing_persona["ok"] is False and missing_persona["issues"] == ["角色不存在"]
 
 
-def test_remove_friend_deletes_relation(client, db):
+def test_admin_cannot_remove_user_friend(client, db):
     _add_user(db, "u_rm", device_key="device-abcdefghijklmn")
     persona = _personas(db, 1)[0]
     created = client.post(
@@ -420,15 +516,10 @@ def test_remove_friend_deletes_relation(client, db):
     friendship_id = created["friendship"]["id"]
     friend_id = created["friendship"]["friend_id"]
 
-    removed = client.delete(f"/api/admin/users/u_rm/friends/{friendship_id}").json()
-    assert removed["ok"] is True and removed["removed"] is True
-    assert _friendship_count(db, "u_rm", persona["id"]) == 0
-    with db._lock:  # noqa: SLF001
-        left = db.conn.execute("SELECT COUNT(*) AS n FROM friends WHERE id=?", (friend_id,)).fetchone()
-    assert int(left["n"]) == 0  # 聊天侧的 friends 行也一起删了
-
-    again = client.delete(f"/api/admin/users/u_rm/friends/{friendship_id}").json()
-    assert again["ok"] is False and again["removed"] is False
+    response = client.delete(f"/api/admin/users/u_rm/friends/{friendship_id}")
+    assert response.status_code in (404, 405)
+    assert _friendship_count(db, "u_rm", persona["id"]) == 1
+    assert db.conn.execute("SELECT 1 FROM friends WHERE id=?", (friend_id,)).fetchone()
 
 
 # --------------------------------------------------------------------------- #

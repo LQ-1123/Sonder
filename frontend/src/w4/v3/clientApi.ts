@@ -44,6 +44,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const clientApi = {
+  telemetry: (value: { device_id: string; platform: string; app_version: string; notification_permission: string }) =>
+    request<void>("/api/v3/client/telemetry", { method: "POST", body: JSON.stringify(value) }),
+  reading: (session_id: string, active: boolean) => request<{ qualified: boolean; day: string }>("/api/v3/client/engagement/feed", {
+    method: "POST", body: JSON.stringify({ session_id, active }), keepalive: !active,
+  }),
   suggestMessage: (messageId: string) => request<{ message?: Record<string, unknown> }>(
     `/api/v2/messages/${encodeURIComponent(messageId)}/suggestion`, { method: "POST", signal: AbortSignal.timeout(35_000) },
   ),
@@ -86,6 +91,50 @@ export const clientApi = {
     }),
 };
 
+/* -------------------------------------------------- 推送绑定状态（显性化） */
+
+/**
+ * 设备上报（POST /devices）的结果跟踪。
+ *
+ * 极光注册成功 ≠ 后端已绑定：上报失败以前被静默吞掉，用户看到「推送已注册」
+ * 但管理台永远是 0 台设备。这里把最近一次结果暴露给设置卡片，失败时给出
+ * 具体原因（409 抢绑 / 401 未登录 / 网络错误），并支持订阅刷新。
+ */
+export interface PushBindState {
+  ok: boolean;
+  at: number;
+  registrationId: string;
+  error?: string;
+}
+
+let lastBind: PushBindState | null = null;
+const bindListeners = new Set<() => void>();
+
+export function pushBindState(): PushBindState | null {
+  return lastBind;
+}
+
+export function subscribePushBind(listener: () => void): () => void {
+  bindListeners.add(listener);
+  return () => bindListeners.delete(listener);
+}
+
+export async function registerDeviceTracked(registration_id: string, vendor?: string): Promise<boolean> {
+  try {
+    await clientApi.registerDevice(registration_id, vendor);
+    lastBind = { ok: true, at: Date.now(), registrationId: registration_id };
+  } catch (error) {
+    lastBind = {
+      ok: false,
+      at: Date.now(),
+      registrationId: registration_id,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  bindListeners.forEach((listener) => listener());
+  return lastBind.ok;
+}
+
 export interface NativeCallPayload {
   apiOrigin: string;
   callId: string;
@@ -127,6 +176,7 @@ export interface NativeNotificationStatus {
 }
 
 export interface SpeakEasyNative {
+  getAppVersion?: () => string;
   getCapabilities?: () => string;
   /** New bridge: complete light/dark ThemeSnapshot JSON. */
   getThemeSnapshot?: () => string;

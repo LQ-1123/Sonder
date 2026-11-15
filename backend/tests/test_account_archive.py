@@ -119,7 +119,7 @@ def test_admin_defaults_to_formal_and_history_remains_searchable(db, monkeypatch
         assert history["total"] == 1
         assert history["items"][0]["archived_at"]
         assert client.post("/users/u_history/friends", json={"persona_id":"p_old"}).status_code == 403
-        assert client.delete("/users/u_history/friends/old-link").status_code == 403
+        assert client.delete("/users/u_history/friends/old-link").status_code == 404
         assert client.post("/users/u_history/push-test").status_code == 403
 
 

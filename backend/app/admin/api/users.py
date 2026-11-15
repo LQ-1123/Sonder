@@ -60,6 +60,15 @@ router = APIRouter(prefix="/users")
 #: 数据库未就绪时的统一降级响应（沿用项目既有 200 + ok=False 约定）。
 _DB_NOT_READY: dict[str, Any] = {"ok": False, "issues": ["数据库未就绪"]}
 
+# App nickname edits update user_profiles, while v3_users.display_name may be
+# empty or retain the original registration name. List, detail and search must
+# read the saved profile without creating a synthetic default profile.
+_USER_FROM_SQL = (
+    " FROM v3_users u"
+    " LEFT JOIN user_profiles profile ON profile.user_id=u.id"
+)
+_DISPLAY_NAME_SQL = "COALESCE(NULLIF(TRIM(profile.nickname), ''), u.display_name, '')"
+
 #: 允许的排序字段（对应三条 SQL 排序表达式，避免把用户输入拼进 ORDER BY）。
 _SORTS: dict[str, str] = {
     "last_seen": "COALESCE(NULLIF(u.last_seen_at, ''), u.created_at) DESC, u.id",
@@ -171,6 +180,70 @@ def _user_languages(profile: dict[str, Any]) -> set[str]:
 # --------------------------------------------------------------------------- #
 # 用户列表
 # --------------------------------------------------------------------------- #
+def _safe_profile(profile: dict, db=None, uid="") -> dict:
+    """Only explicit fields; fact_sheet also contains private extracted memories."""
+    from app.v3 import engagement
+    explicit = engagement.profile_fields(db, uid) if db is not None else {}
+    safe = {key: profile.get(key) for key in ("nickname", "native_language", "target_languages", "birthday", "profile_setup_completed_at")}
+    safe.update({key: explicit[key] for key in ("city", "major_or_job", "gender", "level") if key in explicit})
+    for key in ("interests","spoken_languages"):
+        try:safe[key]=json.loads(explicit.get(key,"[]"))
+        except (ValueError,TypeError):safe[key]=[]
+    return safe
+
+
+@router.get("/engagement-summary")
+async def engagement_summary(request: Request) -> dict:
+    db = deps.db(request)
+    if db is None:
+        return _DB_NOT_READY
+    from app.v3 import accounts, engagement
+    formal = sorted(user_scope.formal_ids(db))
+    distributions = {key: {} for key in ("age", "age_years", "gender", "city", "occupation","interests","native_language","spoken_languages","target_languages","app_version")}
+    active7 = active30 = days7 = days30 = 0
+    for uid in formal:
+        profile = _safe_profile(db.get_profile(user_id=uid) or {}, db, uid)
+        record = accounts.age_verification_for(db, uid) or {}
+        age = str(record.get("age_group") or "unknown")
+        source = "unknown" if age == "unknown" else "self_reported" if record.get("method") == "self_report" else "verified" if record.get("status") == "verified" else "unknown"
+        values = {"age": (age if source != "unknown" else "unknown", source),
+                  "gender": (profile.get("gender"), "self_reported"), "city": (profile.get("city"), "self_reported"),
+                  "occupation": (profile.get("major_or_job"), "self_reported")}
+        for key, (value, origin) in values.items():
+            label = str(value or "unknown")[:60]
+            origin = origin if value else "unknown"
+            bucket = (label, origin)
+            distributions[key][bucket] = distributions[key].get(bucket, 0) + 1
+        rollup = engagement.user_rollup(db, uid)
+        from datetime import date
+        from zoneinfo import ZoneInfo
+        current_day=datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        age_label="unknown"
+        try:
+            birth=date.fromisoformat(str(profile.get("birthday") or ""))
+            years=current_day.year-birth.year-((current_day.month,current_day.day)<(birth.month,birth.day))
+            if 0<=years<=120:
+                age_label=next((label for top,label in ((12,"0–12"),(17,"13–17"),(24,"18–24"),(34,"25–34"),(44,"35–44"),(54,"45–54"),(120,"55+")) if years<=top),"unknown")
+        except ValueError:pass
+        extra={"age_years":[age_label],"interests":profile.get("interests") or ["unknown"],
+               "native_language":[profile.get("native_language") or "unknown"],"spoken_languages":profile.get("spoken_languages") or ["unknown"],
+               "target_languages":profile.get("target_languages") or ["unknown"],
+               "app_version":list({item.get("app_version") or "unknown" for item in rollup["devices"]}) or ["unknown"]}
+        for dimension,labels in extra.items():
+            for label in set(labels):
+                origin="unknown" if label=="unknown" else "device_reported" if dimension=="app_version" else "self_reported"
+                key=(str(label)[:60],origin)
+                distributions[dimension][key]=distributions[dimension].get(key,0)+1
+        active7 += int(rollup["effective_days_7"] > 0)
+        active30 += int(rollup["effective_days_30"] > 0)
+        days7 += rollup["effective_days_7"]
+        days30 += rollup["effective_days_30"]
+    return {"ok": True, "timezone": "Asia/Shanghai", "accounts": len(formal), "active_accounts_7": active7,
+            "active_accounts_30": active30, "effective_account_days_7": days7, "effective_account_days_30": days30,
+            "distributions": {key: [{"label": label, "source": source, "count": count} for (label, source), count in sorted(value.items())]
+                              for key, value in distributions.items()}}
+
+
 @router.get("")
 async def list_users(
     request: Request,
@@ -222,8 +295,11 @@ async def list_users(
         like = f"%{query}%"
         matching = sorted(uid for uid, email in emails.items() if query.lower() in email.lower())
         email_clause = f" OR u.id IN ({','.join('?' for _ in matching)})" if matching else ""
-        clauses.append(f"(u.id LIKE ? OR u.display_name LIKE ? OR u.device_key LIKE ?{email_clause})")
-        params.extend([like, like, like])
+        clauses.append(
+            "(u.id LIKE ? OR u.display_name LIKE ? OR profile.nickname LIKE ?"
+            f" OR u.device_key LIKE ?{email_clause})"
+        )
+        params.extend([like, like, like, like])
         params.extend(matching)
 
     if scope_value in ("formal", "history"):
@@ -248,15 +324,16 @@ async def list_users(
     if clauses:
         where = " WHERE " + " AND ".join(clauses)
 
-    count_sql = "SELECT COUNT(*) AS n FROM v3_users u" + where
+    count_sql = "SELECT COUNT(*) AS n" + _USER_FROM_SQL + where
     list_sql = (
-        "SELECT u.id, u.display_name, u.device_key, u.created_at, u.last_seen_at, u.archived_at,"
+        f"SELECT u.id, {_DISPLAY_NAME_SQL} AS display_name,"
+        " u.device_key, u.created_at, u.last_seen_at, u.archived_at,"
         " COALESCE(up.post_count, 0) AS post_count,"
         " (SELECT COUNT(*) FROM friendships f"
         "   WHERE f.user_id=u.id AND f.status='accepted') AS friend_count,"
         " (SELECT COUNT(*) FROM client_devices d WHERE d.user_id=u.id AND d.enabled=1) AS device_count"
-        " FROM v3_users u"
-        " LEFT JOIN (SELECT user_id, COUNT(*) AS post_count FROM user_posts GROUP BY user_id) up"
+        + _USER_FROM_SQL
+        + " LEFT JOIN (SELECT user_id, COUNT(*) AS post_count FROM user_posts WHERE visibility='public' GROUP BY user_id) up"
         " ON up.user_id = u.id"
         f"{where} ORDER BY {_SORTS[sort_value]} LIMIT ? OFFSET ?"
     )
@@ -292,6 +369,10 @@ async def list_users(
         }
         for row in rows
     ]
+    from app.v3 import engagement
+    for item in items:
+        rollup = engagement.user_rollup(db, item["id"])
+        item["engagement"] = {key: rollup[key] for key in ("effective_days_7", "effective_days_30")}
     return {
         "ok": True,
         "total": total,
@@ -319,8 +400,9 @@ async def get_user(request: Request, uid: str) -> dict:
     user_id = str(uid or "").strip()
     with db._lock:  # noqa: SLF001
         row = db.conn.execute(
-            "SELECT id, device_key, display_name, created_at, last_seen_at"
-            " FROM v3_users WHERE id=?",
+            f"SELECT u.id, u.device_key, {_DISPLAY_NAME_SQL} AS display_name,"
+            " u.created_at, u.last_seen_at"
+            + _USER_FROM_SQL + " WHERE u.id=?",
             (user_id,),
         ).fetchone()
     if row is None:
@@ -336,7 +418,7 @@ async def get_user(request: Request, uid: str) -> dict:
 
     profile: dict[str, Any] = {}
     try:
-        profile = db.get_profile(user_id=user_id) or {}
+        profile = _safe_profile(db.get_profile(user_id=user_id) or {}, db, user_id)
     except Exception as exc:  # noqa: BLE001 - 画像缺失不该让详情 500
         log.debug("读取用户画像失败（忽略）: %s", exc)
 
@@ -392,13 +474,13 @@ async def get_user(request: Request, uid: str) -> dict:
         with db._lock:  # noqa: SLF001
             post_total = int(
                 db.conn.execute(
-                    "SELECT COUNT(*) AS n FROM user_posts WHERE user_id=?", (user_id,)
+                    "SELECT COUNT(*) AS n FROM user_posts WHERE user_id=? AND visibility='public'", (user_id,)
                 ).fetchone()["n"]
                 or 0
             )
             post_rows = db.conn.execute(
                 "SELECT id, content, media, created_at FROM user_posts"
-                " WHERE user_id=? ORDER BY created_at DESC, id DESC LIMIT 20",
+                " WHERE user_id=? AND visibility='public' ORDER BY created_at DESC, id DESC LIMIT 20",
                 (user_id,),
             ).fetchall()
         posts = [
@@ -419,10 +501,41 @@ async def get_user(request: Request, uid: str) -> dict:
         "devices": len(devices),
         "accepted_friends": sum(1 for item in friends if item["status"] == "accepted"),
     }
+    age: dict[str, Any] = {"group": "unknown", "verified": False, "method": "", "note": ""}
+    account_type = "legacy"
+    try:
+        from app.v3 import accounts as v3_accounts  # noqa: PLC0415
+
+        caps = v3_accounts.capabilities(db, user_id)
+        record = v3_accounts.age_verification_for(db, user_id) or {}
+        age = {
+            "group": str(caps["age"]["group"] or "unknown"),
+            "verified": bool(caps["age"]["verified"]),
+            "guardian_bound": bool(caps["age"].get("guardian_bound")),
+            "method": str(record.get("method") or ""),
+            "note": str(record.get("note") or ""),
+            "updated_at": str(record.get("updated_at") or ""),
+        }
+        account_type = str(caps["account"]["type"] or "legacy")
+    except Exception as exc:  # noqa: BLE001 - 老库缺表时详情仍要可用
+        log.debug("读取年龄核验失败（忽略）: %s", exc)
+    from app.v3 import engagement
+    submitted_reports = []
+    try:
+        with db._lock:
+            submitted_reports = [dict(r) for r in db.conn.execute(
+                "SELECT id,target_type,target_id,category,detail,status,created_at FROM v3_reports "
+                "WHERE reporter_user_id=? ORDER BY created_at DESC LIMIT 20", (user_id,)).fetchall()]
+    except sqlite3.OperationalError:
+        pass
     return {
         "ok": True,
+        "engagement": engagement.user_rollup(db, user_id),
+        "submitted_reports": submitted_reports,
         "user": user,
         "profile": profile,
+        "age": age,
+        "account_type": account_type,
         "devices": devices,
         "friends": friends,
         "posts": posts,
@@ -457,8 +570,13 @@ async def list_candidate_personas(
         profile = db.get_profile(user_id=user_id) or {}
     except Exception as exc:  # noqa: BLE001
         log.debug("读取用户画像失败（忽略）: %s", exc)
-    interests = _user_interests(profile)
-    city = _user_city(profile).lower()
+    from app.v3 import engagement
+    explicit = engagement.profile_fields(db, user_id)
+    try:
+        interests = set(json.loads(explicit.get("interests", "[]")))
+    except (ValueError,TypeError):
+        interests = set()
+    city = str(explicit.get("city", "")).lower()
     languages = _user_languages(profile)
 
     sql = (
@@ -466,7 +584,7 @@ async def list_candidate_personas(
         " p.gender, p.country, p.age, p.occupation, p.city, p.language, p.interests, p.bio"
         " FROM personas p WHERE p.status='active'"
         " AND NOT EXISTS (SELECT 1 FROM friendships f"
-        "   WHERE f.user_id=? AND f.persona_id=p.id)"
+        "   WHERE f.user_id=? AND f.persona_id=p.id AND f.status IN ('accepted','pending'))"
     )
     params: list[Any] = [user_id]
     query = str(q or "").strip()
@@ -633,6 +751,8 @@ async def assign_friend(request: Request, uid: str, body: dict = Body(...)) -> d
             return {"ok": False, "issues": ["已经是好友"]}
         if status == "pending":
             return {"ok": False, "issues": ["已有好友申请"]}
+        if status == "declined" and mode == "request":
+            return {"ok": False, "issues": ["该申请已被拒绝，不能重复发送；如需运营指派请选择直接添加"]}
 
     service = _service(request)
     if service is None:
@@ -679,49 +799,6 @@ async def assign_friend(request: Request, uid: str, body: dict = Body(...)) -> d
         },
     }
 
-@router.delete("/{uid}/friends/{friendship_id}")
-async def remove_friend(request: Request, uid: str, friendship_id: str) -> dict:
-    """解除好友（删 ``friendships`` + 对应的 V2 ``friends`` 行，复用服务层实现）。"""
-    db = deps.db(request)
-    if db is None:
-        return _DB_NOT_READY
-
-    user_id = str(uid or "").strip()
-    if is_archived(db, user_id):
-        raise HTTPException(status_code=403, detail="归档身份只读")
-    fid = str(friendship_id or "").strip()
-    with db._lock:  # noqa: SLF001
-        row = db.conn.execute(
-            "SELECT * FROM friendships WHERE id=? AND user_id=?", (fid, user_id)
-        ).fetchone()
-    if row is None:
-        return {"ok": False, "issues": ["好友关系不存在"], "removed": False}
-
-    persona_id = str(row["persona_id"] or "")
-    service = _service(request)
-    removed = False
-    if service is not None:
-        try:
-            removed = bool(service.remove_friend(user_id, persona_id))
-        except Exception as exc:  # noqa: BLE001
-            log.warning("解除好友失败（回退为只删关系行）: %s", exc)
-    if not removed:
-        # 服务层不可用/未找到：至少删掉关系行，避免管理台点了没反应
-        with db._lock, db.conn:  # noqa: SLF001
-            db.conn.execute("DELETE FROM friendships WHERE id=?", (fid,))
-        removed = True
-
-    _audit(
-        request,
-        "users.friends.delete",
-        f"users/{user_id}/friends/{fid}",
-        f"解除好友 persona={persona_id}",
-    )
-    return {"ok": True, "removed": True, "friendship_id": fid, "persona_id": persona_id}
-
-# --------------------------------------------------------------------------- #
-# 测试推送
-# --------------------------------------------------------------------------- #
 def _jpush_credentials() -> dict[str, str]:
     """JPush 凭据：统一由 ``app.v3.push_config.effective()`` 解析。
 
@@ -822,8 +899,22 @@ async def push_test(request: Request, uid: str) -> dict:
         "ok": True,
         "sent": len(devices),
         "devices": len(devices),
-        "message": f"测试推送已发送到 {len(devices)} 台设备",
+        "provider_accepted": True,
+        "device_delivery": "unknown",
+        "opened": "unknown",
+        "message": f"推送服务已接受 {len(devices)} 台设备的测试请求；设备送达与打开状态未知",
     }
+
+
+@router.post("/{uid}/message-test")
+async def test_station_message(request:Request,uid:str)->dict:
+    from app.v3.system_notices import send
+    db=deps.db(request)
+    if db is None or not _user_exists(db,uid):
+        return {"ok":False,"issues":["用户不存在"]}
+    send(db,uid,key="admin-test:"+uuid.uuid4().hex,title="站内消息测试",message="这是一条管理员发起的站内消息测试。")
+    request.state.audit_action="users.message-test";request.state.audit_target=uid
+    return {"ok":True,"message":"测试消息已进入站内通知；阅读状态以用户实际操作为准"}
 
 __all__ = [
     "DEVICE_TAIL_CHARS",

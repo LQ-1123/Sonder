@@ -5,6 +5,7 @@ import asyncio
 import time
 import json
 from contextlib import asynccontextmanager
+from app.v3.content_budget import BudgetExhausted
 
 _ROUTING_FIELDS = {'model', 'messages', 'stream', 'api_key', 'authorization',
                    'base_url', 'max_tokens', 'max_completion_tokens'}
@@ -74,6 +75,8 @@ async def _lease(pool, *args, **kwargs):
             yield lease
         except asyncio.CancelledError:
             raise
+        except BudgetExhausted:
+            raise
         except Exception as exc:
             lease.failure(status=failure_status(exc))
             raise
@@ -105,6 +108,8 @@ async def stream_chat(parent, pool, messages, **kwargs):
                     lease.success()
                     return
         except asyncio.CancelledError:
+            raise
+        except BudgetExhausted:
             raise
         except Exception as exc:
             status = failure_status(exc)
@@ -139,6 +144,8 @@ async def complete_json(parent, pool, messages, **kwargs):
                     lease.success(getattr(child, '_last_pool_usage', None))
                     return result
         except asyncio.CancelledError:
+            raise
+        except BudgetExhausted:
             raise
         except Exception as exc:
             status = failure_status(exc)

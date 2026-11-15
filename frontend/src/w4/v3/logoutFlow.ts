@@ -20,10 +20,7 @@ export function cleanupAccountClient(): string[] {
 }
 
 export async function performLogout(all = false): Promise<{ clearedKeys: string[] }> {
-  try {
-    if (all) await logoutAllSessions();
-    else await logoutSession();
-  } finally {
-    return { clearedKeys: cleanupAccountClient() };
-  }
+  if (all) await logoutAllSessions();
+  else await logoutSession();
+  return { clearedKeys: cleanupAccountClient() };
 }

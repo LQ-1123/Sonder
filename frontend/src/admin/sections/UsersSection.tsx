@@ -27,6 +27,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AdminApiError, apiGet, withQuery } from "../api";
 import { adminKeys } from "../queryKeys";
 import { adminRouteToHash } from "../router";
+import EngagementSummary from "./EngagementSummary";
 import {
   Badge,
   Button,
@@ -50,6 +51,7 @@ interface UserCounts {
 }
 
 interface UserRow {
+  engagement?: { effective_days_7: number; effective_days_30: number };
   id: string;
   email?: string;
   archived_at?: string;
@@ -278,6 +280,7 @@ export default function UsersSection() {
           options={SCOPE_OPTIONS}
         />
       </div>
+      <EngagementSummary />
 
       {/* 口径说明：把"注册记录数 vs 真实用户数"摆到明面，避免又出现
           "为什么有 91 个用户"这种误读。数字来自后端 summary（不受 scope 影响）。 */}
@@ -324,6 +327,7 @@ export default function UsersSection() {
               />
             }
             columns={[
+              { key: "engagement", header: "有效日 7 / 30", render: (row) => `${row.engagement?.effective_days_7 ?? 0} / ${row.engagement?.effective_days_30 ?? 0}` },
               {
                 key: "name",
                 header: "昵称",

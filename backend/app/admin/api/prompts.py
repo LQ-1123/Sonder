@@ -26,6 +26,59 @@ router = APIRouter(prefix="/prompt")
 #: 预览支持的 mode；与 compose_prompt 的三条链路一一对应。
 _PROMPT_MODES = {"text", "image", "call"}
 
+
+@router.get("/platform")
+async def platform_policy_status(request: Request) -> dict:
+    from app.v3 import platform_prompt
+
+    db = _prompt_db(request)
+    return {"current": platform_prompt.current(db), "history": platform_prompt.history(db), "max_chars": platform_prompt.MAX_CHARS}
+
+
+@router.put("/platform")
+async def save_platform_policy(request: Request, body: dict = Body(...)) -> dict:
+    from app.v3 import platform_prompt
+
+    try:
+        result = platform_prompt.save(_prompt_db(request), body.get("text", ""), expected_version=int(body.get("expected_version", -1)))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    request.state.audit_action = "prompt.platform.save"
+    request.state.audit_target = str(result["version"])
+    return {"ok": True, "current": result}
+
+
+@router.post("/platform/restore")
+async def restore_platform_policy(request: Request, body: dict = Body(...)) -> dict:
+    from app.v3 import platform_prompt
+
+    try:
+        result = platform_prompt.restore(_prompt_db(request), int(body.get("version", -1)), expected_version=int(body.get("expected_version", -1)))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    request.state.audit_action = "prompt.platform.restore"
+    request.state.audit_target = str(result["version"])
+    return {"ok": True, "current": result}
+
+
+@router.post("/platform/preview")
+async def preview_platform_policy(request: Request, body: dict = Body(...)) -> dict:
+    from app.v3 import platform_prompt, prompt_composer
+
+    db = _prompt_db(request)
+    text = body.get("text", "")
+    try:
+        difference = platform_prompt.diff(db, text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    mode = str(body.get("mode", "text"))
+    if mode not in _PROMPT_MODES:
+        raise HTTPException(status_code=400, detail="未知模式")
+    # Deliberately synthetic user: platform preview must never read a real user's memory.
+    composed = prompt_composer.compose_prompt(db, {"name": "Preview", "language": "en", "owner_user_id": "__admin_preview__"},
+                                               mode=mode, user_text="Hello", platform_policy_preview=text)
+    return {"diff": difference, "preview": composed.as_dict(include_text=True)}
+
 def _prompt_db(request: Request) -> Any:
     db = deps.db(request)
     if db is None:
@@ -55,7 +108,8 @@ def _prompt_preview_payload(
     if row is None:
         raise HTTPException(status_code=404, detail=f"persona 不存在: {pid}")
 
-    friend = prompt_composer.friend_for_persona(row, pid, user_id=user_id or None)
+    # Operator preview must never expose a real user's plan/profile/private memory.
+    friend = prompt_composer.friend_for_persona(row, pid, user_id="__admin_preview__")
     plan = None
     try:
         from app.v3 import persona_context  # noqa: PLC0415

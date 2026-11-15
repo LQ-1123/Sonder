@@ -166,6 +166,20 @@ def register_asset(
         raise ValueError("register_asset: owner/kind/filename 非法")
 
     ensure_media_schema(db)
+    from app.v3.account_deletion import is_deleted, _shared_file
+    if is_deleted(db, owner):
+        # A provider may finish after erasure; never leave its unregistered private output.
+        try:
+            from pathlib import Path
+            with db._lock:
+                database_path = db.conn.execute("PRAGMA database_list").fetchone()[2]
+            root = Path(database_path).resolve().parent
+            folder = "audio" if k == "audio" else "uploads" if k in ("chat_image", "post_image") else "media"
+            target = (root / folder / name).resolve()
+            if target.is_relative_to(root / folder) and target.is_file() and not _shared_file(db, owner, target.name):
+                target.unlink()
+        finally:
+            raise PermissionError("account_deleted")
     asset_id = "ma_" + uuid.uuid4().hex
     created_at = _now_iso()
     with db._lock, db.conn:  # noqa: SLF001

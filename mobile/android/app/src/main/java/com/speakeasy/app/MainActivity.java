@@ -213,6 +213,9 @@ public class MainActivity extends BridgeActivity {
     @Override public void onDestroy() { if (active == this) { active = null; foreground = false; } getWindow().getDecorView().removeCallbacks(deliverRoute); getWindow().getDecorView().removeCallbacks(deliverPush); super.onDestroy(); }
 
     public final class NativeBridge {
+        @JavascriptInterface public String getAppVersion() {
+            return new Json().put("versionName", BuildConfig.VERSION_NAME).put("versionCode", BuildConfig.VERSION_CODE).toString();
+        }
         @JavascriptInterface public String getCapabilities() {
             boolean pushConfigured = PushCoordinator.available();
             return new Json().put("version", 1).put("nativeCalls", true).put("accountSessions", true).put("dynamicColor", Build.VERSION.SDK_INT >= 31)

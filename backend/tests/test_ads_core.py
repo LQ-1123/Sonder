@@ -360,3 +360,49 @@ def test_preview_and_audit_cleanup(db):
     with db._lock:  # noqa: SLF001
         left = db.conn.execute("SELECT COUNT(*) AS n FROM ads_chat_audit").fetchone()["n"]
     assert int(left) == 0
+
+
+# --------------------------------------------------------------------------- #
+# 年龄口径：资料生日自报 + 无记录老用户回退（推荐开关修复）
+# --------------------------------------------------------------------------- #
+def test_birthday_save_writes_self_report_verification(db, tmp_path):
+    """邮箱账号保存资料生日 → 自动落 method='self_report' 核验；运营结论优先。"""
+    from types import SimpleNamespace
+
+    from app.v3.service import V3Service
+
+    uid = accounts.register_email(db, "self@example.com", "pa55word!", invite_code="")["user_id"]
+    service = V3Service(db, SimpleNamespace(llm=SimpleNamespace(uses_mock=True)), str(tmp_path))
+
+    service.update_profile_fields(birthday="2005-06-01", user_id=uid)
+    record = accounts.age_verification_for(db, uid) or {}
+    assert record.get("age_group") == "adult"
+    assert record.get("status") == "verified"
+    assert record.get("method") == "self_report"
+    assert ads.ad_opt_in_allowed(db, uid) == (True, "")
+
+    # 改成未成年生日 → 结论跟着更新为 teen，推荐不再可用
+    service.update_profile_fields(birthday="2012-06-01", user_id=uid)
+    record = accounts.age_verification_for(db, uid) or {}
+    assert record.get("age_group") == "teen"
+    assert ads.ad_opt_in_allowed(db, uid) == (False, "not_adult_verified")
+
+    # 运营核验（ops）优先：改回成年生日也不能覆盖运营结论
+    accounts.set_age_verification(db, uid, age_group="teen", method="ops")
+    service.update_profile_fields(birthday="1990-01-01", user_id=uid)
+    record = accounts.age_verification_for(db, uid) or {}
+    assert record.get("age_group") == "teen"
+    assert record.get("method") == "ops"
+
+
+def test_opt_in_falls_back_to_profile_birthday_without_record(db):
+    """修复前已填生日的老账号（无核验记录）：按资料自报口径放行；有记录以记录为准。"""
+    uid = accounts.register_email(db, "norecord@example.com", "pa55word!", invite_code="")["user_id"]
+    # 没生日也没记录 → 拒绝
+    assert ads.ad_opt_in_allowed(db, uid) == (False, "not_adult_verified")
+    # 填了成年生日但没有核验记录（老用户）→ 自报口径放行
+    db.update_profile(user_id=uid, birthday="2000-01-01")
+    assert ads.ad_opt_in_allowed(db, uid) == (True, "")
+    # 一旦存在核验记录（哪怕来自运营），以记录为准
+    accounts.set_age_verification(db, uid, age_group="teen", method="ops")
+    assert ads.ad_opt_in_allowed(db, uid) == (False, "not_adult_verified")

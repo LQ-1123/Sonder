@@ -13,8 +13,9 @@
  *     → `{ok, items:[{id, nickname, avatar, occupation, city, language, is_friend,
  *         match_hint}]}`
  * - `POST   /api/admin/users/{uid}/friends`  body `{persona_id, mode:"request"|"direct", message?, notify?}`
- * - `DELETE /api/admin/users/{uid}/friends/{friendship_id}`
  * - `POST   /api/admin/users/{uid}/push-test`（JPush 未配置时后端用 `issues[]` 说明，原样展示）
+ * - `POST   /api/admin/accounts/users/{uid}/age`  body `{age_group, status, method:"ops", note}`
+ *     → 年龄核验（详情接口返回 `age` 字段展示当前结论与来源 self_report/ops）
  *
  * 产品决定（不是漏做）
  * --------------------
@@ -36,13 +37,12 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { AdminApiError, apiDelete, apiGet, apiPost, withQuery } from "../api";
+import { AdminApiError, apiGet, apiPost, withQuery } from "../api";
 import { adminKeys } from "../queryKeys";
 import { adminRouteToHash, parseAdminRoute } from "../router";
 import {
   Badge,
   Button,
-  ConfirmDialog,
   EmptyState,
   ErrorState,
   Field,
@@ -85,7 +85,7 @@ interface DeviceRow {
 }
 
 interface FriendRow {
-  /** 好友关系 id（DELETE 用的 `friendship_id`）。 */
+  /** 好友关系 id。 */
   id: string;
   persona_id?: string;
   persona_nickname?: string;
@@ -107,15 +107,34 @@ interface CandidateRow {
 }
 
 interface UserDetailPayload {
+  engagement?: {
+    effective_days_7: number; effective_days_30: number;
+    devices: Array<{ platform: string; app_version: string; notification_permission: string; updated_at: number }>;
+    days: Array<{ date: string; chat_turns: number; comments: number; feed_seconds: number; call_seconds: number; effective: boolean }>;
+  };
+  submitted_reports?: Array<{ id: string; target_type: string; target_id: string; category: string; detail: string; status: string; created_at: string }>;
   ok?: boolean;
   issues?: string[];
   user?: UserRow;
   profile?: unknown;
+  age?: AgeState;
+  account_type?: string;
   devices?: DeviceRow[];
   friends?: FriendRow[];
   posts?: unknown[];
   counts?: UserCounts;
 }
+
+interface AgeState {
+  group?: string;
+  verified?: boolean;
+  guardian_bound?: boolean;
+  method?: string;
+  note?: string;
+  updated_at?: string;
+}
+
+type AgeGroup = "adult" | "teen" | "unknown";
 
 interface CandidatePayload {
   ok?: boolean;
@@ -132,6 +151,12 @@ interface PushResult {
 type AssignMode = "request" | "direct";
 
 const CANDIDATE_LIMIT = 20;
+
+const AGE_GROUP_LABEL: Record<AgeGroup, string> = {
+  adult: "成年（adult）",
+  teen: "青少年（teen）",
+  unknown: "未知（unknown）",
+};
 
 /* -------------------------------------------------------------------------- */
 /* 小工具                                                                      */
@@ -238,6 +263,11 @@ function friendStatusMeta(status: unknown): { label: string; tone: Tone } {
 const PROFILE_LABEL: Record<string, string> = {
   nickname: "昵称",
   native_language: "母语",
+  spoken_languages: "会说的语言",
+  interests: "兴趣爱好",
+  city: "城市",
+  major_or_job: "在做什么",
+  gender: "性别",
   target_languages: "学习语言",
   birthday: "生日",
   fact_sheet: "事实表（fact_sheet）",
@@ -342,7 +372,6 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
   const [candidateQ, setCandidateQ] = useState("");
   const [requestMessage, setRequestMessage] = useState("");
   const [notifyOnRequest, setNotifyOnRequest] = useState(true);
-  const [removeTarget, setRemoveTarget] = useState<FriendRow | null>(null);
   const [pushResult, setPushResult] = useState<PushResult | null>(null);
 
   /* 换用户时清掉所有"跟上一个用户绑定"的临时状态。 */
@@ -351,7 +380,6 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
     setCandidateQ("");
     setRequestMessage("");
     setNotifyOnRequest(true);
-    setRemoveTarget(null);
     setPushResult(null);
   }, [uid]);
 
@@ -403,25 +431,6 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
     onError: (error) => push(errorMessage(error), "error"),
   });
 
-  const removeMutation = useMutation({
-    mutationFn: async (friendshipId: string) =>
-      ensureOk(
-        await apiDelete<ApiRecord>(
-          `/api/admin/users/${encodeURIComponent(uid)}/friends/${encodeURIComponent(friendshipId)}`,
-        ),
-      ),
-    onSuccess: () => {
-      setRemoveTarget(null);
-      void queryClient.invalidateQueries({ queryKey: adminKeys.user(uid) });
-      void queryClient.invalidateQueries({ queryKey: candidateKey(uid, candidateQ) });
-      push("已解除好友关系（角色本身不受影响）");
-    },
-    onError: (error) => {
-      setRemoveTarget(null);
-      push(errorMessage(error), "error");
-    },
-  });
-
   const pushTestMutation = useMutation({
     mutationFn: async () =>
       apiPost<ApiRecord>(`/api/admin/users/${encodeURIComponent(uid)}/push-test`),
@@ -439,6 +448,22 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
       setPushResult({ ok: false, issues: [message], raw: {} });
       push(message, "error");
     },
+  });
+
+  /* 年龄核验（POST /api/admin/accounts/users/{uid}/age）：影响推荐开关与青少年门禁。 */
+  const setAgeMutation = useMutation({
+    mutationFn: async (request: { group: AgeGroup; status: "verified" | "pending" }) =>
+      apiPost<ApiRecord>(`/api/admin/accounts/users/${encodeURIComponent(uid)}/age`, {
+        age_group: request.group,
+        status: request.status,
+        method: "ops",
+        note: "管理台核验",
+      }),
+    onSuccess: (_result, request) => {
+      void queryClient.invalidateQueries({ queryKey: adminKeys.user(uid) });
+      push(`年龄核验已更新：${AGE_GROUP_LABEL[request.group]}（${request.status === "verified" ? "已核验" : "待核验"}）`);
+    },
+    onError: (error) => push(errorMessage(error), "error"),
   });
 
   /* ------------------------------ 派生数据 ------------------------------ */
@@ -483,6 +508,36 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
       });
     }
   }
+
+  /* 年龄核验状态（详情接口 age 字段；旧库缺表时后端回 unknown/false）。 */
+  const ageState: AgeState = data?.age ?? {};
+  const ageGroup = (["adult", "teen", "unknown"] as const).includes(asText(ageState.group) as AgeGroup)
+    ? (asText(ageState.group) as AgeGroup)
+    : "unknown";
+  const ageMethod = asText(ageState.method);
+  const ageRows: KV[] = [
+    { key: "age-group", label: "年龄组", value: AGE_GROUP_LABEL[ageGroup] },
+    {
+      key: "age-verified",
+      label: "核验状态",
+      value: ageState.verified ? "已核验" : "未核验",
+    },
+    {
+      key: "age-method",
+      label: "来源",
+      value: ageMethod === "self_report" ? "资料生日自报" : ageMethod || "—",
+    },
+    {
+      key: "age-note",
+      label: "备注",
+      value: asText(ageState.note),
+    },
+    {
+      key: "age-updated",
+      label: "更新时间",
+      value: formatTime(ageState.updated_at),
+    },
+  ].filter((row) => row.value !== "");
 
   /* ------------------------------ 交互 ------------------------------ */
 
@@ -565,11 +620,47 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
               <span className="admin-card-sub">{displayName}</span>
             </div>
             <div className="admin-stat-grid">
-              <Stat label="动态" value={asNumber(counts.posts)} hint="该用户的动态数" />
+              <Stat label="公开动态" value={asNumber(counts.posts)} hint="仅公开可见的动态" />
               <Stat label="好友" value={friendTotal} hint="含待同意的申请" />
               <Stat label="推送设备" value={deviceTotal} hint="已注册的 registration_id" />
             </div>
             <KeyValueTable rows={accountRows} />
+          </div>
+
+          <div className="admin-card">
+            <h2 className="admin-card-title">有效使用 · 上海自然日</h2>
+            <div className="admin-stat-grid"><Stat label="近 7 日有效日" value={data?.engagement?.effective_days_7 ?? 0} /><Stat label="近 30 日有效日" value={data?.engagement?.effective_days_30 ?? 0} /></div>
+            <p className="admin-muted">同一账号跨设备重叠时段去重。阅读达到 30 秒后停止采集当日阅读证据；以下只展示技术计数。</p>
+            <Table rows={data?.engagement?.days ?? []} rowKey={(row) => row.date} columns={[
+              { key: "date", header: "日期", render: (row) => row.date },
+              { key: "chat", header: "完成聊天轮数", numeric: true, render: (row) => row.chat_turns },
+              { key: "feed", header: "前台阅读证据秒", numeric: true, render: (row) => Math.floor(row.feed_seconds) },
+              { key: "comments", header: "评论", numeric: true, render: (row) => row.comments },
+              { key: "call", header: "有语音通话秒", numeric: true, render: (row) => Math.floor(row.call_seconds) },
+              { key: "effective", header: "有效日", render: (row) => row.effective ? "是" : "否" },
+            ]} empty={<EmptyState title="近 30 日暂无使用证据" />} />
+            <h3>安装版本与通知权限</h3>
+            <Table rows={data?.engagement?.devices ?? []} rowKey={(row) => `${row.platform}:${row.updated_at}`} columns={[
+              { key: "platform", header: "平台", render: (row) => row.platform },
+              { key: "version", header: "已安装版本", render: (row) => row.app_version },
+              { key: "permission", header: "通知权限", render: (row) => ({ granted: "允许", denied: "拒绝 / 已关闭", default: "未决定", unknown: "未知" })[row.notification_permission] || "未知" },
+              { key: "time", header: "最近上报", render: (row) => formatTime(row.updated_at) },
+            ]} empty={<EmptyState title="尚未上报版本或权限，状态为未知" />} />
+          </div>
+
+          <div className="admin-card">
+            <h2 className="admin-card-title">公开动态</h2>
+            <Table rows={(data?.posts ?? []) as Array<{ id: string; content: string; created_at: string }>} rowKey={(row) => row.id} columns={[
+              { key: "content", header: "公开内容", render: (row) => row.content },
+              { key: "time", header: "发布时间", render: (row) => formatTime(row.created_at) },
+            ]} empty={<EmptyState title="暂无公开动态" />} />
+            <h3>用户提交的举报材料</h3>
+            <Table rows={data?.submitted_reports ?? []} rowKey={(row) => row.id} columns={[
+              { key: "target", header: "对象", render: (row) => `${row.target_type} · ${row.target_id}` },
+              { key: "category", header: "类别", render: (row) => row.category },
+              { key: "detail", header: "提交说明", render: (row) => row.detail },
+              { key: "status", header: "状态", render: (row) => row.status },
+            ]} empty={<EmptyState title="暂无提交的举报" />} />
           </div>
 
           {/* ---------- 资料 profile ---------- */}
@@ -585,6 +676,51 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
             </div>
           ) : null}
 
+          {/* ---------- 年龄核验 ---------- */}
+          <div className="admin-card">
+            <div className="admin-card-head">
+              <h2 className="admin-card-title">年龄核验</h2>
+              <span className="admin-card-sub">
+                决定「推荐」开关与青少年门禁；自报记录可被这里的运营核验覆盖
+              </span>
+            </div>
+            <KeyValueTable rows={ageRows} />
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                alignItems: "center",
+                marginTop: 12,
+                flexWrap: "wrap",
+              }}
+            >
+              {(["adult", "teen", "unknown"] as const).map((group) => (
+                <Button
+                  key={group}
+                  size="sm"
+                  loading={
+                    setAgeMutation.isPending &&
+                    setAgeMutation.variables?.group === group &&
+                    setAgeMutation.variables?.status === "verified"
+                  }
+                  disabled={ageGroup === group && ageState.verified}
+                  onClick={() => setAgeMutation.mutate({ group, status: "verified" })}
+                  title="写入 v3_age_verifications（adult 才能开推荐；teen 受青少年门禁约束）"
+                >
+                  标记为{AGE_GROUP_LABEL[group]}
+                </Button>
+              ))}
+              <Button
+                size="sm"
+                loading={setAgeMutation.isPending && setAgeMutation.variables?.status === "pending"}
+                onClick={() => setAgeMutation.mutate({ group: "unknown", status: "pending" })}
+                title="清除核验结论：回到待核验（推荐开关不可用）"
+              >
+                重置为待核验
+              </Button>
+            </div>
+          </div>
+
           {/* ---------- b. 设备与推送 ---------- */}
           <div className="admin-card">
             <div className="admin-card-head">
@@ -593,6 +729,7 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
                 共 {devices.length} 台 · 只有启用的设备会收到推送
               </span>
               <div style={{ marginLeft: "auto" }}>
+                <Button size="sm" onClick={()=>void apiPost<{ok:boolean;message?:string;issues?:string[]}>(`/api/admin/users/${encodeURIComponent(uid)}/message-test`).then(result=>push(result.ok?result.message||"测试消息已进入站内通知":result.issues?.join("；")||"发送失败",result.ok?undefined:"error")).catch(cause=>push(String(cause),"error"))}>发站内测试消息</Button>
                 <Button
                   size="sm"
                   loading={pushTestMutation.isPending}
@@ -656,7 +793,7 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
             ) : pushResult ? (
               <div className="admin-col">
                 <p className="admin-muted" style={{ margin: 0 }}>
-                  测试推送已发出。
+                  推送服务已接受请求；设备送达与打开状态未知。
                 </p>
                 <pre className="admin-mono" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
                   {JSON.stringify(pushResult.raw, null, 2)}
@@ -713,20 +850,6 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
                   key: "created_at",
                   header: "建立时间",
                   render: (row) => formatTime(row.created_at) || null,
-                },
-                {
-                  key: "actions",
-                  header: "操作",
-                  render: (row) => (
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      loading={removeMutation.isPending && removeMutation.variables === row.id}
-                      onClick={() => setRemoveTarget(row)}
-                    >
-                      解除
-                    </Button>
-                  ),
                 },
               ]}
             />
@@ -909,28 +1032,6 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
         </>
       )}
 
-      {/* ---------- 解除好友关系：确认 ---------- */}
-      <ConfirmDialog
-        open={Boolean(removeTarget)}
-        title="解除好友关系？"
-        danger
-        confirmLabel="解除"
-        busy={removeMutation.isPending}
-        onConfirm={() => {
-          if (removeTarget) removeMutation.mutate(removeTarget.id);
-        }}
-        onCancel={() => setRemoveTarget(null)}
-        body={
-          <div className="admin-col">
-            <p style={{ margin: 0 }}>
-              解除后，角色{" "}
-              <strong>{asText(removeTarget?.persona_nickname) || asText(removeTarget?.persona_id)}</strong>{" "}
-              不再出现在该用户的好友列表里。
-            </p>
-            <p style={{ margin: 0 }}>角色本身及其它用户的好友关系不受影响。此操作不可撤销。</p>
-          </div>
-        }
-      />
     </section>
   );
 }

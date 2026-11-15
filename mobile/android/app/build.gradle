@@ -5,7 +5,7 @@ def keystorePropsFile = rootProject.file("keystore.properties")
 def keystoreProps = new Properties()
 def localBuildProps = new Properties()
 if (rootProject.file("local.properties").exists()) localBuildProps.load(new FileInputStream(rootProject.file("local.properties")))
-def localValue = { key -> localBuildProps.getProperty(key) ?: System.getenv(key) ?: "" }
+def localValue = { key -> localBuildProps.getProperty(key) ?: System.getenv(key) ?: project.findProperty(key) ?: "" }
 if (keystorePropsFile.exists()) {
     keystoreProps.load(new FileInputStream(keystorePropsFile))
 }
@@ -23,8 +23,8 @@ android {
         applicationId "com.speakeasy.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 440
-        versionName "4.4.0"
+        versionCode 450
+        versionName "4.5.0"
         def apiBase = (project.findProperty("apiBase") ?: System.getenv("SPEAKEASY_API_BASE") ?: "https://47-104-24-236.sslip.io").replaceAll('/+$', '')
         def apiUri = new URI(apiBase)
         if (apiUri.scheme != 'https' || !apiUri.host || apiUri.userInfo || apiUri.rawQuery || apiUri.fragment || apiUri.path) {

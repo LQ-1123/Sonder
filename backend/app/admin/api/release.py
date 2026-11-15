@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+import asyncio
+
+from fastapi import APIRouter, Body, File, Form, Request, UploadFile
 
 from app.admin.api import deps
 from app.logging_utils import get_logger
@@ -41,8 +43,13 @@ async def upload_app_release(
     """上传 APK 并发布（旧版本自动进历史，可回滚）。"""
     from app import app_release  # noqa: PLC0415
 
-    data = await file.read()
-    return app_release.publish(
+    maximum = 256 * 1024 * 1024
+    data = await file.read(maximum + 1)
+    if len(data) > maximum:
+        return {"ok": False, "issues": ["APK 不得超过 256 MB"]}
+    request.state.audit_action = "release.publish"
+    request.state.audit_target = str(version_code)
+    return await asyncio.to_thread(app_release.publish,
         file.filename or "upload.apk",
         data,
         version_code=version_code,
@@ -59,6 +66,26 @@ async def rollback_app_release(request: Request) -> dict:
     """回滚到上一版 APK。"""
     from app import app_release  # noqa: PLC0415
 
-    return app_release.rollback()
+    request.state.audit_action = "release.restore_recommendation"
+    return await asyncio.to_thread(app_release.rollback)
+
+
+@router.post("/withdraw")
+async def withdraw_app_release(request: Request) -> dict:
+    from app import app_release
+
+    request.state.audit_action = "release.withdraw"
+    return await asyncio.to_thread(app_release.withdraw)
+
+
+@router.post("/policy")
+async def change_update_policy(request: Request, body: dict = Body(...)) -> dict:
+    from app import app_release
+
+    if not isinstance(body.get("force"), bool) or not isinstance(body.get("min_version_code", 0), int):
+        return {"ok": False, "issues": ["更新策略格式无效"]}
+    request.state.audit_action = "release.policy"
+    return await asyncio.to_thread(app_release.set_update_policy,
+                                   force=body["force"], min_version_code=body.get("min_version_code", 0))
 
 __all__ = ["router"]

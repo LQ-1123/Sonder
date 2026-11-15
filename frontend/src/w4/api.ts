@@ -11,6 +11,7 @@ import type { Expression, Friend, Message, Moment, Profile } from "./model";
 import { profileAvatar, resolveAvatar } from "./avatar";
 import { clientApi } from "./v3/clientApi";
 import { queryClient } from "./queryClient";
+import { publishSocialChange } from "./socialChanges";
 
 /* ------------------------------------------------------------ 常量与工具 */
 
@@ -157,6 +158,7 @@ function mapFriend(raw: RawFriend): Friend {
   return {
     id,
     name,
+    personaId: raw.persona_id ? String(raw.persona_id) : undefined,
     gender: String(raw.gender ?? ""),
     avatar,
     city: String(raw.city ?? ""),
@@ -325,6 +327,7 @@ export function mapClientBootstrap(boot: import("./v3/clientApi").ClientBootstra
       | "female"
       | "",
     nativeLanguage: String(rawProfile.native_language ?? "zh"),
+    spokenLanguages: Array.isArray(factProfile.spoken_languages) ? factProfile.spoken_languages.map(String) : [],
     levels:
       ((fact.language_profile as Record<string, unknown> | undefined)?.levels as Record<
         string,
@@ -446,6 +449,7 @@ export async function saveProfile(
     interests?: string[];
     gender?: "male" | "female" | "";
     nativeLanguage?: string;
+    spokenLanguages?: string[];
     level?: string;
     levels?: Record<string, string>;
     /** 纠错偏好（natural / occasional / improve），透传 communication_preference */
@@ -462,6 +466,7 @@ export async function saveProfile(
     interests: extra?.interests,
     gender: extra?.gender,
     native_language: extra?.nativeLanguage,
+    spoken_languages: extra?.spokenLanguages,
     level: extra?.level,
     levels: extra?.levels,
     communication_preference: extra?.communicationPreference,
@@ -700,15 +705,23 @@ export async function deleteExpressionOnServer(id: string) {
 /* ========================================================================== */
 
 export async function acceptFriend(id: string) {
-  return getJson(`${BASE}/friends/${id}/accept`, { method: "POST" });
+  const result = await getJson<{ status?: string }>(`${BASE}/friends/${encodeURIComponent(id)}/accept`, { method: "POST" });
+  if (!result) throw new Error("好友申请处理失败，请重试");
+  publishSocialChange();
+  return result;
 }
 
 export async function declineFriend(id: string) {
-  return getJson(`${BASE}/friends/${id}/decline`, { method: "POST" });
+  const result = await getJson<{ status?: string }>(`${BASE}/friends/${encodeURIComponent(id)}/decline`, { method: "POST" });
+  if (!result) throw new Error("好友申请处理失败，请重试");
+  publishSocialChange();
+  return result;
 }
 
 export async function removeFriend(id: string) {
-  return getJson(`${BASE}/friends/${id}`, { method: "DELETE" });
+  const result = await getJson(`${BASE}/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (result) publishSocialChange();
+  return result;
 }
 
 /**

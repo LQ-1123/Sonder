@@ -12,6 +12,18 @@ from app.logging_utils import get_logger
 log = get_logger(__name__)
 
 
+async def publisher_loop(db) -> None:
+    """Local delivery progresses while the provider worker yields to foreground."""
+    from app.v3 import publisher
+    await run_db_thread(publisher.ensure,db)
+    while True:
+        try:
+            await run_db_thread(publisher.tick,db)
+        except asyncio.CancelledError: raise
+        except Exception: log.exception("Local publisher tick failed")
+        await asyncio.sleep(1)
+
+
 def foreground_busy(app, *, active_calls: int = 0) -> bool:
     chat = getattr(app.state.v2, "chat", None)
     admission = getattr(chat, "admission", None)
@@ -29,10 +41,9 @@ class PeriodicSchedule:
             "life_events": max(5.0, rhythm["life_tick_s"]),
             "event_posts": max(60.0, rhythm["posts_tick_s"]),
             "voice_readiness": 300, "audio_warm": 600, "cleanup": 3600,
-            "persona_dna": 3600, "followups": 60,
+            "persona_dna": 3600, "followups": 60, "role_schedules": 60,
         }
-        slots = {"daily_world": str(day),
-                 **{kind: str(int(now // period)) for kind, period in periods.items()}}
+        slots = {kind: str(int(now // period)) for kind, period in periods.items()}
         changed = {kind: slot for kind, slot in slots.items() if self.slots.get(kind) != slot}
         if not changed:
             return 0
@@ -49,6 +60,7 @@ async def maintenance_loop(app, settings, engines, queue: DurableJobQueue) -> No
     from app.v3 import (
         calls,
         daily_world,
+        daily_schedules,
         event_posts,
         lexicon,
         life_events,
@@ -83,17 +95,21 @@ async def maintenance_loop(app, settings, engines, queue: DurableJobQueue) -> No
         app.state.v3._persona_cache["at"] = 0
 
     async def daily_job(payload):
-        await daily_world.generate_daily(db, engines.llm, day=payload["day"], media_dir=media_dir)
+        await daily_schedules.run_due(db, engines.llm)
         app.state.v3._persona_cache["at"] = 0
 
     async def life_job(payload):
         await asyncio.to_thread(life_events.refresh_statuses, db)
-        await life_events.generate_day_events(db, engines.llm, day=payload["day"])
+        from app.v3 import content_budget
+        with content_budget.scope(db):
+            await life_events.generate_day_events(db, engines.llm, day=payload["day"])
 
     async def dna_job(payload):
         with db._lock:
             rows = [dict(r) for r in db.conn.execute("SELECT * FROM personas WHERE status='active'")]
-        await speech_dna.ensure_persona_dna(db, engines.llm, rows)
+        from app.v3 import content_budget
+        with content_budget.scope(db):
+            await speech_dna.ensure_persona_dna(db, engines.llm, rows)
         await asyncio.to_thread(life_events.ensure_relationships, db)
 
     async def voices_job(payload):
@@ -144,18 +160,45 @@ async def maintenance_loop(app, settings, engines, queue: DurableJobQueue) -> No
         from app.v3 import lexicon as _lex  # noqa: PLC0415
 
         rhythm = _lex.rhythm_params()
-        await event_posts.run_posts_cycle(
-            db,
-            engines.llm,
-            max_events=max(1, int(rhythm.get("posts_max_events", 4))),
-            since_hours=max(1.0, float(rhythm.get("posts_since_hours", 6.0))),
-        )
+        from app.v3 import world_events,world_collection,life_posts,content_budget
+        try:
+            with content_budget.scope(db):
+                await event_posts.run_posts_cycle(
+                    db,engines.llm,max_events=max(1,int(rhythm.get("posts_max_events",4))),
+                    since_hours=max(1.0,float(rhythm.get("posts_since_hours",6.0))))
+                await life_posts.run_morning(db,engines.llm,limit=3)
+                await world_collection.run_due(db,engines.llm)
+                await world_events.run_cycle(db,engines.llm,max_posts=2)
+        except content_budget.BudgetExhausted:
+            pass  # Sources retain pending state; the next eligible day can retry.
+        await app.state.v3.retry_public_interactions(limit=4)
+
+    async def content_generate_job(payload):
+        from app.v3 import life_posts,world_events,world_collection,content_budget
+        ids=payload.get('persona_ids') or []
+        if payload.get('source')=='collect':
+            result=await world_collection.run_due(db,engines.llm,force=True)
+            if result.get('paused'):raise content_budget.BudgetExhausted('search')
+            return
+        if not ids:return
+        with content_budget.scope(db):
+            if payload.get('source')=='world':
+                result=await world_events.run_cycle(db,engines.llm,max_posts=len(ids),persona_ids=ids,
+                    event_ids=payload.get('event_ids') or None,force=True)
+            else:
+                result=await life_posts.run_morning(db,engines.llm,persona_ids=ids,limit=len(ids),force=True)
+        if result.get('paused'):raise content_budget.BudgetExhausted('llm')
 
     handlers = {"world": world_job, "daily_world": daily_job, "life_events": life_job,
-                "persona_dna": dna_job, "voice_readiness": voices_job,
+                "persona_dna": dna_job, "voice_readiness": voices_job, "role_schedules": daily_job,
                 "audio_warm": audio_job, "cleanup": cleanup_job, "event_posts": posts_job,
-                "call_memory": call_memory_job, "followups": followups_job,
+                "call_memory": call_memory_job, "followups": followups_job,"content_generate":content_generate_job,
                 "followup": lambda p: deliver_followup(app.state.v2,p)}
+    # Retire creation jobs/retries left by earlier releases; daily_world now only plans.
+    with db._lock, db.conn:
+        if db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='background_jobs'").fetchone():
+            db.conn.execute("UPDATE background_jobs SET status='done',last_error='retired: workshop only' WHERE kind='daily_world' AND status IN ('queued','running','failed')")
+        db.conn.execute("DELETE FROM v3_meta WHERE key LIKE 'daily_batch:%'")
     boot = str(time.time_ns())
     await run_db_thread(queue.enqueue, "world", {}, dedupe_key=f"world:startup:{boot}", priority=100)
     schedule = PeriodicSchedule()

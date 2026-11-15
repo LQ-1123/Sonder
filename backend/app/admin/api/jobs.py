@@ -42,6 +42,8 @@ router = APIRouter(prefix="/jobs")
 JOB_KINDS: tuple[str, ...] = (
     "world",
     "daily_world",
+    "role_schedules",
+    "content_generate",
     "life_events",
     "persona_dna",
     "voice_readiness",
@@ -71,7 +73,7 @@ _LIST_COLUMNS = (
 )
 
 #: ``background_jobs`` 的合法状态（与 ``DurableJobQueue`` 的写入值一致）。
-JOB_STATUSES: tuple[str, ...] = ("queued", "retry", "running", "done", "failed")
+JOB_STATUSES: tuple[str, ...] = ("queued", "retry", "running", "done", "failed", "cancelled")
 
 def _today() -> str:
     """今天（本地时区）的 day key，与每日世界/生活事件用的是同一个口径。"""
@@ -135,11 +137,32 @@ async def list_jobs(
                 (*params, int(limit), int(offset)),
             ).fetchall()
             items = [dict(r) for r in rows]
+            for item in items:
+                # Historical exceptions may include provider responses or private payloads.
+                item["last_error"] = str(item["last_error"]).split(":",1)[0][:80]
     except sqlite3.Error as exc:  # pragma: no cover - 极老库没有该表
         log.debug("读取 background_jobs 失败（忽略）: %s", exc)
         items, total = [], 0
 
     return {"items": items, "total": total, "offset": int(offset), "limit": int(limit)}
+
+
+@router.post("/{job_id}/cancel")
+async def cancel_existing_job(request: Request,job_id:str)->dict:
+    queue=deps.queue(request)
+    if queue is None:raise HTTPException(status_code=503,detail="后台任务队列未就绪")
+    changed=queue.cancel(job_id)
+    request.state.audit_action="jobs.cancel";request.state.audit_target=job_id
+    return {"ok":changed}
+
+
+@router.post("/{job_id}/retry")
+async def retry_existing_job(request:Request,job_id:str)->dict:
+    queue=deps.queue(request)
+    if queue is None:raise HTTPException(status_code=503,detail="后台任务队列未就绪")
+    changed=queue.retry(job_id)
+    request.state.audit_action="jobs.retry";request.state.audit_target=job_id
+    return {"ok":changed}
 
 @router.post("/{kind}/run")
 async def run_job(request: Request, kind: str) -> dict:

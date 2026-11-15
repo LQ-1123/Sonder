@@ -99,6 +99,11 @@ def load_pool() -> list[dict[str, Any]]:
                 "language": str(item.get("language") or "").strip().lower(),
                 "source": str(item.get("source") or "manual"),
                 "added_at": str(item.get("added_at") or ""),
+                "languages": item.get("languages") if isinstance(item.get("languages"), list) else [],
+                "tags": item.get("tags") if isinstance(item.get("tags"), list) else [],
+                "gender_source": str(item.get("gender_source") or "unknown"),
+                "metadata_status": str(item.get("metadata_status") or "unknown"),
+                "manual_fields": item.get("manual_fields") if isinstance(item.get("manual_fields"), list) else [],
             }
         )
     return out
@@ -115,6 +120,53 @@ def save_pool(voices: list[dict[str, Any]]) -> None:
     except OSError:
         pass
     os.replace(tmp, path)
+
+
+def merge_metadata(reference_id: str, metadata: dict) -> dict:
+    pool=load_pool(); item=next((row for row in pool if row["reference_id"]==reference_id),None)
+    if item is None:
+        item={"reference_id":reference_id,"name":reference_id[:12],"gender":"","language":"","source":"fish_metadata", "added_at":time.strftime("%Y-%m-%dT%H:%M:%S"),"manual_fields":[]}; pool.append(item)
+    protected=set(item.get("manual_fields",[]))
+    for field in ("name","gender","language","languages","tags","gender_source","metadata_status"):
+        if field not in protected and field in metadata:
+            item[field]=metadata[field]
+    save_pool(pool)
+    return {"ok":True,"voice":item,"voices":pool}
+
+
+def edit_metadata(reference_id: str, fields: dict) -> dict:
+    pool=load_pool(); item=next((row for row in pool if row["reference_id"]==reference_id),None)
+    if item is None:
+        return {"ok":False,"issues":["音色不存在"]}
+    allowed={"name","gender","language","languages","tags"}
+    for field,value in fields.items():
+        if field not in allowed:
+            continue
+        if field=="gender" and value not in {"male","female",""}:
+            return {"ok":False,"issues":["性别字段无效"]}
+        if field in {"tags","languages"}:
+            if not isinstance(value,list) or any(not isinstance(part,str) for part in value):
+                return {"ok":False,"issues":["标签与语言必须是字符串列表"]}
+            value=list(dict.fromkeys(part.strip()[:80] for part in value if part.strip()))[:50]
+        else:
+            value=str(value).strip()[:120]
+        item[field]=value
+        item["manual_fields"]=list(set(item.get("manual_fields",[]))|{field})
+    if "gender" in fields:
+        item["gender_source"]="manual";item["manual_fields"].append("gender_source")
+    save_pool(pool)
+    return {"ok":True,"voice":item,"voices":pool}
+
+
+async def import_metadata(reference_id: str) -> dict:
+    from app.voice import fish_tts
+    from app.providers.discovery import voice_metadata
+    rid=str(reference_id).strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}",rid):
+        return {"ok":False,"issues":["音色ID格式无效"]}
+    key,base,model=_fish_key_and_base()
+    row=await fish_tts.model_info(reference_id=rid,api_key=key,base_url=base,model=model)
+    return merge_metadata(rid,voice_metadata(row))
 
 
 def add_voice(
@@ -134,6 +186,9 @@ def add_voice(
             item["name"] = str(name or "").strip() or item["name"]
             item["gender"] = str(gender or "").strip().lower() or item["gender"]
             item["language"] = str(language or "").strip().lower() or item["language"]
+            item["manual_fields"] = list(set(item.get("manual_fields",[])) | {field for field,value in (("name",name),("gender",gender),("language",language)) if str(value).strip()})
+            if gender:
+                item["gender_source"]="manual"
             save_pool(pool)
             return {"ok": True, "updated": True, "voices": pool}
     pool.append(
@@ -144,6 +199,8 @@ def add_voice(
             "language": str(language or "").strip().lower(),
             "source": str(source or "manual"),
             "added_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "manual_fields": [field for field,value in (("name",name),("gender",gender),("language",language)) if str(value).strip()],
+            "gender_source": "manual" if gender else "unknown",
         }
     )
     save_pool(pool)

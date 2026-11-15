@@ -161,14 +161,30 @@ class DurableJobQueue:
 
     def _finish(self, job: dict[str, Any], current: float, error: Exception | None = None) -> None:
         with self.lock:
+            existing=self.conn.execute("SELECT status,attempts FROM background_jobs WHERE id=?",(job["id"],)).fetchone()
+            if not existing or existing[0]!='running' or int(existing[1])!=int(job["attempts"]):
+                return
             if error is not None:
+                from app.v3.content_budget import BudgetExhausted
+                deferred=getattr(error,'defer_until',None)
+                if isinstance(error,BudgetExhausted):
+                    from datetime import datetime,timedelta,time as day_time
+                    from zoneinfo import ZoneInfo
+                    zone=ZoneInfo('Asia/Shanghai')
+                    local=datetime.fromtimestamp(current,zone)
+                    deferred=datetime.combine(local.date()+timedelta(days=1),day_time(0,0,5),zone).timestamp()
+                if isinstance(deferred,(int,float)) and deferred>current:
+                    self.conn.execute("UPDATE background_jobs SET status='retry',attempts=MAX(0,attempts-1),run_after=?,lease_until=0,last_error=?,updated_at=? WHERE id=?",
+                                      (float(deferred),type(error).__name__,current,job['id']))
+                    self.conn.commit()
+                    return
                 attempts = int(job["attempts"])
                 terminal = attempts >= self.max_attempts
                 delay = min(3600, 2 ** min(attempts, 10))
                 self.conn.execute(
                     "UPDATE background_jobs SET status=?,run_after=?,lease_until=0,last_error=?,updated_at=? WHERE id=?",
                     ("failed" if terminal else "retry", current + delay,
-                     f"{type(error).__name__}: {error}"[:500], current, job["id"]),
+                     type(error).__name__, current, job["id"]),
                 )
             else:
                 self.conn.execute(
@@ -176,6 +192,16 @@ class DurableJobQueue:
                     (current, job["id"]),
                 )
             self.conn.commit()
+
+    def cancel(self,job_id: str) -> bool:
+        with self.lock,self.conn:
+            return bool(self.conn.execute("UPDATE background_jobs SET status='cancelled',lease_until=0,updated_at=? "
+                                          "WHERE id=? AND status IN ('queued','retry','running')",(time.time(),job_id)).rowcount)
+
+    def retry(self,job_id: str) -> bool:
+        with self.lock,self.conn:
+            return bool(self.conn.execute("UPDATE background_jobs SET status='queued',attempts=0,run_after=0,lease_until=0,last_error='',updated_at=? "
+                                          "WHERE id=? AND status IN ('retry','failed')",(time.time(),job_id)).rowcount)
 
     async def run_one_async(
         self, handlers: dict[str, Callable[[dict[str, Any]], Any]], *,

@@ -29,7 +29,7 @@ async def test_factual_edit_replaces_unsupported_details_without_new_generation(
     assert data["source"]["event"] == "Gave up halfway; kept the bookmark"
 
 
-@pytest.mark.parametrize("result", [{}, [], {"content": ""}, {"content": 42}, {"content": "x" * 401},
+@pytest.mark.parametrize("result", [{}, [], {"content": ""}, {"content": 42}, {"content": "x" * 2001},
                                      {"content": "完全错误的语言"}])
 async def test_invalid_or_failed_review_never_returns_unreviewed_draft(result):
     assert await grounded_post(ReviewModel(result), "My cat ate the bookmark.", source={}, language="en") == ""
@@ -39,9 +39,11 @@ async def test_caption_uses_same_review_and_metadata_only_alt():
     class Model(ReviewModel):
         async def complete_json(self, messages, **kwargs):
             self.calls.append(messages)
-            if messages[0]["content"].startswith("Fact editor"):
-                return json.dumps({"content": "Someone else's notes in a used book. I'd read the margins."})
-            return json.dumps({"content": "Notes about nine rainy days.", "alt": "A cat on a red table"})
+            if messages[0]["content"].startswith("Review two candidate"):
+                return json.dumps({"decision": "accept", "candidate_index": 1})
+            return json.dumps({"decision": "publish", "intent": "share found book image", "candidates": [
+                {"content": "Notes about nine rainy days.", "proposed_facts": [], "used_fact_ids": []},
+                {"content": "Someone else's notes in a used book. I'd read the margins.", "proposed_facts": [], "used_fact_ids": []}]})
     llm = Model({})
     result = await life_posts.image_caption(llm, {"language": "en", "nickname": "Mei"},
                                            title="Used book with handwritten notes", tags=["books"], recent=[])

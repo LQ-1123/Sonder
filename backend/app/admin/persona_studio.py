@@ -8,10 +8,12 @@
   然后按素材池重新生成 N 个新角色（可一键绑定给所有用户）。用户账号不受影响。
 - **单角色编辑**：personas 全部字段（含 Speech DNA / ai_config JSON）可改；
   改完同步到 V2 ``friends`` 行（聊天/朗读/通话同源）。
-- 全部逻辑**不调用 LLM**（重掷用素材池 + 固定模板），保证管理台操作快且可控。
+- 标签等属性从素材池选择；生产入口在保存前调用 LLM 为该人物写独立简介。
 """
 
 from __future__ import annotations
+
+from app.v3.role_policy import legacy_creation_enabled
 
 import json
 import os
@@ -41,6 +43,7 @@ EDITABLE_FIELDS = (
     "city",
     "timezone",
     "occupation",
+    "birthday",
     "age",
     "gender",
     "voice_id",
@@ -367,8 +370,8 @@ def update_persona(db: Any, persona_id: str, payload: dict[str, Any]) -> dict[st
                 ],
             }
         payload = {**payload, "fish_voice_id": resolved}
-    if os.getenv("SE_VOICE_STRICT", "0").lower() in ("1", "true", "yes") and any(
-        key in payload for key in ("voice_id", "fish_voice_id")
+    if (payload.get("status") == "active" or os.getenv("SE_VOICE_STRICT", "0").lower() in ("1", "true", "yes")) and any(
+        key in payload for key in ("voice_id", "fish_voice_id", "status")
     ):
         from app.voice.catalog import verified_voice
 
@@ -497,6 +500,7 @@ def reroll_persona(
     regen_avatar: bool = True,
     overrides: dict[str, Any] | None = None,
     gender: str = "",
+    prepared_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     persona = persona_detail(db, persona_id)
     if not persona:
@@ -504,7 +508,7 @@ def reroll_persona(
     lang = str(persona.get("language") or "en")
     index = int(abs(hash(persona_id)) % 10000)
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    rolled = _roll_profile(lang, index, day, gender=gender)
+    rolled = prepared_profile or _roll_profile(lang, index, day, gender=gender)
     voice = persona.get("fish_voice_id") or ""
     if regen_voice:
         used_others: set[str] = set()
@@ -551,6 +555,24 @@ def reroll_persona(
     return result
 
 
+async def reroll_with_bio(db: Any, persona_id: str, *, llm: Any, regen_voice: bool = True,
+                          regen_avatar: bool = True, gender: str = "") -> dict[str, Any]:
+    import asyncio
+    from app.v3 import persona_bios
+    original=persona_detail(db,persona_id)
+    if not original:return {"ok":False,"issues":["角色不存在"]}
+    day=datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    rolled=_roll_profile(str(original.get('language') or 'en'),abs(hash(persona_id))%10000,day,gender=gender)
+    try:
+        rolled['bio']=await persona_bios.generate(db,llm,dict(rolled,id=persona_id))
+    except persona_bios.BioUnavailable as exc:
+        return {'ok':False,'issues':[str(exc)]}
+    # Do not overwrite a profile edited while the model was running.
+    if persona_detail(db,persona_id)!=original:return {'ok':False,'issues':['角色资料已变化，请刷新后重试']}
+    return await asyncio.to_thread(reroll_persona,db,persona_id,regen_voice=regen_voice,
+        regen_avatar=regen_avatar,gender=gender,prepared_profile=rolled)
+
+
 def create_persona(
     db: Any,
     service: Any,
@@ -559,6 +581,13 @@ def create_persona(
     bind_user_id: str = "",
     posts: list[str] | None = None,
 ) -> dict[str, Any]:
+    if not legacy_creation_enabled():
+        return {'ok':False,'issues':['workshop_required']}
+    from app.v3.social_writing import MAX_POST_CHARS
+
+    drafts = [str(text or "").strip() for text in (posts or [])[:5]]
+    if any(len(text) > MAX_POST_CHARS for text in drafts):
+        return {"ok": False, "issues": [f"动态草稿超过 {MAX_POST_CHARS} 字"]}
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     pid = "p_custom_" + uuid.uuid4().hex[:10]
     language = str(payload.get("language") or "en").strip().lower()
@@ -613,18 +642,13 @@ def create_persona(
         db.conn.execute(
             f"INSERT INTO personas ({columns}) VALUES ({marks})", list(base.values())
         )
-        for idx, text in enumerate((posts or [])[:5]):
-            content = str(text or "").strip()[:400]
+        for content in drafts:
             if not content:
                 continue
-            created = (
-                datetime.now(timezone.utc) - timedelta(minutes=35 + idx * 53)
-            ).isoformat(timespec="seconds")
             db.conn.execute(
-                "INSERT INTO persona_posts (id, persona_id, content, media, tags, language,"
-                " visibility, like_count, comment_count, created_at, expires_at)"
-                " VALUES (?,?,?, '[]', '[]', ?, 'public', 0, 0, ?, '')",
-                (f"pp_{uuid.uuid4().hex[:12]}", pid, content, language, created),
+                "INSERT INTO post_queue(id,persona_id,content,media,source_type,status,created_at)"
+                " VALUES(?,?,?,'[]','manual','queued',?)",
+                (f"pq_{uuid.uuid4().hex[:12]}", pid, content, now),
             )
 
     bound = 0
@@ -804,42 +828,12 @@ def _insert_varied_posts(
     now: datetime | None = None,
     source_posts: list | None = None,
 ) -> int:
-    """只写入与这个新人物一同创建的草稿，不借用别人的人生或图库作亲历。"""
-    bank = _post_bank(language, source_posts=source_posts)
-    if not bank:
-        return 0
-    rng = random.Random(f"{persona_id}:{time.time_ns()}")
-    posts = list(bank)
-    rng.shuffle(posts)
-    take = posts[: min(max(1, count), len(posts))]
-    base = now or datetime.now(timezone.utc)
-    inserted = 0
-    with db._lock, db.conn:  # noqa: SLF001
-        for idx, content in enumerate(take):
-            created = base - timedelta(minutes=rng.randint(35, 4000) + idx * 11)
-            media: list[str] = []
-            alt_text = ""
-            post_kind = "life_text"
-            source_ref: dict[str, Any] = {}
-            db.conn.execute(
-                "INSERT INTO persona_posts (id, persona_id, content, media, tags, language,"
-                " visibility, like_count, comment_count, created_at, expires_at,"
-                " post_kind, alt_text, source_ref)"
-                " VALUES (?,?,?, ?, '[]', ?, 'public', 0, 0, ?, '', ?, ?, ?)",
-                (
-                    f"pp_{uuid.uuid4().hex[:12]}",
-                    persona_id,
-                    content[:400],
-                    _json(media),
-                    str(language or "en")[:8],
-                    created.isoformat(timespec="seconds"),
-                    post_kind,
-                    alt_text,
-                    _json(source_ref) if source_ref else "",
-                ),
-            )
-            inserted += 1
-    return inserted
+    """Synchronous admin creation establishes people; public text needs quality review.
+
+    Raw persona drafts and shared template banks cannot prove their own life facts.
+    The asynchronous event pipeline publishes separately from the initial ledger.
+    """
+    return 0
 
 
 
@@ -924,7 +918,8 @@ def _clear_conversations(store: Any, ids: list[str]) -> int:
 
 
 def _create_bulk(
-    db: Any, count: int, *, languages: list[str], auto_friend_users: bool = False
+    db: Any, count: int, *, languages: list[str], auto_friend_users: bool = False,
+    profiles: list[dict] | None = None,
 ) -> list[str]:
     """按素材池批量生成新角色（不调 LLM）：音色均匀分配 + 每人多条错峰动态。"""
     from app.v3 import daily_world  # noqa: PLC0415
@@ -940,7 +935,8 @@ def _create_bulk(
     for index in range(max(1, count)):
         lang = langs[index % len(langs)]
         target_gender = "female" if index % 2 == 0 else "male"
-        base = daily_world._fallback_persona(index, day, lang, gender=target_gender)  # noqa: SLF001
+        base = profiles[index] if profiles else daily_world._fallback_persona(index, day, lang, gender=target_gender)  # noqa: SLF001
+        lang=str(base.get('language') or lang)
         pid = "p_re_" + uuid.uuid4().hex[:10]
         gender = str(base.get("gender") or "female")
         voice = _roll_voice(db, language=lang, gender=gender, exclude=used_voices)
@@ -1026,22 +1022,23 @@ async def rebuild_all(
     auto_friend_users: bool = False,
     confirm: str = "",
     conversation_store: Any = None,
+    llm: Any = None,
 ) -> dict[str, Any]:
+    return {'ok':False,'issues':['bulk_role_mutation_disabled']}
     preview = rebuild_preview(db)
+    llm=llm or getattr(getattr(service,'engines',None),'llm',None)
     if mode == "reroll":
         backup = backup_db(db)
         with db._lock:  # noqa: SLF001
             ids = [str(r[0]) for r in db.conn.execute("SELECT id FROM personas").fetchall()]
         rolled = 0
+        failures: list[dict[str, Any]] = []
         samples: list[dict[str, Any]] = []
         for pos, pid in enumerate(ids):
-            res = reroll_persona(
-                db,
-                pid,
-                regen_voice=True,
-                regen_avatar=True,
-                gender="female" if pos % 2 == 0 else "male",
-            )
+            if llm is not None:
+                res=await reroll_with_bio(db,pid,llm=llm,gender="female" if pos%2==0 else "male")
+            else:
+                res=reroll_persona(db,pid,regen_voice=True,regen_avatar=True,gender="female" if pos%2==0 else "male")
             if res.get("ok"):
                 rolled += 1
                 if len(samples) < 8:
@@ -1057,24 +1054,22 @@ async def rebuild_all(
                             },
                         }
                     )
+            else:failures.append({'persona_id':pid,'issues':res.get('issues') or ['重捏失败']})
         invalidate(service)
         return {
-            "ok": True,
+            "ok": not failures,
             "mode": "reroll",
             "backup": backup,
             "before": preview["counts"],
             "rerolled": rolled,
             "samples": samples,
+            "failures": failures,
+            "issues": [f"{len(failures)} 个角色未修改，请查看失败记录"] if failures else [],
         }
 
     # ---- recreate ----
     if str(confirm or "").strip().upper() != "RESET":
         return {"ok": False, "issues": ["彻底重建需要输入 RESET 确认"]}
-    backup = backup_db(db)
-    with db._lock:  # noqa: SLF001
-        ids = [str(r[0]) for r in db.conn.execute("SELECT id FROM personas").fetchall()]
-    deleted = _purge_personas(db, ids)
-    cleared = _clear_conversations(conversation_store, ids)
     languages: list[str] = []
     try:
         from app.v3 import daily_world  # noqa: PLC0415
@@ -1084,7 +1079,22 @@ async def rebuild_all(
     except Exception:  # noqa: BLE001
         languages = []
     target = int(count or 0) or max(1, preview["persona_count"])
-    created = _create_bulk(db, target, languages=languages or ["en", "ja", "zh"])
+    profiles=[]
+    if llm is not None:
+        from app.v3 import daily_world,persona_bios
+        langs=languages or ["en","ja","zh"]
+        bios=[]
+        for index in range(target):
+            person=daily_world._fallback_persona(index,datetime.now(timezone.utc).strftime('%Y-%m-%d'),langs[index%len(langs)])
+            try:person['bio']=await persona_bios.generate(db,llm,person,additional_bios=bios)
+            except persona_bios.BioUnavailable as exc:return {'ok':False,'issues':[str(exc)]}
+            profiles.append(person);bios.append(person['bio'])
+    backup = backup_db(db)
+    with db._lock:  # noqa: SLF001
+        ids = [str(r[0]) for r in db.conn.execute("SELECT id FROM personas").fetchall()]
+    deleted = _purge_personas(db, ids)
+    cleared = _clear_conversations(conversation_store, ids)
+    created = _create_bulk(db, target, languages=languages or ["en", "ja", "zh"],profiles=profiles or None)
     bound = 0
     if auto_friend_users:
         invalidate(service)

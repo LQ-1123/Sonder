@@ -31,12 +31,22 @@ class FakeJSONLLM:
     def __init__(self, payload) -> None:
         self.payload = payload
         self.calls: list = []
+        self.generated = 0
 
     async def complete_json(self, messages, **kwargs):
         self.calls.append(messages)
         if isinstance(self.payload, str):
             return self.payload
-        return json.dumps(self.payload, ensure_ascii=False)
+        if messages[0]["content"].startswith("Review two candidate"):
+            return json.dumps({"decision": "accept", "candidate_index": 0})
+        options = list(dict.fromkeys(item["content"] for item in self.payload.get("moments", [])))
+        if not options:
+            return json.dumps({"decision": "skip", "candidates": []})
+        content = options[min(self.generated, len(options) - 1)]
+        self.generated += 1
+        return json.dumps({"decision": "publish", "intent": "share event",
+                           "candidates": [{"content": content, "proposed_facts": [], "used_fact_ids": []},
+                                          {"content": content + " ", "proposed_facts": [], "used_fact_ids": []}]}, ensure_ascii=False)
 
 
 @pytest.fixture()
@@ -63,6 +73,17 @@ def make_friend(db: DB, **overrides) -> dict:
     return db.create_friend(data)
 
 
+def public_life(db, friend, count=1):
+    from app.v3.schema import ensure_schema
+    from app.v3.social_writing import establish_initial_events
+    ensure_schema(db, seed=False)
+    pid = "p_" + friend["id"]
+    with db._lock, db.conn:
+        db.conn.execute("INSERT INTO personas(id,nickname,language) VALUES(?,?,?)", (pid, friend["name"], friend["native_lang"]))
+    establish_initial_events(db, pid, [{"title": f"Specific progress {n}"} for n in range(count)])
+    return {**friend, "persona_id": pid}
+
+
 async def test_unavailable_model_does_not_fabricate_daily_posts(db):
     friend = make_friend(db)
     llm = MockLLM()
@@ -72,13 +93,13 @@ async def test_unavailable_model_does_not_fabricate_daily_posts(db):
 
 
 async def test_generate_daily_is_idempotent_and_keeps_native_language(db):
-    friend = make_friend(db)
+    friend = public_life(db, make_friend(db))
     llm = FakeJSONLLM({"moments": [{"friend_id": friend["id"], "content": "Preferisco il caffè amaro."}]})
     first = await generate_daily(db, llm, [friend], feed_date=FEED_DATE, now=NOW)
     second = await generate_daily(db, llm, [friend], feed_date=FEED_DATE, now=NOW)
     assert len(first) == 1
     assert first == second
-    assert len(llm.calls) == 1
+    assert len(llm.calls) == 2
     assert first[0]["content"] == "Preferisco il caffè amaro."
     assert first[0]["mood_tag"] == ""
 
@@ -95,7 +116,7 @@ async def test_unknown_inactive_and_wrong_language_authors_are_skipped(db):
 
 
 async def test_short_post_is_not_padded_and_limit_is_a_ceiling(db):
-    friend = make_friend(db, native_lang="zh")
+    friend = public_life(db, make_friend(db, native_lang="zh"), count=2)
     llm = FakeJSONLLM({"moments": [
         {"friend_id": friend["id"], "content": "不想加班"},
         {"friend_id": friend["id"], "content": "不想加班"},
@@ -116,7 +137,7 @@ async def test_private_episodes_are_not_used_as_public_material(db):
 async def test_invalid_generation_does_not_fill_quota(db):
     friend = make_friend(db)
     assert await generate_daily(db, FakeJSONLLM("not json"), [friend], feed_date=FEED_DATE, now=NOW) == []
-    llm = FakeJSONLLM({"moments": [{"friend_id": friend["id"], "content": "x" * 401}]})
+    llm = FakeJSONLLM({"moments": [{"friend_id": friend["id"], "content": "x" * 2001}]})
     assert await generate_daily(db, llm, [friend], feed_date=FEED_DATE, now=NOW) == []
     assert db.list_moments() == []
 

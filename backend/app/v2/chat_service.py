@@ -5,7 +5,7 @@
 
 设计要点
 --------
-- 任何 LLM/TTS/STT 失败都**降级**（规则回复 / tone 兜底 / 空转写），接口不 500。
+- 真实质量生成失败明确报错；离线 mock 兼容保留，音频状态独立落库。
 - 数据库是同步的，统一用 ``asyncio.to_thread`` 调用。
 - 后台任务（润色 / 记忆 / 推荐）不阻塞用户等待的语音回复。
 """
@@ -25,6 +25,7 @@ from typing import Any
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from functools import partial
 
 from app.capacity import ChatAdmission, CapacityError, UsageBudget
@@ -45,13 +46,36 @@ def _write_bytes(path: str, data: bytes) -> None:
         fh.write(data)
 
 
+#: 语音气泡/进度条只展示 ≤60s；超过 10 分钟的「时长」必然是上游时长出错
+#: （比如 WAV 头里是占位 nframes），宁可截断也不能让消息列表全是 59:59。
+MAX_VOICE_DURATION_MS = 600_000
+
+
 def _fish_duration_ms(data: bytes) -> int:
+    """Fish 音频时长：WAV 读真实头（数据块大小），mp3 按帧累加估算。
+
+    WAV 头里的 ``nframes`` 字段不可信（Fish 有时写占位值，播放器按数据块大小
+    播放不受影响，但照抄 header 会得到小时级的假时长）：按实际字节数反推帧数。
+    """
     if data.startswith(b'RIFF'):
-        import io
-        with wave.open(io.BytesIO(data), 'rb') as audio:
-            return int(audio.getnframes() / audio.getframerate() * 1000)
+        try:
+            import io
+            with wave.open(io.BytesIO(data), 'rb') as audio:
+                framerate = audio.getframerate()
+                sampwidth = max(1, audio.getsampwidth())
+                channels = max(1, audio.getnchannels())
+                frames = audio.getnframes()
+                # nframes 异常时按 RIFF 数据块字节数反推（对 8bit 采样也成立）
+                plausible = max(0, (len(data) - 44) // (sampwidth * channels))
+                if frames <= 0 or frames > plausible:
+                    frames = plausible
+                if framerate > 0 and frames > 0:
+                    return min(MAX_VOICE_DURATION_MS,
+                               int(frames / framerate * 1000))
+        except Exception:  # noqa: BLE001 - 头不完整就走 mp3 估算
+            pass
     from app.voice.fish_tts import estimate_mp3_duration_ms
-    return estimate_mp3_duration_ms(data)
+    return min(MAX_VOICE_DURATION_MS, estimate_mp3_duration_ms(data))
 
 _MARKDOWN_RE = re.compile(r"[*_#`>]+")
 
@@ -543,6 +567,16 @@ def _tts_defer_audio_enabled() -> bool:
     )
 
 
+class _GeneratedReply(str):
+    """A string-compatible reply carrying only this invocation's delivery metadata."""
+
+    def __new__(cls, text: str, *, result: Any, context: dict):
+        reply = super().__new__(cls, text)
+        reply.result = result
+        reply.context = context
+        return reply
+
+
 class ChatService:
     def __init__(
         self,
@@ -810,7 +844,7 @@ class ChatService:
         return {
             "path": path,
             "url": f"/api/v2/audio/{os.path.basename(path)}",
-            "duration_ms": int(duration_ms or 0),
+            "duration_ms": min(MAX_VOICE_DURATION_MS, int(duration_ms or 0)),
         }
 
     async def handle_call_turn_stream(
@@ -882,7 +916,7 @@ class ChatService:
             transcript = "（语音没有识别清楚，可以再说一次吗？）"
         yield {"type": "transcript", "text": transcript, "stt": stt_meta}
 
-        history = await asyncio.to_thread(self.db.recent_messages, friend_id, 10)
+        history = await asyncio.to_thread(self.db.recent_messages, friend_id, 20)
         # 通话内容不写入聊天记录：只做本轮流式回复，挂断后由 call/summary 记一条通话摘要
         user_msg = None
         friend = await asyncio.to_thread(self.db.add_turns, friend_id, 1)
@@ -896,10 +930,34 @@ class ChatService:
             last_interaction_at=_now_iso(),
         )
         # 通话专用紧凑 prompt：不拼长记忆/表达本/示例，减少 TTFT 与 token 数
-        plan = self._call_turn_plan(friend, transcript)
+        from app.v3 import quality_engine
+
+        quality_engine.require_model_or_demo(self.engines.llm)
+        quality = quality_engine.enabled() and not getattr(self.engines.llm, "uses_mock", False)
+        call_history = [{"role": "user" if item.get("sender") == "user" else "assistant",
+                         "content": str(item.get("transcript") or "").strip()}
+                        for item in history if item.get("msg_type") not in ("call_summary", "ad")]
+        plan = self._call_turn_plan(friend, transcript, history=call_history)
         system_prompt = self._call_system_prompt(friend, plan)
+        if quality:
+            context = await asyncio.to_thread(self._quality_context, friend, transcript, history, plan, channel="call")
+            context = await self._web_context(context, friend)
+            context.update(allow_new_details=False, playback_ack=False)
+            speech_plan = await quality_engine.plan_speech(self.engines.llm, context=context, language=lang)
+            if (speech_plan.get("status") != "accepted" or speech_plan.get("facts")
+                    or not str(speech_plan.get("directive") or "").strip()):
+                raise quality_engine.QualityUnavailable()
+            system_prompt += "\n[Speech plan]\n" + speech_plan["directive"]
+            system_prompt += "\n[Established context]\n" + json.dumps({
+                "query": transcript, "known_facts": context["known_facts"],
+                "established_life": context["established_life"],
+                "external_information": context.get("external_information"),
+                "external_information_rules": context.get("external_information_rules"),
+                "world_event_awareness": context.get("world_event_awareness"),
+            }, ensure_ascii=False, default=str)
+            system_prompt += "\nUse established facts only. Do not introduce new personal details; playback is not confirmed."
         messages: list[Any] = [{"role": "system", "content": system_prompt}]
-        for item in history[-2:]:
+        for item in history[-20:]:
             # 通话历史里不要把「通话摘要」当对话内容喂回模型（否则可能被模仿/复读）
             if item.get("msg_type") == "call_summary":
                 continue
@@ -915,8 +973,12 @@ class ChatService:
         fallback_used = False
 
         async def synth_and_event(sentence: str) -> dict | None:
+            if quality and not _matches_language(sentence, lang):
+                raise quality_engine.QualityUnavailable("wrong-language")
             event = await self._synth_sentence(sentence, friend)
             if event is None:
+                if quality:
+                    raise quality_engine.QualityUnavailable("speech-unavailable")
                 return None
             audio_paths.append(event["path"])
             return {
@@ -927,7 +989,10 @@ class ChatService:
             }
 
         try:
-            async for delta in self.engines.llm.stream_chat(
+            from app.llm.roles import for_role
+
+            writer = for_role(self.engines.llm, "writer") if quality else self.engines.llm
+            async for delta in writer.stream_chat(
                 messages,
                 temperature=0.65,
                 max_tokens=220,
@@ -941,6 +1006,8 @@ class ChatService:
                 ready, buffer = _split_ready_sentences(buffer, min_chars=1, max_chars=90)
                 for sentence in ready:
                     if not audio_paths and not _matches_language(sentence, lang):
+                        if quality:
+                            raise quality_engine.QualityUnavailable("wrong-language")
                         # 第一句语言跑偏：整轮改用目标语言模板，避免用户先听到错语言
                         fallback_used = True
                         full_text = self._mock_reply(friend, transcript)
@@ -967,6 +1034,8 @@ class ChatService:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 生成失败降级
+            if quality:
+                raise quality_engine.QualityUnavailable() from exc
             log.warning("通话流式生成失败（%s: %s），用模板兜底", type(exc).__name__, exc)
         finally:
             # 通话回合也要记住「这轮用了什么行为」并轻微更新情绪，下一轮才不会重复同一个模式。
@@ -980,6 +1049,8 @@ class ChatService:
                 yield event
 
         if not audio_paths:
+            if quality:
+                raise quality_engine.QualityUnavailable("speech-unavailable")
             # 完全没有可用音频：用目标语言模板保证通话能继续
             full_text = self._mock_reply(friend, transcript)
             event = await synth_and_event(full_text)
@@ -1058,7 +1129,7 @@ class ChatService:
         )
         text = (caption or "").strip() or "（发来一张图片）"
 
-        history = await asyncio.to_thread(self.db.recent_messages, friend_id, 10)
+        history = await asyncio.to_thread(self.db.recent_messages, friend_id, 20)
         user_msg = await asyncio.to_thread(
             self.db.add_message,
             friend_id,
@@ -1085,12 +1156,15 @@ class ChatService:
         reply_text = await self._llm_reply_with_image(
             friend, text, history, review_exprs, image_name
         )
+        generated_reply = reply_text
         if referral_friend is not None:
             reply_text = f"{reply_text} {social.referral_line(friend, referral_friend['name'])}".strip()
             await self._notify_referral(friend, referral_friend)
 
         _display, _tts = split_emotion(reply_text)
-        friend_msg = await self.store_friend_voice(friend, _display, _tts)
+        generation = {"generation": generated_reply} if isinstance(generated_reply, _GeneratedReply) else {}
+        friend_msg = await self.store_friend_voice(friend, _display, _tts, reply_to=user_msg["id"], **generation)
+        await asyncio.to_thread(self._commit_delivered_reply, generated_reply, friend_msg)
         self._schedule_memory(friend_id)
         self.spawn_bg(self._expression_mastery_worker(text))
 
@@ -1114,16 +1188,39 @@ class ChatService:
         image_name: str,
     ) -> str:
         if getattr(self.engines.llm, "uses_mock", False):
+            from app.v3.quality_engine import require_model_or_demo
+
+            require_model_or_demo(self.engines.llm)
             return self._mock_image_reply(friend)
         import base64  # noqa: PLC0415
+        from app.v3 import quality_engine
+
+        quality = quality_engine.enabled()
 
         try:
             with open(self.media.path_for(image_name), "rb") as fh:
                 raw = fh.read()
             mime = self.media.mime_for(image_name)
             data_url = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
-        except OSError:
+        except OSError as exc:
+            if quality:
+                raise quality_engine.QualityUnavailable() from exc
             return self._mock_image_reply(friend)
+
+        if quality:
+            plan = await asyncio.to_thread(self._turn_plan, friend, caption, history=history)
+            try:
+                context = await asyncio.to_thread(self._quality_context, friend, caption, history, plan,
+                                                  review_exprs=review_exprs)
+                context = await self._web_context(context, friend)
+                context["images"] = [data_url]
+                result = await quality_engine.generate(self.engines.llm, channel="chat", context=context,
+                    language=_language_of(friend), max_chars=2000, allow_new_details=False)
+                if result.status != "accepted" or not result.text.strip() or result.proposed_facts:
+                    raise quality_engine.QualityUnavailable()
+                return _GeneratedReply(_clean_reply(result.text), result=result, context=context)
+            finally:
+                await asyncio.to_thread(self._after_reply_hooks, friend, plan, caption)
 
         instruction = (
             f"The user sent you a photo. Caption from them: {caption!r}. "
@@ -1211,17 +1308,20 @@ class ChatService:
         turn = await asyncio.to_thread(
             self.db.start_chat_turn, fid, transcript, msg_type=msg_type,
             audio_path=audio_filename, duration_ms=duration_ms, context=context,
-            client_message_id=client_message_id)
+            client_message_id=client_message_id, history_limit=20)
         friend, history, user_msg = turn['friend'], turn['history'], turn['user_message']
         total_turns, level = turn['total_turns'], turn['closeness_level']
         review_exprs = turn['review_expressions']
         referral_friend = await self._maybe_refer(friend)
         reply_text = await self._llm_reply(friend, transcript, history, review_exprs)
+        generated_reply = reply_text
         if referral_friend is not None:
             reply_text = f"{reply_text} {social.referral_line(friend, referral_friend['name'])}".strip()
             await self._notify_referral(friend, referral_friend)
 
-        friend_msg = await self.store_friend_voice(friend, *split_emotion(reply_text), reply_to=user_msg['id'])
+        generation = {"generation": generated_reply} if isinstance(generated_reply, _GeneratedReply) else {}
+        friend_msg = await self.store_friend_voice(friend, *split_emotion(reply_text), reply_to=user_msg['id'], **generation)
+        await asyncio.to_thread(self._commit_delivered_reply, generated_reply, friend_msg)
 
         # 商业合作（广告）：**正常回复之后**再以人物口吻追加一条独立商业段落。
         # 广告是独立消息（msg_type="ad"），不进入 friend_messages / prompt / 长期记忆
@@ -1507,13 +1607,17 @@ class ChatService:
     # ------------------------------------------------------------------ #
     # Persona 生活层：本轮计划 + 回合后写回
     # ------------------------------------------------------------------ #
-    def _turn_plan(self, friend: dict, user_text: str) -> Any:
+    def _turn_plan(self, friend: dict, user_text: str, *, history: list[dict] | None = None) -> Any:
         """构建本轮 Persona 计划（DNA / 行为 / 情绪 / 生活事实）。失败返回 None。"""
         try:
             from app.v3 import persona_context  # noqa: PLC0415 - 避免 v2/v3 循环导入
 
+            index = None
+            if history is not None:
+                prior = sum(item.get("sender") == "user" or item.get("role") == "user" for item in history)
+                index = max(prior, max(0, int(friend.get("total_turns") or 0) - 1))
             return persona_context.build_turn_plan(
-                getattr(self, "db", None), friend, str(user_text or "")
+                getattr(self, "db", None), friend, str(user_text or ""), turn_index=index
             )
         except Exception as exc:  # noqa: BLE001 - 生活层失败不影响聊天
             log.debug("build_turn_plan 失败（忽略）: %s: %s", type(exc).__name__, exc)
@@ -1556,13 +1660,19 @@ class ChatService:
         candidates = questions if (want_question and questions) else (statements or questions or pool)
         return candidates[seed % len(candidates)]
 
-    def _call_turn_plan(self, friend: dict, transcript: str) -> Any:
+    def _call_turn_plan(self, friend: dict, transcript: str, *, history: list[dict] | None = None,
+                        turn_index: int | None = None) -> Any:
         """通话版本轮计划：与文字聊天同源，但不注入示例对话（省首字延迟）。"""
         try:
             from app.v3 import persona_context  # noqa: PLC0415
 
+            index = turn_index
+            if index is None and history is not None:
+                index = sum(item.get("role") == "user" for item in history)
+                if history and history[-1].get("role") == "user" and history[-1].get("content") == transcript:
+                    index -= 1
             return persona_context.build_call_plan(
-                getattr(self, "db", None), friend, str(transcript or "")
+                getattr(self, "db", None), friend, str(transcript or ""), turn_index=index
             )
         except Exception as exc:  # noqa: BLE001 - 生活层失败不影响通话
             log.debug("build_call_plan 失败（忽略）: %s: %s", type(exc).__name__, exc)
@@ -1668,17 +1778,39 @@ class ChatService:
         history: list[dict],
         review_exprs: list[dict],
     ) -> str:
-        """一轮回复：**先做行为选择**（零 LLM），再拼 prompt 生成。
-
-        普通一轮仍然只有 1 次 LLM 调用；只有回复语言不对时才多一次纠偏调用。
-        """
-        plan = await asyncio.to_thread(self._turn_plan, friend, user_text)
+        """Build the turn context, then generate and review before delivery."""
+        plan = await asyncio.to_thread(self._turn_plan, friend, user_text, history=history)
         reply = ""
         try:
             if getattr(self.engines.llm, "uses_mock", False):
+                from app.v3.quality_engine import require_model_or_demo
+
+                require_model_or_demo(self.engines.llm)
                 # 无 key（mock）时走 deterministic 人设回复，但同样遵守本轮行为
                 reply = self._mock_reply(friend, user_text, plan=plan)
                 return reply
+
+            from app.v3 import quality_engine
+
+            if quality_engine.enabled():
+                context = await asyncio.to_thread(self._quality_context, friend, user_text, history, plan,
+                                                  review_exprs=review_exprs)
+                context = await self._web_context(context, friend)
+                result = await quality_engine.generate(self.engines.llm, channel="chat", context=context,
+                                                       language=_language_of(friend), max_chars=2000,
+                                                       fact_validator=lambda facts, text: self._candidate_facts_valid(context, facts, text))
+                if result.status != "accepted" or not result.text.strip():
+                    raise quality_engine.QualityUnavailable()
+                if result.proposed_facts:
+                    from app.v3 import character_memory
+
+                    allowed = await asyncio.to_thread(character_memory.validate_output_details, self.db,
+                        context["persona"], result.proposed_facts, source_text=_clean_reply(result.text),
+                        user_id=context["user_id"], now=context["now"])
+                    if len(allowed) != len(result.proposed_facts):
+                        raise quality_engine.QualityUnavailable()
+                reply = _clean_reply(result.text)
+                return _GeneratedReply(reply, result=result, context=context)
 
             messages: list[dict[str, str]] = [
                 {
@@ -1730,6 +1862,118 @@ class ChatService:
             return reply
         finally:
             await asyncio.to_thread(self._after_reply_hooks, friend, plan, user_text)
+
+    async def _candidate_facts_valid(self, context: dict, facts: list, text: str) -> bool:
+        from app.v3 import character_memory
+
+        allowed = await asyncio.to_thread(character_memory.validate_output_details, self.db,
+            context["persona"], facts, source_text=text, user_id=context["user_id"], now=context["now"])
+        return len(allowed) == len(facts)
+
+    async def _web_context(self, context: dict, friend: dict) -> dict:
+        from app.websearch.context import enrich
+
+        return await enrich(self.db, self.engines.llm, dict(context, conversation_id=str(friend.get("id") or "")))
+
+    def _quality_context(self, friend: dict, user_text: str, history: list[dict], plan: Any,
+                         *, review_exprs: list[dict] | None = None, channel: str = "chat") -> dict:
+        """Keep complete facts and the original query available to the editorial model."""
+        from app.v3 import character_memory, persona_context, prompt_composer
+
+        db = getattr(self, "db", None)
+        persona = dict(getattr(plan, "persona", {}) or {})
+        persona_id = str(getattr(plan, "persona_id", "") or persona.get("id")
+                         or persona_context.persona_id_for_friend(db, friend))
+        persona.setdefault("id", persona_id)
+        uid = str(getattr(plan, "user_id", "") or persona_context.resolve_user_id())
+        now = getattr(plan, "moment", None) or datetime.now(timezone.utc)
+        call = channel == "call"
+        composed = prompt_composer.compose_prompt(db, friend, user_text=user_text, plan=plan,
+                                                  mode="call" if call else "text", include_examples=not call)
+        card = composed.module("character_card")
+        compact_persona = {key: persona[key] for key in ("id", "nickname", "age", "occupation", "city",
+                           "country", "personality", "interests") if key in persona}
+        raw_config = persona.get("ai_config") or {}
+        if isinstance(raw_config, str):
+            try:
+                raw_config = json.loads(raw_config)
+            except (TypeError, ValueError):
+                raw_config = {}
+        safe_config = {key: raw_config[key] for key in ("temperament", "energy")
+                       if isinstance(raw_config, dict) and key in raw_config}
+        life = character_memory.life_config(persona, user_id=uid, public=False, now=now)
+        if life:
+            safe_config["character_life"] = life
+        compact_persona["ai_config"] = safe_config
+        compact_persona["card"] = card.text if card else ""
+        recent = []
+        for item in history:
+            if item.get("msg_type") in ("call_summary", "ad"):
+                continue
+            content = str(item.get("content") if "content" in item else item.get("transcript") or "").strip()
+            if content:
+                role = item.get("role") or ("user" if item.get("sender") == "user" else "assistant")
+                if role in ("user", "assistant"):
+                    recent.append({"role": role, "content": content})
+        known = character_memory.context_for(db, persona_id, user_id=uid, query=user_text, now=now, public=False)
+        prompt = self._call_system_prompt(friend, plan) if call else self._system_prompt(
+            friend, review_exprs or [], user_text=user_text, plan=plan)
+        return {"persona": compact_persona, "persona_id": persona_id, "user_id": uid, "now": now,
+                "system_prompt": prompt, "user_text": user_text, "query": user_text,
+                "history": recent[-20:], "known_facts": known, "memory": known,
+                "activity": getattr(plan, "activity", None),
+                "established_life": str(getattr(plan, "life_block", "") or "")}
+
+    def _commit_delivered_reply(self, reply: str, message: dict) -> None:
+        if not isinstance(reply, _GeneratedReply) or not message.get("id"):
+            return
+        ref = "chat:" + message["id"]
+        if getattr(reply, "delivered_source", "") == ref:
+            return
+        with self.db._lock, self.db.conn:
+            self._commit_reply_facts(reply, message)
+        reply.delivered_source = ref
+        self._record_delivered_trace(reply, ref)
+
+    def _validate_reply_facts(self, reply: str, text: str) -> None:
+        if not isinstance(reply, _GeneratedReply):
+            return
+        from app.v3 import character_memory, quality_engine
+
+        context, facts = reply.context, reply.result.proposed_facts
+        allowed = character_memory.validate_output_details(self.db, context["persona"], facts,
+            source_text=text, user_id=context["user_id"], now=datetime.now(timezone.utc))
+        if len(allowed) != len(facts):
+            raise quality_engine.QualityUnavailable()
+
+    def _commit_reply_facts(self, reply: str, message: dict) -> None:
+        if not isinstance(reply, _GeneratedReply):
+            return
+        from app.v3 import character_memory, quality_engine
+
+        context, facts = reply.context, reply.result.proposed_facts
+        if not facts:
+            return
+        try:
+            ids = character_memory.commit_details(self.db, context["persona"], facts,
+                source_ref="chat:" + message["id"], source_text=str(message.get("transcript") or reply),
+                user_id=context["user_id"], now=datetime.now(timezone.utc), commit=False)
+        except Exception as exc:
+            raise quality_engine.QualityUnavailable() from exc
+        if len(ids or []) != len(facts):
+            raise quality_engine.QualityUnavailable()
+
+    def _record_delivered_trace(self, reply: str, source_ref: str) -> None:
+        if not isinstance(reply, _GeneratedReply):
+            return
+        from app.v3 import quality_engine
+
+        context, result = reply.context, reply.result
+        try:
+            quality_engine.record_trace(self.db, result, source_ref=source_ref,
+                persona_id=context["persona_id"], user_id=context["user_id"], channel="chat")
+        except Exception as exc:
+            log.warning("Delivered chat quality trace failed: %s", type(exc).__name__)
 
     async def _rewrite_in_language(self, friend: dict, text: str, lang: str) -> str | None:
         """让模型把自己刚写错语言的回复改写成目标语言；失败返回 None。"""
@@ -1854,7 +2098,8 @@ class ChatService:
             return None
 
     async def store_friend_voice(
-        self, friend: dict, text: str, tts_text: str | None = None, *, reply_to: str | None = None
+        self, friend: dict, text: str, tts_text: str | None = None, *, reply_to: str | None = None,
+        generation: str | None = None,
     ) -> dict:
         """Persist explicit audio state; foreground admission stays until audio settles.
 
@@ -1863,12 +2108,26 @@ class ChatService:
         """
         fid = friend["id"]
         def insert_pending():
-            msg = self.db.add_message(
-                fid, "friend", text, msg_type="voice", is_read=False,
-                audio_path=None, duration_ms=0, audio_status="queued",
-                context=json.dumps({'reply_to': reply_to}) if reply_to else None,
-                reply_to_message_id=reply_to or '')
+            with self.db._lock, self.db.conn:
+                if not self.db.conn.in_transaction:
+                    self.db.conn.execute("BEGIN IMMEDIATE")
+                self._validate_reply_facts(generation, text)
+                msg = self.db.add_message(
+                    fid, "friend", text, msg_type="voice", is_read=False,
+                    audio_path=None, duration_ms=0, audio_status="queued",
+                    context=json.dumps({'reply_to': reply_to}) if reply_to else None,
+                    reply_to_message_id=reply_to or '', commit=False)
+                self._commit_reply_facts(generation, msg)
+            if isinstance(generation, _GeneratedReply):
+                generation.delivered_source = "chat:" + msg["id"]
+                self._record_delivered_trace(generation, generation.delivered_source)
             self.db.touch_friend(fid)
+            if reply_to:
+                from app.v3 import engagement
+                try:
+                    engagement.record_action(self.db, str(friend.get("owner_user_id") or "local"), "chat", reply_to)
+                except Exception as exc:
+                    log.warning("Chat engagement evidence failed: %s", type(exc).__name__)
             return msg
         inserting = asyncio.create_task(asyncio.to_thread(insert_pending))
         try:
@@ -1975,9 +2234,11 @@ class ChatService:
                 try:
                     import uuid  # noqa: PLC0415
 
-                    # Fish 回 mp3（wav 头帧数不可靠）。时长按 128kbps CBR 估算，
-                    # 只用于气泡长度和进度条，不需要精确。
+                    # fish_format 未配置时 Fish 实际返回的是 WAV：按真实容器落盘，
+                    # 否则文件内容与扩展名不符（时长估算也走错分支）。
                     ext = (self.tts_config.load().fish_format or "mp3").lower()
+                    if fish_audio.startswith(b"RIFF"):
+                        ext = "wav"
                     fname = f"fish_{uuid.uuid4().hex[:12]}.{ext}"
                     fpath = os.path.join(self.audio.audio_dir, fname)
                     await asyncio.to_thread(_write_bytes, fpath, fish_audio)
@@ -2020,7 +2281,7 @@ class ChatService:
                 log.warning("tone 兜底也失败（无音频）: %s", exc2)
                 audio_filename = None
 
-        return audio_filename, int(duration_ms or 0)
+        return audio_filename, min(MAX_VOICE_DURATION_MS, int(duration_ms or 0))
 
     # ------------------------------------------------------------------ #
     # 裂变推荐

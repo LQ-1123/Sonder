@@ -48,7 +48,10 @@ const primaryButtonStyle: React.CSSProperties = {
 
 const muted: React.CSSProperties = { fontSize: 12, opacity: 0.72, lineHeight: 1.5 };
 
-export function AccountSection() {
+export function AccountSection({ view = "all", onDeleteAccount }: {
+  view?: "all" | "account" | "devices" | "actions";
+  onDeleteAccount?: () => void;
+}) {
   const [signedIn, setSignedIn] = useState(() => hasSession());
   const session = readSession();
   const [identity, setIdentity] = useState<AuthIdentity | null>(null);
@@ -63,13 +66,16 @@ export function AccountSection() {
     }
     setSignedIn(true);
     try {
-      const [who, rows] = await Promise.all([authIdentity(), listSessions()]);
+      const [who, rows] = await Promise.all([
+        view === "all" || view === "account" ? authIdentity() : Promise.resolve(null),
+        view === "all" || view === "devices" ? listSessions() : Promise.resolve({ items: [] }),
+      ]);
       setIdentity(who);
       setSessions(rows.items ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [view]);
 
   useEffect(() => {
     void refresh();
@@ -126,7 +132,8 @@ export function AccountSection() {
 
   return (
     <div style={{ display: "grid", gap: 14 }}>
-      <div style={cardStyle}>
+      {view === "all" || view === "account" || view === "actions" ? <div style={cardStyle}>
+        {view !== "actions" ? <>
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
           <UserRound size={18} strokeWidth={1.8} />
           {session?.email || identity?.email || "已登录"}
@@ -135,7 +142,8 @@ export function AccountSection() {
           用户 ID：{session?.user_id || identity?.user_id || "-"}
           {(identity?.email_verified ?? session?.email_verified) ? " · 邮箱已验证" : " · 邮箱未验证"}
         </p>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        </> : null}
+        {view !== "account" ? <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button type="button" style={buttonStyle} disabled={busy} onClick={() => void signOut(false)}>
             <LogOut size={14} style={{ verticalAlign: "-2px", marginRight: 6 }} />
             退出登录
@@ -143,15 +151,22 @@ export function AccountSection() {
           <button type="button" style={buttonStyle} disabled={busy} onClick={() => void signOut(true)}>
             退出全部设备
           </button>
-        </div>
+          <button type="button" style={buttonStyle} disabled={busy} onClick={() => {
+            if (onDeleteAccount) onDeleteAccount();
+            else setError("账号注销暂不可用，请稍后重试。");
+          }}>
+            注销账号
+          </button>
+        </div> : null}
         {error ? <p style={{ ...muted, color: "#d33" }}>{error}</p> : null}
-      </div>
+      </div> : null}
 
-      <div style={cardStyle}>
+      {view === "all" || view === "devices" ? <div style={cardStyle}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
           <ShieldCheck size={18} strokeWidth={1.8} />
           设备会话
         </div>
+        {error ? <p role="alert" style={{ ...muted, color: "#d33" }}>{error}</p> : null}
         {sessions.length === 0 ? (
           <p style={muted}>暂无可管理的会话。</p>
         ) : (
@@ -185,7 +200,7 @@ export function AccountSection() {
             ))}
           </div>
         )}
-      </div>
+      </div> : null}
     </div>
   );
 }

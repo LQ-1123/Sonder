@@ -304,6 +304,7 @@ class ProfileIn(BaseModel):
     gender: str | None = None
     interests: list[str] | None = None
     native_language: str | None = None
+    spoken_languages: list[str] | None = None
     level: str | None = None
     levels: dict[str, str] | None = None
     #: 沟通偏好：natural / occasional / improve（非法值服务端忽略）
@@ -336,6 +337,7 @@ async def update_profile(
             gender=body.gender,
             interests=body.interests,
             native_language=body.native_language,
+            spoken_languages=body.spoken_languages,
             level=body.level,
             levels=body.levels,
             communication_preference=body.communication_preference,
@@ -380,6 +382,7 @@ async def upload_media(
             raw,
             user_id,
             os.path.join(service.data_dir or "data", "uploads"),
+            db=service.db,
         )
     except UploadError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

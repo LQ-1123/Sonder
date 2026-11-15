@@ -1,4 +1,5 @@
 "use client";
+import { subscribeSocialChanges } from "../socialChanges";
 
 import { useShallow } from "zustand/react/shallow";
 
@@ -19,6 +20,7 @@ import { useApp } from "../store";
 import { resolveAvatar } from "../avatar";
 import { haptic } from "../../theme/haptics";
 import { Avatar } from "../ui";
+import { acceptFriend, declineFriend } from "../api";
 import {
   acceptEvent,
   addFriend,
@@ -100,8 +102,9 @@ export function PersonaProfileView({
         const ev = events?.items.find(
           (e) => e.type === "friend_request" && e.persona.id === personaId && e.status === "pending",
         );
+        if (seq.current !== my) return;
         setPendingEventId(ev?.id ?? null);
-      }
+      } else setPendingEventId(null);
     } catch (exc) {
       if (seq.current === my) setError(exc instanceof Error ? exc.message : "加载失败");
     } finally {
@@ -111,6 +114,7 @@ export function PersonaProfileView({
 
   useEffect(() => {
     void load();
+    return subscribeSocialChanges(() => { void load(); });
   }, [load]);
 
   const friendship = profile?.friendship;
@@ -146,19 +150,21 @@ export function PersonaProfileView({
   };
 
   const respondRequest = async (accept: boolean) => {
-    if (!profile) return;
+    if (!profile || busy) return;
     setBusy(true);
     try {
+      let status: string | undefined;
       if (pendingEventId) {
-        if (accept) await acceptEvent(pendingEventId);
-        else await declineEvent(pendingEventId);
-      } else if (accept) {
-        await addFriend(personaId);
-      }
+        const result = accept ? await acceptEvent(pendingEventId) : await declineEvent(pendingEventId);
+        status = result.status;
+      } else if (friendship?.friend_id) {
+        const result = accept ? await acceptFriend(friendship.friend_id) : await declineFriend(friendship.friend_id);
+        status = result.status ?? (accept ? "accepted" : "declined");
+      } else throw new Error("好友申请已变化，请刷新后重试");
       haptic("save");
       await reloadAll();
       await load();
-      showToast(accept ? "已接受好友申请" : "已拒绝好友申请", "success");
+      showToast(status === "accepted" ? "已接受好友申请" : "申请已拒绝", "success");
     } catch (exc) {
       showToast(exc instanceof Error ? exc.message : "操作失败");
     } finally {
@@ -349,6 +355,23 @@ export function PersonaProfileView({
                   </div>
                 </section>
               ) : null}
+
+              {profile.schedule ? <section className="disc-about" aria-label="TA 的每日安排">
+                <div className="disc-section-head"><h2 className="disc-section-title">TA 的一天</h2></div>
+                <p className="disc-about-label">{profile.schedule.local_date} · {profile.schedule.timezone}</p>
+                {profile.schedule.entries.length ? <>
+                  <p className="disc-about-value">{profile.schedule.current ? `正在${profile.schedule.current.title}` : "安排之间，稍作休息"}</p>
+                  {(["current", "planned", "completed"] as const).map(status => {
+                    const entries = profile.schedule!.entries.filter(entry => entry.status === status);
+                    return entries.length ? <div className="disc-about-row" key={status}>
+                      <span className="disc-about-label">{{ current: "正在进行", planned: "接下来", completed: "已完成" }[status]}</span>
+                      <div className="disc-about-value">{entries.map(entry => <p key={entry.start_at} style={{ margin: "0 0 8px" }}>
+                        <time dateTime={entry.start_at}>{new Intl.DateTimeFormat("zh-CN", { timeZone: profile.schedule!.timezone, hour: "2-digit", minute: "2-digit" }).format(new Date(entry.start_at))}</time> · {entry.title}
+                      </p>)}</div>
+                    </div> : null;
+                  })}
+                </> : <p className="disc-about-value">今天的安排正在准备中</p>}
+              </section> : null}
 
               <section className="disc-profile-posts" aria-label="TA 的动态">
                 <div className="disc-section-head">

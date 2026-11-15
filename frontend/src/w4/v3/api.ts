@@ -11,6 +11,7 @@
  */
 
 import { API_ORIGIN } from "../api";
+import { publishSocialChange } from "../socialChanges";
 import { readSession, sessionHeaders, expireAccountSession } from "./session";
 
 import { emailCodeAuthEnabled } from "./authMode";
@@ -122,17 +123,24 @@ export interface PersonaProfile extends PersonaBrief {
   friendship: Friendship | null;
   /** TA 身边的人（最近共同经历 / 关系摩擦），可能为空 */
   relations?: PersonaRelationBrief[];
+  schedule?: {
+    local_date: string;
+    timezone: string;
+    entries: Array<{ kind: string; title: string; start_at: string; end_at: string; status: "current" | "planned" | "completed" }>;
+    current: { kind: string; title: string; start_at: string; end_at: string } | null;
+  };
 }
 
 export interface SocialEvent {
   id: string;
-  type: "like" | "comment" | "friend_request";
+  type: "like" | "comment" | "friend_request" | "system";
   status: string;
   is_read: boolean;
   created_at: string;
   scheduled_at: string;
   post_id: string;
   payload: {
+    title?: string;
     comment?: string;
     message?: string;
     reaction?: string;
@@ -495,15 +503,19 @@ export function fetchPersonas(limit = 24): Promise<{ items: PersonaBrief[] }> {
   return request(`/api/v3/personas?limit=${limit}`);
 }
 
-export function addFriend(personaId: string, message = ""): Promise<{ friend_id: string; created: boolean; friendship: Friendship }> {
-  return request(`/api/v3/personas/${encodeURIComponent(personaId)}/friend`, {
+export async function addFriend(personaId: string, message = ""): Promise<{ friend_id: string; created: boolean; friendship: Friendship }> {
+  const result = await request<{ friend_id: string; created: boolean; friendship: Friendship }>(`/api/v3/personas/${encodeURIComponent(personaId)}/friend`, {
     method: "POST",
     body: JSON.stringify({ message }),
   });
+  publishSocialChange();
+  return result;
 }
 
-export function removeFriend(personaId: string): Promise<{ removed: boolean }> {
-  return request(`/api/v3/personas/${encodeURIComponent(personaId)}/friend`, { method: "DELETE" });
+export async function removeFriend(personaId: string): Promise<{ removed: boolean }> {
+  const result = await request<{ removed: boolean }>(`/api/v3/personas/${encodeURIComponent(personaId)}/friend`, { method: "DELETE" });
+  publishSocialChange();
+  return result;
 }
 
 export function createPost(body: {
@@ -542,12 +554,16 @@ export function markAllEventsRead(): Promise<{ updated: number }> {
   return request("/api/v3/events/read-all", { method: "POST" });
 }
 
-export function acceptEvent(eventId: string): Promise<{ status: string; friend_id: string }> {
-  return request(`/api/v3/events/${encodeURIComponent(eventId)}/accept`, { method: "POST" });
+export async function acceptEvent(eventId: string): Promise<{ status: string; friend_id: string }> {
+  const result = await request<{ status: string; friend_id: string }>(`/api/v3/events/${encodeURIComponent(eventId)}/accept`, { method: "POST" });
+  publishSocialChange();
+  return result;
 }
 
-export function declineEvent(eventId: string): Promise<{ status: string; friend_id: string }> {
-  return request(`/api/v3/events/${encodeURIComponent(eventId)}/decline`, { method: "POST" });
+export async function declineEvent(eventId: string): Promise<{ status: string; friend_id: string }> {
+  const result = await request<{ status: string; friend_id: string }>(`/api/v3/events/${encodeURIComponent(eventId)}/decline`, { method: "POST" });
+  publishSocialChange();
+  return result;
 }
 
 /* --------------------------------------------------------------- 展示工具 */

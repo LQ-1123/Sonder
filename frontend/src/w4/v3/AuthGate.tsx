@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AuthScreen } from "./AuthScreen";
 import { AUTH_EXPIRED_EVENT, AUTH_LOGOUT_EVENT, clearSession, loadAuthConfig, restoreAccountSession, subscribeAccountChanges } from "./session";
 import { cleanupAccountClient } from "./logoutFlow";
+import { DeletionStatusCard } from "../components/DeleteAccountPane";
 
 /** Business providers are mounted only after the Cookie/native session is restored. */
 export function AuthGate({ children, preview = false }: { children?: ReactNode; preview?: boolean }) {
@@ -48,7 +49,7 @@ export function AuthGate({ children, preview = false }: { children?: ReactNode; 
     return () => { alive = false; unsubscribeChanges(); window.removeEventListener(AUTH_EXPIRED_EVENT, expired); window.removeEventListener(AUTH_LOGOUT_EVENT, expired); };
   }, [retry, preview]);
   if (status === "ready") return <>{children}</>;
-  if (status === "login") return <AuthScreen onAuthenticated={() => { setError(""); setStatus("ready"); }} />;
+  if (status === "login") return <><DeletionStatusCard /><AuthScreen onAuthenticated={() => { setError(""); setStatus("ready"); }} /></>;
   return (
     <div className="w4-root se-auth-screen">
       <div className="se-auth-panel se-auth-status" role="status">

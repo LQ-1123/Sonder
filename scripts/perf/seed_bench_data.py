@@ -119,7 +119,13 @@ def main() -> None:
 
     db = DB(db_path)
     db.init()
+    # Seed identities are explicit synthetic fixtures, never the production creation path.
+    # The environment above is already isolated and all non-loopback network is blocked.
+    os.environ["SE_ALLOW_LEGACY_ROLE_CREATION"] = "1"
+    os.environ["SE_WORLD_GEN"] = "seed"
     ensure_schema(db, seed=True)
+    os.environ["SE_ALLOW_LEGACY_ROLE_CREATION"] = "0"
+    os.environ["SE_WORLD_GEN"] = "workshop"
     for ensure in (ensure_client_schema, accounts.ensure_accounts_schema, ensure_privacy_schema,
                    ensure_media_schema, ensure_teen_schema, ensure_recommend_schema,
                    ensure_ads_schema, ensure_reports_schema):

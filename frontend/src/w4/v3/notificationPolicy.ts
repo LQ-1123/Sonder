@@ -10,5 +10,5 @@ export function notificationFor(events: ClientEvent[], preferences: ClientPrefer
     return preferences.interactions;
   });
   if (!event) return null;
-  return { event, route: event.type === "message" && event.friend_id ? `#/chat/${encodeURIComponent(event.friend_id)}` : event.type === "friend_request" ? "#/requests" : "#/events", sound: preferences.sound && !inCall };
+  return { event, route: event.type === "message" && event.friend_id ? `#/chat/${encodeURIComponent(event.friend_id)}` : "#/events", sound: preferences.sound && !inCall };
 }

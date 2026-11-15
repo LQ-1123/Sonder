@@ -14,6 +14,7 @@ import type { NextConfig } from "next";
 const isDev = process.env.NODE_ENV === "development";
 
 const nextConfig: NextConfig = {
+  env: { NEXT_PUBLIC_WEB_BUILD_ID: process.env.NEXT_PUBLIC_WEB_BUILD_ID || new Date().toISOString() },
   output: "export",
   images: { unoptimized: true },
   trailingSlash: true,

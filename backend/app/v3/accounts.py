@@ -462,7 +462,7 @@ def authenticate_session(db: Any, token: str) -> dict | None:
     row = _read_one(
         db,
         "SELECT s.id, s.user_id, s.expires_at, s.revoked_at, a.status AS account_status,"
-        " a.email_verified_at, a.user_id AS account_user_id"
+        " a.email_verified_at, a.user_id AS account_user_id, a.email AS account_email"
         " FROM v3_sessions s LEFT JOIN v3_accounts a ON a.user_id=s.user_id"
         " WHERE s.token_hash=?",
         (_hash_token(raw),),
@@ -472,6 +472,10 @@ def authenticate_session(db: Any, token: str) -> dict | None:
     account_status = str(row["account_status"] or "active")
     if account_status != "active":
         return None
+    from app.v3.email_guard import is_banned
+    with db._lock:
+        if row["account_email"] and is_banned(db.conn,str(row["account_email"])):
+            return None
     from app.v3.account_archive import user_is_available
 
     if not user_is_available(db, str(row["user_id"])):
@@ -707,6 +711,10 @@ def register_email(
 ) -> dict:
     """邮箱注册。``device_key`` 命中未绑定的老设备身份时沿用该 user_id（保数据）。"""
     mail = validate_email(email)
+    from app.v3.email_guard import is_banned
+    with db._lock:
+        if is_banned(db.conn, mail):
+            raise PermissionError("账号已被停用")
     pwd = validate_password(password)
     if account_for_email(db, mail) is not None:
         raise ValueError("邮箱已被注册")
@@ -756,6 +764,10 @@ def login(
     platform: str = "",
 ) -> dict:
     mail = normalize_email(email)
+    from app.v3.email_guard import is_banned
+    with db._lock:
+        if is_banned(db.conn, mail):
+            raise PermissionError("账号已被停用")
     key = f"login:{mail}"
     if _rate_limited(key):
         raise PermissionError("尝试次数过多，请稍后再试")
@@ -874,6 +886,10 @@ def bind_legacy_user(
     pwd = validate_password(password)
     if account_for_email(db, mail) is not None:
         raise ValueError("邮箱已被注册，请直接登录")
+    from app.v3.email_guard import is_banned
+    with db._lock:
+        if is_banned(db.conn, mail):
+            raise PermissionError("账号已被停用")
     if invite_required() and not consume_invite_code(db, invite_code):
         raise PermissionError("邀请码无效或已用尽")
     _insert_account(db, user_id, mail, hash_password(pwd))

@@ -348,9 +348,10 @@ def test_add_friend_promotes_pending_request_to_accepted(tmp_path):
         type_weights={"like": 0.0, "comment": 0.0, "friend_request": 1.0}
     )
     db, service = make_service(tmp_path, config=cfg)
-    async def request_message(*_args):
-        return "Saw your climbing post. Want to connect?"
-    service._llm_request_message = request_message
+    async def request_message(*_args, **_kwargs):
+        from app.v3.quality_engine import GenerationResult
+        return GenerationResult("accepted", text="Saw your climbing post. Want to connect?")
+    service._public_interaction_result = request_message
     try:
         with as_user("u_pending"):
             post = service.create_user_post(
@@ -588,9 +589,10 @@ def test_friend_request_event_materializes_and_can_be_accepted(tmp_path):
         type_weights={"like": 0.0, "comment": 0.0, "friend_request": 1.0}
     )
     db, service = make_service(tmp_path, config=cfg)
-    async def request_message(*_args):
-        return "Saw your climbing post. Want to connect?"
-    service._llm_request_message = request_message
+    async def request_message(*_args, **_kwargs):
+        from app.v3.quality_engine import GenerationResult
+        return GenerationResult("accepted", text="Saw your climbing post. Want to connect?")
+    service._public_interaction_result = request_message
     try:
         with as_user("u_fr"):
             post = service.create_user_post(
@@ -651,7 +653,11 @@ def test_social_generation_validates_language_and_keeps_persona(tmp_path, key, m
 
         async def complete_json(self, messages, **_kwargs):
             self.messages = messages
-            return json.dumps({key: self.reply}, ensure_ascii=False)
+            if messages[0]["content"].startswith("Review two candidate"):
+                return json.dumps({"decision": "accept", "candidate_index": 0})
+            return json.dumps({"decision": "publish", "intent": "respond to a real detail",
+                               "candidates": [{"content": self.reply, "proposed_facts": [], "used_fact_ids": []},
+                                              {"content": self.reply + " ", "proposed_facts": [], "used_fact_ids": []}]}, ensure_ascii=False)
 
     db, service = make_service(tmp_path)
     try:
@@ -659,7 +665,7 @@ def test_social_generation_validates_language_and_keeps_persona(tmp_path, key, m
         service.engines.llm = model
         person = {"nickname": "林", "language": "zh", "occupation": "editor", "interests": ["books"]}
         assert run(getattr(service, method)(person, "今天看完这本书了")) == model.reply
-        assert "editor" in model.messages[0]["content"]
+        assert "editor" in json.dumps(model.messages, ensure_ascii=False)
         model.reply = "Love this!"
         assert run(getattr(service, method)(person, "今天看完这本书了")) == ""
         model.reply = ""

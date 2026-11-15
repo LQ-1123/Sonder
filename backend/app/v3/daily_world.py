@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+from app.v3.role_policy import legacy_creation_enabled
+
 import asyncio
 import hashlib
 import json
@@ -31,6 +33,7 @@ from app.logging_utils import get_logger
 from app.v3.schema import backfill_avatar_seeds, sync_persona_friends
 from app.v3.seed_data import LANGUAGE_NAMES, detect_language
 from app.v3.social_writing import PUBLIC_POST_STYLE, duplicate_post, post_text
+from app.v3 import social_writing as writing
 
 log = get_logger(__name__)
 
@@ -390,6 +393,15 @@ _FALLBACK_LANG: dict[str, dict[str, Any]] = {
             "Made tea. Left it in the kitchen. Remembered it when it was cold.",
             "There's a name written inside this second-hand book. Different handwriting on the next page. Keeping both bookmarks where they were.",
             "Not finishing this book. I've given it enough chances.",
+            "Rearranged the shelf by colour. Lasted two hours before I needed a book I couldn't find.",
+            "The kettle clicks off by itself and I still stand here waiting for it.",
+            "Bought the same paperback twice. The first one was hiding under the bed.",
+            "Price sticker from 1998 still on the cover. Leaving it there.",
+            "Read three pages and fell asleep sitting up. No regrets.",
+            "Someone dog-eared page 112. I folded the corner back down, gently.",
+            "Made soup. Too much salt. Ate it anyway.",
+            "Propped up the wobbly table with a folded receipt. Bookshop receipts are thick enough.",
+            "Walked past the shop on my day off. Bought a book. Of course.",
         ],
     },
     "de": {
@@ -663,9 +675,13 @@ def _fallback_persona(
         suffix = hashlib.sha256(f"{day}:{index}".encode("utf-8")).hexdigest()[:4]
         name = f"{spec['names'][index % len(spec['names'])]} {suffix[:2]}"
 
+    # 内置模板池有限：按「人物序号 × 每人帖数」步进轮转起点，人物之间的窗口
+    # 不重叠；配合写入端的跨人物去重，兜底人物之间不会发一样的帖子。
+    pool_texts = list(spec["posts"])
+    offset = (index * max(1, POSTS_PER_PERSONA)) % max(1, len(pool_texts))
     posts = [
         {"content": text, "tags": []} if isinstance(text, str) else text
-        for text in spec["posts"]
+        for text in pool_texts[offset:] + pool_texts[:offset]
     ]
     gender = entry.get("gender") or target_gender
     country = entry.get("country") or spec["country"]
@@ -690,7 +706,9 @@ def _fallback_persona(
         "city": city or spec["city"],
         "language": lang,
         "occupation": _pick_sequence(occupations, index, f"job:{day}") or spec["occupation"],
-        "bio": spec["bio"],
+        # Material selection is not an authored biography. A real LLM writes
+        # this only after occupation/interests and other profile fields are final.
+        "bio": "",
         "personality": personality,
         "interests": _pick_many(interests, index, 4, f"interest:{day}")
         or ["coffee", "books", "walking"],
@@ -699,26 +717,18 @@ def _fallback_persona(
 
 
 
-_PROMPT = """Create ONE coherent fictional character for a shared social world,
-with the requested number of recent personal-account posts in their own voice.
-
-Rules:
-- All text (bio, personality, posts) must be in the persona's native language (`language`).
-- Keep age, job, city/country, bio, interests, habits and posts mutually consistent.
-- Personality means concrete social habits, preferences, boundaries and weaknesses,
-  not a list of friendly adjectives. Do not make everyone witty, warm or poetic.
-- Posts: <= 400 characters each; varied length, ordinary register and motivation.
-  Some can be brief or unremarkable. A longer post needs actual substance.
-  Avoid repeating coffee, books and rain for every person, or matching punchline formulas.
-- Posts are newest first. They establish a small coherent personal history. Do not
-  invent real-world news, assume weather, or attach an unsupported date/time of day.
-- interests: 3-4 lowercase english tags.
-- Do not mention being an AI.
-
-Output JSON only:
-{"nickname","gender":"male|female","age","country","city","language":"en|ja|ko|de|es|it|pt|zh",
- "occupation","bio","personality","interests":[],"posts":[{"content","tags":[]}]}
-""" + "\n" + PUBLIC_POST_STYLE
+_PROMPT = """Create ONE coherent fictional character for a shared social world.
+Use the native language for bio, personality and initial_events. Describe distinct
+habits, preferences, boundaries and small goals, avoiding a generic helpful persona.
+Establish zero to three small initial_events as a separate story ledger, each with
+title, description and event_type. These events precede any public writing; do not
+write posts. No real-world news, major unprompted experiences or assumed weather.
+Also supply this person's character_life: individual concerns and small_goals,
+with text and visibility public/private on each item, plus public_boundaries.
+Keep these ordinary and specific; do not give everyone the same list or a quota.
+JSON only: {"nickname","gender","age","country","city","language","occupation",
+"bio","personality","interests":[],"character_life":{"concerns":[],"small_goals":[],"public_boundaries":[]},"initial_events":[{"title","description","event_type"}]}.
+"""
 
 
 LEVEL_GUIDE = {
@@ -773,7 +783,7 @@ async def _llm_persona(
         return None
     guide = LEVEL_GUIDE.get(level, LEVEL_GUIDE["能聊几句"]) if level else ""
     parts = [_PROMPT, f"\n\nCreate persona #{index + 1} for {day}; "
-             f"include {POSTS_PER_PERSONA} posts (no more)."]
+             "establish initial_events separately; do not write public posts."]
     hint = _pool_hint(_world_pools(), language)
     if hint:
         parts.append(hint)
@@ -792,7 +802,7 @@ async def _llm_persona(
                     # 注意：这个 prompt 用 system 角色时 DeepSeek 会返回空串，必须放 user 消息
                     {"role": "user", "content": msgs},
                 ],
-                schema_hint='{"nickname","gender","age","country","city","language","occupation","posts":[]}',
+                schema_hint='{"nickname","gender","age","country","city","language","occupation","initial_events":[]}',
                 fallback=lambda: {},
                 temperature=1.0,
                 max_tokens=2000,
@@ -802,8 +812,6 @@ async def _llm_persona(
             return None
         if not isinstance(data, dict) or not data.get("nickname"):
             return None
-        if not isinstance(data.get("posts"), list) or not data["posts"]:
-            return None
         return data
 
     data = await _try()
@@ -812,7 +820,7 @@ async def _llm_persona(
 
     # 校验真实语言：角标必须和内容一致
     if language:
-        texts = [str(p.get("content") or "") for p in data["posts"] if isinstance(p, dict)]
+        texts = [str(p.get("title") or "") + " " + str(p.get("description") or "") for p in data.get("initial_events", []) if isinstance(p, dict)]
         detected = detect_language(" ".join(texts)) if texts else ""
         if detected and detected != language:
             log.info("人物语言不符（要求 %s，实际 %s），重试一次", language, detected)
@@ -822,7 +830,7 @@ async def _llm_persona(
             )
             if data is None:
                 return None
-            texts = [str(p.get("content") or "") for p in data["posts"] if isinstance(p, dict)]
+            texts = [str(p.get("title") or "") + " " + str(p.get("description") or "") for p in data.get("initial_events", []) if isinstance(p, dict)]
             detected = detect_language(" ".join(texts)) if texts else ""
             if detected and detected != language:
                 log.warning("人物语言仍不符（要求 %s，实际 %s），改走兜底", language, detected)
@@ -926,6 +934,8 @@ async def _insert_persona(
     - 已存在的人物不再重复挑声线（避免重试时白白消耗/占用音色）；
     - 标签统一走 :mod:`app.v3.taxonomy` 的稳定 ID，和迁移后的历史数据一致。
     """
+    if not legacy_creation_enabled():
+        raise ValueError('workshop_required')
     from app.v3.avatar_style import default_options
 
     try:
@@ -940,7 +950,6 @@ async def _insert_persona(
     if lang not in VOICE_BY_LANG:
         lang = "en"
     created = now_local()
-    posts = list(persona.get("posts") or [])[:POSTS_PER_PERSONA]
     options = json.dumps(default_options({**persona, "id": pid}), ensure_ascii=False)
 
     with db._lock:  # noqa: SLF001
@@ -1001,45 +1010,15 @@ async def _insert_persona(
                     edge_voice,
                     fish_ref,
                     "",
-                    json.dumps({"generated": "daily", "day": day}, ensure_ascii=False),
+                    json.dumps({"generated": "daily", "day": day, "character_life": writing.initial_life_config(persona)}, ensure_ascii=False),
                     "active" if voice_ready else "waiting_voice",
                     iso(created),
                     "guest",
                     expires_at,
                 ),
             )
-        written = 0
-        seen: list[str] = []
-        for idx, raw_post in enumerate(posts):
-            if isinstance(raw_post, dict):
-                content = post_text(raw_post.get("content"))
-                tags = raw_post.get("tags") or []
-            elif isinstance(raw_post, (list, tuple)) and raw_post:
-                content = post_text(raw_post[0])
-                tags = raw_post[1] if len(raw_post) > 1 else []
-            else:
-                continue
-            if not content or duplicate_post(content, seen):
-                continue
-            seen.append(content)
-            post_created = created - timedelta(minutes=30 + idx * 47 + (idx * idx) % 20)
-            cur = db.conn.execute(
-                "INSERT OR IGNORE INTO persona_posts (id, persona_id, content, media, tags, language,"
-                " visibility, like_count, comment_count, created_at, expires_at)"
-                " VALUES (?,?,?, '[]', ?, ?, ?, 0, 0, ?, ?)",
-                (
-                    _post_id(pid, idx),
-                    pid,
-                    content,
-                    json.dumps(canonical_tags(tags, limit=16), ensure_ascii=False),
-                    lang,
-                    "public" if voice_ready else "waiting_voice",
-                    iso(post_created),
-                    expires_at,
-                ),
-            )
-            written += int(cur.rowcount or 0)
-    return pid, written
+    writing.establish_initial_events(db, pid, persona.get("initial_events") or [])
+    return pid, 0
 
 
 async def generate_daily(
@@ -1053,6 +1032,8 @@ async def generate_daily(
     - 单个 persona 写入失败只跳过它，**不写** ``daily_world`` 成功行，并保留批次标记，
       下次（含进程重启后）按同一批人数补齐。
     """
+    if not legacy_creation_enabled():
+        return {'day': day or day_key(), 'skipped':True, 'personas':0, 'posts':0, 'source':'workshop'}
     day = day or day_key()
     now = now_local()
     expires = iso(now + timedelta(hours=POST_TTL_HOURS))
@@ -1097,6 +1078,9 @@ async def generate_daily(
             source = "template" if index == 0 else source
         pid = _persona_id(day, index)
         try:
+            if pid not in existing_ids and llm is not None and not getattr(llm,'uses_mock',False):
+                from app.v3 import persona_bios
+                persona=await persona_bios.fill(db,llm,dict(persona,id=pid))
             pid, posts = await _insert_persona(
                 db, persona, day=day, expires_at=expires, index=index
             )
@@ -1110,6 +1094,7 @@ async def generate_daily(
             created_personas += 1
             new_persona_rows.append({**persona, "id": pid})
         created_posts += posts
+        created_posts += await writing.publish_initial_events(db, llm, {**persona, "id": pid}, expires_at=expires)
         persona_rows.append({**persona, "id": pid})
 
     ensured_personas = len(persona_rows)

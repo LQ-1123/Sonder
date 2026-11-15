@@ -1,0 +1,40 @@
+{
+  "date": "2026-11-15",
+  "issue": "Characters created from material pools shared one fixed biography per language, unrelated to their selected occupations and interests",
+  "cause": "Material fallback profiles copied _FALLBACK_LANG[language].bio; admin reroll and bulk creation did not call a model for biographies",
+  "implementation": {
+    "generator": "backend/app/v3/persona_bios.py",
+    "inputs": ["nickname", "language", "occupation", "interests and labels", "city", "country", "personality", "speech_dna"],
+    "validation": ["native language", "400 character maximum", "normalized and near-duplicate comparison", "grounding review against profile", "one bounded retry"],
+    "paths": ["admin reroll", "admin rebuild", "admin create missing/shared bio", "material preview", "daily generation", "initial world generation"],
+    "editor_action": "根据当前标签生成简介 fills the current form; an explicit save applies it; stale responses do not overwrite changed drafts",
+    "deepseek": "Request-scoped thinking.type=disabled and reused parent transport; global chat configuration preserved",
+    "failure": "Report failure without persisting the shared language template; rebuild prepares biographies before deleting the previous world"
+  },
+  "deployment": {
+    "release": "20261115-035759",
+    "backup": "/root/deploy-backup/releases/20261115-035759",
+    "service_health": "ok",
+    "apk_required": false
+  },
+  "existing_data_repair": {
+    "targeted": 36,
+    "updated": 36,
+    "remaining_language_templates": 0,
+    "duplicate_bio_groups": 0,
+    "other_fields_unchanged_for_all_updated_personas": true,
+    "backup": "/root/deploy-backup/persona-bio-data-1794686475082430884",
+    "method": "Only exact retired templates selected; optimistic comparison skips operator edits made while generation is running"
+  },
+  "verification": {
+    "targeted_backend_tests": 149,
+    "frontend_tests": 201,
+    "frontend_typecheck": "passed",
+    "frontend_production_build": "passed",
+    "real_model_predeployment_samples": ["en", "en", "de", "ja"],
+    "production_bio_preview_api": 200,
+    "production_preview_sample": "Leeds bike mechanic. I fix what's in front of me, ride when the day's done, and listen to music between repairs.",
+    "preview_saves_persona": false,
+    "persona_count_after": 36
+  }
+}

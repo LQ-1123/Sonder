@@ -1,0 +1,160 @@
+{
+  "verified_at": "2026-11-14T23:45:37.905106+08:00",
+  "url": "https://47-104-24-236.sslip.io",
+  "deployment": {
+    "release": "20261114-234031",
+    "status": "deployed",
+    "backup": "/root/deploy-backup/releases/20261114-234031",
+    "secret_backup": "/root/speakeasy-secret-backups/20261114-234031",
+    "previous_backend": "/root/speakeasy/backend.previous-20261114-234031",
+    "codes": {
+      "/": 200,
+      "/admin": 200,
+      "/api/v3/auth/config": 200,
+      "/api/v3/feed?limit=1": 401,
+      "/api/v3/personas?limit=1": 401
+    },
+    "before": {
+      "v3_users": 26,
+      "v3_accounts": 5,
+      "user_profiles": 24,
+      "friends": 5,
+      "messages": 15,
+      "personas": 35,
+      "persona_posts": 106,
+      "friendships": 2,
+      "user_posts": 2,
+      "provider_resources": 4
+    },
+    "after": {
+      "v3_users": 26,
+      "v3_accounts": 5,
+      "user_profiles": 24,
+      "friends": 5,
+      "messages": 15,
+      "personas": 35,
+      "persona_posts": 106,
+      "friendships": 2,
+      "user_posts": 2,
+      "provider_resources": 4
+    },
+    "files": 462,
+    "protected_config_unchanged": true
+  },
+  "model_smoke": {
+    "model": "deepseek-flash",
+    "quality": "character-quality-1",
+    "prompt": "sonder-prompt-3.5.0",
+    "status": "accepted",
+    "reason": "",
+    "calls": 2,
+    "response": "Sure. Talk later.",
+    "uses_mock": false
+  },
+  "public": {
+    "base": "https://47-104-24-236.sslip.io",
+    "checks": {
+      "/api/v3/health": {
+        "status": 200,
+        "type": "application/json",
+        "bytes": 1239
+      },
+      "/api/v3/auth/config": {
+        "status": 200,
+        "type": "application/json",
+        "bytes": 47
+      },
+      "/": {
+        "status": 200,
+        "type": "text/html; charset=utf-8",
+        "bytes": 14724,
+        "matches_built_index": true
+      },
+      "/admin": {
+        "status": 200,
+        "type": "text/html; charset=utf-8",
+        "bytes": 2563
+      },
+      "/sw.js": {
+        "status": 200,
+        "type": "text/javascript; charset=utf-8",
+        "bytes": 2867
+      },
+      "/api/v3/feed?limit=1": {
+        "status": 401,
+        "type": "application/json",
+        "bytes": 43
+      },
+      "/api/v3/personas?limit=1": {
+        "status": 401,
+        "type": "application/json",
+        "bytes": 43
+      }
+    },
+    "assets": [
+      {
+        "path": "/_next/static/chunks/781ca05e-332fc009f930bc7d.js",
+        "status": 200,
+        "bytes": 173019,
+        "type": "text/javascript; charset=utf-8"
+      },
+      {
+        "path": "/_next/static/chunks/7962-73899e088f77e311.js",
+        "status": 200,
+        "bytes": 174393,
+        "type": "text/javascript; charset=utf-8"
+      },
+      {
+        "path": "/_next/static/chunks/app/(app)/page-06c7c1d7e55192dd.js",
+        "status": 200,
+        "bytes": 3587,
+        "type": "text/javascript; charset=utf-8"
+      },
+      {
+        "path": "/_next/static/chunks/main-app-7fdc84b0e97cd76f.js",
+        "status": 200,
+        "bytes": 561,
+        "type": "text/javascript; charset=utf-8"
+      },
+      {
+        "path": "/_next/static/chunks/polyfills-42372ed130431b0a.js",
+        "status": 200,
+        "bytes": 112594,
+        "type": "text/javascript; charset=utf-8"
+      },
+      {
+        "path": "/_next/static/chunks/webpack-465fdeb3e99b0278.js",
+        "status": 200,
+        "bytes": 5646,
+        "type": "text/javascript; charset=utf-8"
+      },
+      {
+        "path": "/_next/static/css/cf8a58c3a12da94d.css",
+        "status": 200,
+        "bytes": 15975,
+        "type": "text/css; charset=utf-8"
+      }
+    ],
+    "health": {
+      "status": "ok",
+      "version": "3.0.0",
+      "personas": 35
+    },
+    "auth": {
+      "email_code_auth": true,
+      "invite_required": true
+    }
+  },
+  "local_verification": {
+    "backend_passed": 1729,
+    "known_baseline_failures_deselected": 2,
+    "production_web_build": "passed"
+  },
+  "package": {
+    "release": "20261114-234031",
+    "sha256": "9546809ce97e9128d7f0fc0d0f50068b0054c480420cd4edc7aa927ddc079bab",
+    "bytes": 10552305,
+    "file_count": 462,
+    "remote_stage": "/root/speakeasy-staging/20261114-234031"
+  }
+}

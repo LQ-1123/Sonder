@@ -29,7 +29,6 @@ from app.v2.db import DB  # noqa: E402
 from app.v3 import daily_world  # noqa: E402
 from app.v3.daily_world import (  # noqa: E402
     DAILY_PERSONAS,
-    POSTS_PER_PERSONA,
     generate_daily,
     iso,
     now_local,
@@ -92,20 +91,21 @@ def test_generate_daily_force_rerun_does_not_duplicate(daily_db):
     assert first["skipped"] is False
     # 空库冷启动：按配置批次规模起世界
     assert first["personas"] == DAILY_PERSONAS
-    assert first["posts"] == DAILY_PERSONAS * POSTS_PER_PERSONA
 
-    # 确定性 id：p_d{YYYYMMDD}{index:02d} / pp_{persona_id}_{index:02d}
+    # 确定性 id：p_d{YYYYMMDD}{index:02d}
     expected_personas = {f"p_d20261106{index:02d}" for index in range(DAILY_PERSONAS)}
     assert set(_guest_ids(daily_db)) == expected_personas
-    post_ids = {
-        str(row["id"]) for row in daily_db.conn.execute("SELECT id FROM persona_posts")
-    }
-    expected_posts = {
-        f"pp_p_d20261106{index:02d}_{post:02d}"
-        for index in range(DAILY_PERSONAS)
-        for post in range(POSTS_PER_PERSONA)
-    }
-    assert post_ids == expected_posts
+
+    def _post_rows():
+        return daily_db.conn.execute(
+            "SELECT id, content FROM persona_posts"
+        ).fetchall()
+
+    # 不变量：内容不重复（模板兜底人物共用小池子，写入端跨人物去重）
+    rows = _post_rows()
+    contents = [str(row["content"]) for row in rows]
+    assert contents == []  # A missing writer produces no filler.
+    assert len({c.strip().casefold() for c in contents}) == len(contents)
 
     # force 重跑：同一批人数补跑，但已存在行全部跳过 → 数量不翻倍
     second = asyncio.run(generate_daily(daily_db, None, day=day, force=True))
@@ -113,13 +113,12 @@ def test_generate_daily_force_rerun_does_not_duplicate(daily_db):
     assert second["created_personas"] == 0
     assert second["personas"] == DAILY_PERSONAS
     assert len(_guest_ids(daily_db)) == DAILY_PERSONAS
-    assert _count(daily_db, "SELECT COUNT(*) FROM persona_posts") == len(expected_posts)
+    assert len(_post_rows()) == len(rows)
 
     # 成功行不被纯重跑覆盖
     row = _daily_row(daily_db, day)
     assert row is not None
     assert int(row["personas"]) == DAILY_PERSONAS
-    assert int(row["posts"]) == DAILY_PERSONAS * POSTS_PER_PERSONA
 
     # 非 force 调用照旧幂等跳过
     skipped = asyncio.run(generate_daily(daily_db, None, day=day))
@@ -160,13 +159,16 @@ def test_generate_daily_resumes_after_mid_batch_failure(daily_db, monkeypatch):
     row = _daily_row(daily_db, day)
     assert row is not None
     assert int(row["personas"]) == DAILY_PERSONAS
-    assert int(row["posts"]) == DAILY_PERSONAS * POSTS_PER_PERSONA
     ids = _guest_ids(daily_db)
     assert len(ids) == len(set(ids)) == DAILY_PERSONAS
     assert set(ids) == {f"p_d20261107{index:02d}" for index in range(DAILY_PERSONAS)}
-    assert _count(daily_db, "SELECT COUNT(*) FROM persona_posts") == (
-        DAILY_PERSONAS * POSTS_PER_PERSONA
-    )
+    # 内容不重复（写入端跨人物去重），且补齐不会引入重复
+    contents = [
+        str(row["content"])
+        for row in daily_db.conn.execute("SELECT content FROM persona_posts").fetchall()
+    ]
+    assert contents == []  # A missing writer produces no filler.
+    assert len({c.strip().casefold() for c in contents}) == len(contents)
     # 成功收尾后标记清掉
     assert daily_world._read_batch_target(daily_db, day) is None  # noqa: SLF001
 
@@ -177,6 +179,10 @@ def test_generate_daily_resumes_after_mid_batch_failure(daily_db, monkeypatch):
 def test_cleanup_prunes_batches_orphans_and_waiting_voice_guests(daily_db):
     day = "2026-11-08"
     asyncio.run(generate_daily(daily_db, None, day=day))
+    with daily_db._lock, daily_db.conn:
+        for n, row in enumerate(daily_db.conn.execute("SELECT id,language,expires_at FROM personas").fetchall()):
+            daily_db.conn.execute("INSERT INTO persona_posts(id,persona_id,content,language,created_at,expires_at) VALUES(?,?,?,?,?,?)",
+                                 (f"pp_stored_{n}", row["id"], f"Stored update {n}", row["language"], iso(now_local()), row["expires_at"]))
     posts = daily_db.conn.execute("SELECT * FROM persona_posts ORDER BY id").fetchall()
     keep_post = posts[0]
     keep_persona = str(keep_post["persona_id"])

@@ -46,6 +46,7 @@ import { useApp } from "../store";
 import { Avatar, Dialog, Lightbox } from "../ui";
 import { ReportDialog } from "./ReportDialog";
 import { SponsoredCard, type SponsoredItem } from "./SponsoredCard";
+import { trackFeedReading } from "./engagement";
 import {
   createPost,
   deletePost,
@@ -121,6 +122,8 @@ export function FeedView({
   const virtualizer = useVirtualizer({ count: items.length, getScrollElement: () => scrollRef.current, estimateSize: () => 620, overscan: 3, getItemKey: (index) => items[index].id });
 
   const localMode = false;
+  const reading = items.length > 0 && !publishOpen && !zoom && !reportFor && !commentFor;
+  useEffect(() => reading ? trackFeedReading() : undefined, [reading]);
 
   const load = useCallback(
     async (reset: boolean, nextCursor = ""): Promise<{

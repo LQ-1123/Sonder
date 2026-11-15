@@ -118,7 +118,8 @@ def test_create_and_delete_persona(db):
     assert res["ok"] is True
     pid = res["persona"]["id"]
     assert any(row["id"] == pid for row in ps.list_personas(db))
-    assert res["persona"]["_counts"]["posts"] == 2
+    assert res["persona"]["_counts"]["posts"] == 0
+    assert db.conn.execute("SELECT count(*) FROM post_queue WHERE persona_id=? AND status='queued'", (pid,)).fetchone()[0] == 2
 
     deleted = ps.delete_persona(db, None, pid, backup=True)
     assert deleted["ok"] is True
@@ -126,30 +127,12 @@ def test_create_and_delete_persona(db):
     assert not ps.persona_detail(db, pid)
 
 
-def test_rebuild_reroll(db, tmp_path):
-    before = ps.rebuild_preview(db)
-    res = asyncio.run(ps.rebuild_all(db, None, mode="reroll"))
-    assert res["ok"] is True
-    assert res["rerolled"] == before["persona_count"]
-    assert res["backup"]
-    after = ps.rebuild_preview(db)
-    assert after["persona_count"] == before["persona_count"]
-
-
-def test_rebuild_recreate_requires_reset_and_works(db):
-    before = ps.rebuild_preview(db)
-    refused = asyncio.run(ps.rebuild_all(db, None, mode="recreate", count=3))
-    assert refused["ok"] is False
-
-    res = asyncio.run(ps.rebuild_all(db, None, mode="recreate", count=3, confirm="RESET"))
-    assert res["ok"] is True
-    assert res["created"] == 3
-    assert res["backup"]
-    preview = ps.rebuild_preview(db)
-    assert preview["persona_count"] == 3
-    assert before["counts"]["personas"] >= 1
-    # 每个新角色至少 1 条动态
-    assert preview["counts"]["persona_posts"] >= 3
+def test_retired_bulk_operations_preserve_all_identities(db):
+    before = [tuple(row) for row in db.conn.execute("SELECT id,nickname FROM personas ORDER BY id")]
+    for mode in ('reroll','recreate'):
+        result = asyncio.run(ps.rebuild_all(db,None,mode=mode,count=3,confirm='RESET'))
+        assert result == {'ok':False,'issues':['bulk_role_mutation_disabled']}
+    assert [tuple(row) for row in db.conn.execute("SELECT id,nickname FROM personas ORDER BY id")] == before
 
 
 def test_admin_persona_endpoints(client, db):
@@ -167,8 +150,7 @@ def test_admin_persona_endpoints(client, db):
     assert updated["ok"] is True
     assert updated["persona"]["nickname"] == "接口改名"
 
-    rerolled = client.post(f"/api/admin/personas/{pid}/reroll", json={}).json()
-    assert rerolled["ok"] is True
+    assert client.post(f"/api/admin/personas/{pid}/reroll", json={}).status_code == 409
 
     preview = client.get("/api/admin/personas/rebuild-preview").json()
     assert preview["ok"] is True and preview["persona_count"] >= 1
@@ -179,11 +161,10 @@ def test_admin_persona_endpoints(client, db):
     created = client.post(
         "/api/admin/personas",
         json={"nickname": "接口新建", "gender": "female", "language": "zh", "interests": ["a"]},
-    ).json()
-    assert created["ok"] is True
-    new_id = created["persona"]["id"]
-    deleted = client.delete(f"/api/admin/personas/{new_id}").json()
-    assert deleted["ok"] is True
+    )
+    assert created.status_code == 409
+    assert client.delete(f"/api/admin/personas/{pid}").status_code == 409
+    assert ps.persona_detail(db, pid)["nickname"] == "接口改名"
 
 
 def test_update_voice_by_pool_name(db, monkeypatch):

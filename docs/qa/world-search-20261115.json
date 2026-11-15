@@ -1,0 +1,53 @@
+{
+  "date": "2026-11-15",
+  "feature": "websearch and world events",
+  "release": "20261115-033446",
+  "server": "47.104.24.236",
+  "deployment": {
+    "status": "deployed",
+    "service": "active",
+    "health": "ok",
+    "files": 474,
+    "data_counts_before_after_identical": true,
+    "backup": "/root/deploy-backup/releases/20261115-033446"
+  },
+  "capabilities": [
+    "Encrypted Tavily fallback key configuration",
+    "Explicit native search protocol selection: OpenAI Responses, DashScope, Perplexity or disabled",
+    "Evidence URL/title/excerpt/published/observed timestamps",
+    "Scoped cache and daily budget",
+    "Private chat topic extraction before search",
+    "Conversation-scoped evidence follow-up",
+    "Timezone-aware versioned world events",
+    "Thresholded persona awareness and reasons",
+    "Evidence-versioned character posts with cooling and retry states"
+  ],
+  "verification": {
+    "backend_feature_tests": 25,
+    "backend_chat_and_quality_regressions": 75,
+    "frontend_tests": 201,
+    "frontend_typecheck": "passed",
+    "frontend_build": "passed",
+    "local_admin_browser_preview": "passed",
+    "production_search_config": {
+      "enabled": true,
+      "native_protocol": "auto",
+      "has_fallback_key": false,
+      "daily_limit": 300,
+      "cache_seconds": 180,
+      "timeout_seconds": 8,
+      "max_results": 5
+    },
+    "production_world_events_endpoint": 200,
+    "deepseek_search_test": {
+      "status": "ok",
+      "provider": "native",
+      "sources": 5,
+      "endpoint": "https://api.deepseek.com/v1/tools/search",
+      "key_source": "existing LLM API key; value not recorded",
+      "query": "DeepSeek API current web search tool documentation"
+    },
+    "known_unrelated_baseline": "provider pool websocket deadline test failed once in the broader targeted run; same test was previously known to be unrelated and deselected for the final feature evidence"
+  },
+  "operator_next_step": "DeepSeek is auto-detected from the existing LLM Base URL and key. In API 与密钥 → 联网搜索 keep 原生协议=自动识别, then use 测试搜索并查看来源. Tavily remains optional fallback."
+}

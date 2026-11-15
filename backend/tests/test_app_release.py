@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,11 @@ from app.admin.router import router as admin_router
 @pytest.fixture()
 def release_root(tmp_path, monkeypatch):
     monkeypatch.setattr(app_release, "_root", lambda: tmp_path)
+    monkeypatch.setenv("SE_APK_CERT_SHA256", "a" * 64)
+    monkeypatch.setattr(app_release, "inspect_apk", lambda path: {
+        **json.loads(path.read_bytes()[4:].rstrip(b"\x00")),
+        "package_name": "com.speakeasy.app", "certificate_sha256": "a" * 64,
+    })
     yield tmp_path
 
 
@@ -30,8 +36,9 @@ def client(release_root, monkeypatch):
         yield http
 
 
-def _fake_apk(size: int = 4096) -> bytes:
-    return b"PK\x03\x04" + b"\x00" * (size - 4)
+def _fake_apk(size: int = 4096, *, code: int = 301, name: str = "3.0.1") -> bytes:
+    data = b"PK\x03\x04" + json.dumps({"version_code": code, "version_name": name}).encode()
+    return data.ljust(size, b"\x00")
 
 
 def test_latest_empty(client):
@@ -100,7 +107,7 @@ def test_rollback_restores_previous(client):
     for code, name in ((301, "3.0.1"), (302, "3.0.2")):
         client.post(
             "/api/admin/app-release/upload",
-            files={"file": ("a.apk", _fake_apk(), "application/vnd.android.package-archive")},
+            files={"file": ("a.apk", _fake_apk(code=code, name=name), "application/vnd.android.package-archive")},
             data={"version_code": str(code), "version_name": name},
         )
     assert client.get("/api/app/latest").json()["versionCode"] == 302
@@ -121,7 +128,7 @@ def test_admin_endpoints_require_token_when_configured(client, monkeypatch):
 def test_settings_fields_public_shape(release_root):
     app_release.publish(
         "x.apk",
-        _fake_apk(),
+        _fake_apk(code=310, name="3.1.0"),
         version_code=310,
         version_name="3.1.0",
         changelog="强制升级测试",

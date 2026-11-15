@@ -1,5 +1,5 @@
 import { callSession } from "./callSession";
-import { clientApi, nativeBridge } from "./clientApi";
+import { nativeBridge, registerDeviceTracked } from "./clientApi";
 import { isInternalNotificationRoute } from "../navigation";
 
 declare global {
@@ -129,7 +129,8 @@ export function installPlatform(back: () => boolean): () => void {
     if (event.detail.type === "theme") applyInsets();
     if (event.detail.type === "call") callSession.handleNativeEvent(event);
     if (event.detail.type === "push" && event.detail.registration_id) {
-      void clientApi.registerDevice(event.detail.registration_id, event.detail.vendor).catch(() => undefined);
+      /* 上报失败不再吞掉：registerDeviceTracked 把结果暴露给设置卡片显示。 */
+      void registerDeviceTracked(event.detail.registration_id, event.detail.vendor);
     }
     if (event.detail.type === "notification_open" && isInternalNotificationRoute(event.detail.route || "")) {
       /* 外部深链：交给 hashchange → syncFromHash（App 只注册一次监听）。
@@ -171,7 +172,7 @@ export function installPlatform(back: () => boolean): () => void {
       const status = JSON.parse(rawStatus) as { registrationId?: string | null; vendor?: string };
       const registrationId = typeof status.registrationId === "string" ? status.registrationId : "";
       if (registrationId) {
-        void clientApi.registerDevice(registrationId, status.vendor).catch(() => undefined);
+        void registerDeviceTracked(registrationId, status.vendor);
       }
     }
   } catch {

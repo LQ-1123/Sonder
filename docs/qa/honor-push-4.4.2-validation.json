@@ -1,0 +1,66 @@
+{
+  "date": "2026-11-15",
+  "version": "4.4.2/442",
+  "package": "com.speakeasy.app",
+  "honor_appid": "104603783",
+  "changes": [
+    "Public Honor app ID in Gradle properties enables the existing conditional Honor adapter",
+    "Gradle configuration lookup accepts project properties after local.properties and environment",
+    "Retain JPush lifecycle, adapter-owned HonorMessageService and account-bound registration IDs"
+  ],
+  "dependencies": {
+    "jpush": "6.3.0",
+    "jcore": "5.6.0",
+    "honor_adapter": "6.3.0",
+    "honor_sdk": "10.0.31.302"
+  },
+  "apk": {
+    "local_path": "deliverables/SpeakEasy-v4.4.2-release.apk",
+    "download": "https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.4.2-442.apk",
+    "bytes": 15494758,
+    "sha256": "c92d9d606d57e7846edbd4c20e20d393531df4dea53e252e9dd6a7a4d26433d6",
+    "certificate_sha256": "fac7e179e0365593908c632b2e4b71b87a6bfa6e66aa8fd86a33a416658369b1",
+    "signature_verified": true,
+    "packaged_web_assets_match": 141,
+    "manifest_honor_appid": "104603783",
+    "manifest_jhonor_service": true,
+    "dex_honor_push_client": true,
+    "dex_honor_message_service": true,
+    "public_download_hash_matches": true
+  },
+  "verification": {
+    "release_jvm_tests": 14,
+    "release_jvm_test_failures": 0,
+    "emulator_signed_upgrade": "passed",
+    "emulator_cold_launch": "passed",
+    "observed_fatal_or_class_loading_errors": [],
+    "honor_physical_device_connected": true,
+    "honor_physical_device_model": "MEP-AN00",
+    "honor_signed_upgrade": "4.4.1/441 to 4.4.2/442 via adb install -r; first install timestamp and account session preserved",
+    "honor_notification_permission": "granted; system notifications enabled",
+    "honor_sdk_supported": true,
+    "honor_adapter_appid": "104603783",
+    "jpush_registration_present": true,
+    "jpush_connected": true,
+    "honor_token_acquired": false,
+    "honor_token_error": {
+      "code": 10202,
+      "message": "parameter error",
+      "official_meaning": "Certificate fingerprint or package name does not match the developer service platform application",
+      "official_reference": "https://developer.honor.com/cn/docs/11002/guides/sdk-error-code"
+    },
+    "honor_offline_delivery": "not verified",
+    "jpush_console_credentials": "User supplied updated screenshots with Honor application credentials in the Honor channel fields. User then confirmed that only Honor Account service is enabled; Honor PUSH service has not been enabled.",
+    "remaining_requirement": "Enable Honor PUSH for the Android application. Confirm its actual Push App ID and credentials, which may differ from the Account service ID; align the APK and JPush console before retesting token acquisition and delivery.",
+    "account_access_followup": "User confirmed personal developer account; screenshot has no Push service entry. JPush's Honor parameter guide requires enterprise developer certification. Missing portal access and SDK code 10202 are separate observations; the error alone does not prove that Push is disabled.",
+    "temporary_diagnostic": "Signed instrumentation queried status and token presence without exporting tokens or session secrets; the diagnostic package was removed after use",
+    "test_notification_sent": false,
+    "test_notification_block": "Automatic approval rejected the attempted directed test notification command with blocked by policy; no further reason supplied",
+    "default_server_updater": "4.4.1/441"
+  },
+  "references": [
+    "https://docs.jiguang.cn/jpush/client/Android/android_3rd_guide",
+    "https://docs.jiguang.cn/jpush/client/Android/android_3rd_param",
+    "https://repo.maven.apache.org/maven2/cn/jiguang/sdk/plugin/honor/6.3.0/honor-6.3.0.pom"
+  ]
+}

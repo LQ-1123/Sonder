@@ -719,6 +719,39 @@ async def list_models(
     return [dict(item) for item in output]
 
 
+async def model_info(*, reference_id: str, api_key: str, base_url: str = "https://api.fish.audio", model: str = "s2.1-pro") -> dict:
+    """Read one voice ID; keep account leasing and credential errors sanitized."""
+    from urllib.parse import quote
+    pool=get_pool()
+    if pool is not None and pool.applies("fish",model):
+        async with pool.lease("fish",model,priority=_priority_var.get(),deadline=time.monotonic()+15) as lease:
+            async with pool.client(lease,_pool_client) as client:
+                response=await client.get((lease.base_url or "https://api.fish.audio").rstrip("/")+"/model/"+quote(reference_id,safe=""),headers={"Authorization":"Bearer "+lease.api_key},timeout=12)
+            if response.status_code>=400:
+                lease.failure(status=response.status_code)
+                raise FishTTSError("音色元数据不可用",status=response.status_code)
+            lease.success()
+    else:
+        if not api_key:
+            raise FishTTSError("未配置 Fish API Key")
+        state=_state()
+        await state.limiter.acquire(_PRIORITY_LEVELS.get(_priority_var.get(),1),15)
+        try:
+            response=await _client(state).get(base_url.rstrip("/")+"/model/"+quote(reference_id,safe=""),headers={"Authorization":"Bearer "+api_key},timeout=12)
+        finally:
+            state.limiter.release()
+        if response.status_code>=400:
+            raise FishTTSError("音色元数据不可用",status=response.status_code)
+    if len(response.content)>1024*1024:
+        raise FishTTSError("音色元数据过大")
+    body=response.json()
+    if not isinstance(body,dict):
+        raise FishTTSError("音色元数据格式无效")
+    if body.get("id") and str(body["id"])!=reference_id:
+        raise FishTTSError("音色元数据ID不匹配")
+    return body
+
+
 async def pick_voice_for(
     *, language: str = "en", gender: str = "", pages: int = 3,
     api_key: str = "", base_url: str = "https://api.fish.audio",

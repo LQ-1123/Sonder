@@ -251,15 +251,10 @@ export async function logoutSession(): Promise<void> {
 
 /** 退出全部设备会话并清空本地。 */
 export async function logoutAllSessions(): Promise<void> {
-  try {
-    await call("/api/v3/auth/logout-all", {});
-  } catch {
-    /* ignore */
-  } finally {
-    clearSession();
-    markAccountSignedOut();
-    if (typeof window !== "undefined") window.dispatchEvent?.(new Event(AUTH_LOGOUT_EVENT));
-  }
+  await call("/api/v3/auth/logout-all", {});
+  clearSession();
+  markAccountSignedOut();
+  if (typeof window !== "undefined") window.dispatchEvent?.(new Event(AUTH_LOGOUT_EVENT));
 }
 
 export interface AuthIdentity {
@@ -278,6 +273,44 @@ export interface AuthIdentity {
 /** 当前身份（账号能力矩阵）。 */
 export function authIdentity(): Promise<AuthIdentity> {
   return call<AuthIdentity>("/api/v3/auth/identity", undefined, "GET");
+}
+
+export function requestDeletionCode(): Promise<{challenge_id: string; expires_in: number; resend_after: number}> {
+  return call("/api/v3/auth/deletion/request", {});
+}
+
+export function requestRestrictedDeletionCode(email:string): Promise<{challenge_id:string}> {
+  return call("/api/v3/auth/deletion/restricted/request",{email});
+}
+export function verifyRestrictedDeletionCode(challenge_id:string,code:string):Promise<{confirmation_token:string}> {
+  return call("/api/v3/auth/deletion/restricted/verify",{challenge_id,code});
+}
+export async function confirmRestrictedDeletion(confirmation_token:string):Promise<void> {
+  const result=await call<{receipt:string}>("/api/v3/auth/deletion/restricted/confirm",{confirmation_token,confirm:true});
+  try{window.localStorage.setItem("se.deletion.receipt",result.receipt);}catch{}
+  expireAccountSession();
+}
+
+export function verifyDeletionCode(challenge_id: string, code: string): Promise<{confirmation_token: string}> {
+  return call("/api/v3/auth/deletion/verify", {challenge_id, code});
+}
+
+export async function confirmAccountDeletion(confirmation_token: string): Promise<void> {
+  const result = await call<{receipt: string}>("/api/v3/auth/deletion/confirm", {confirmation_token, confirm: true});
+  try { window.localStorage.setItem("se.deletion.receipt", result.receipt); } catch { /* status receipt optional on restricted storage */ }
+  expireAccountSession();
+}
+
+export function deletionStatus(receipt: string): Promise<{status: string; requested_at: number; completed_at: number}> {
+  return call("/api/v3/auth/deletion/status", {receipt});
+}
+
+export function requestAppealProof(email: string): Promise<{message:string}> {
+  return call("/api/v3/auth/appeal/request", {email});
+}
+
+export function submitAccountAppeal(token: string, message: string, case_id = ""): Promise<{appeal_id:string}> {
+  return call("/api/v3/auth/appeal/submit", {token,message,case_id});
 }
 
 /** 设备会话列表（可撤销设备会话）。 */

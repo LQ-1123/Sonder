@@ -10,6 +10,7 @@
 export type AdminRoute =
   | { name: "overview" }
   | { name: "users" }
+  | { name: "userSafety" }
   | { name: "userDetail"; userId: string }
   | { name: "worldEvents" }
   | { name: "worldPosts" }
@@ -70,6 +71,7 @@ export const ADMIN_NAV: NavGroup[] = [
     domain: "users",
     items: [
       { key: "users", label: "用户列表", route: { name: "users" }, phase: 3, hint: "搜索、分页、好友与设备状态" },
+      { key: "users.safety", label: "举报与复核", route: { name: "userSafety" }, phase: 3, hint: "举报回信、风险线索、人工处罚与申诉" },
     ],
   },
   {
@@ -121,6 +123,7 @@ export function domainOf(route: AdminRoute): AdminDomain {
     case "overview":
       return "overview";
     case "users":
+    case "userSafety":
     case "userDetail":
       return "users";
     case "worldEvents":
@@ -152,6 +155,8 @@ export function adminRouteToHash(route: AdminRoute): string {
       return "#/overview";
     case "users":
       return "#/users";
+    case "userSafety":
+      return "#/safety";
     case "userDetail":
       return `#/users/${encodeURIComponent(route.userId)}`;
     case "worldEvents":
@@ -202,6 +207,8 @@ export function parseAdminRoute(hash: string): AdminRoute {
     });
   const [head, second, third] = parts;
   switch (head) {
+    case "safety":
+      return { name: "userSafety" };
     case "users":
       return second ? { name: "userDetail", userId: second } : { name: "users" };
     case "world":
@@ -289,6 +296,7 @@ export function activeNavItem(route: AdminRoute): NavItem | undefined {
  * 导航才不会把用户带进空壳。
  */
 const IMPLEMENTED_ROUTES: ReadonlySet<AdminRoute["name"]> = new Set([
+  "userSafety",
   "overview",
   "systemJobs",
   // P2：平移旧功能

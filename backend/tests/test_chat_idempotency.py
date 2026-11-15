@@ -128,6 +128,9 @@ def test_repeated_text_send_is_idempotent(tmp_path):
         assert replies == 1
         assert first.json()["user_message"]["client_message_id"] == "client-msg-001"
         assert second.json()["user_message"]["id"] == first.json()["user_message"]["id"]
+        from app.v3 import engagement
+        rollup = engagement.user_rollup(db, friend.get("owner_user_id") or "local")
+        assert rollup["effective_days_7"] == 1 and rollup["days"][0]["chat_turns"] == 1
         db.close()
 
 

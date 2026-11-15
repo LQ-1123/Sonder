@@ -1197,3 +1197,20 @@
     min-height: 48px;
   }
 }
+
+/* The settings root exposes every destination without a horizontal tab strip. */
+.w4-settings-index {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 720px);
+  margin: 0 auto;
+  padding: 20px 16px calc(28px + var(--safe-bottom));
+  overflow-y: auto;
+}
+.w4-settings-index .w4-settings-nav-btn {
+  width: 100%;
+  min-height: 48px;
+  flex-shrink: 0;
+  justify-content: flex-start;
+}

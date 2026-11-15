@@ -244,6 +244,7 @@ def _include_api_routers() -> None:
         session,
         teen,
         users,
+        world_search,
     )
     for module in (
         # 新增接口（P1）
@@ -262,6 +263,7 @@ def _include_api_routers() -> None:
         # 新增接口（P3）
         users,
         events,
+        world_search,
         posts,
         # 新增接口（账号运营）：邀请码 / 账号查询 / 年龄核验
         accounts,

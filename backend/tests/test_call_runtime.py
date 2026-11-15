@@ -8,11 +8,19 @@ from app.v3.call_runtime import CallRuntime, reply_audio
 
 class Chat:
     def __init__(self):
-        self.engines = SimpleNamespace(llm=SimpleNamespace(uses_mock=False, stream_chat=self.stream))
+        self.engines = SimpleNamespace(llm=SimpleNamespace(uses_mock=False, stream_chat=self.stream,
+                                                          complete_json=self.plan))
         self.prompts = []
 
-    def _call_turn_plan(self, friend, text):
+    def _call_turn_plan(self, friend, text, **kwargs):
         return None
+
+    async def plan(self, *args, **kwargs):
+        return {"directive": "Respond to the current message", "facts": []}
+
+    def _quality_context(self, friend, text, history, plan, **kwargs):
+        return {"persona": {}, "user_text": text, "query": text, "history": history,
+                "known_facts": {}, "established_life": "", "user_id": "local"}
 
     def _call_system_prompt(self, friend, plan):
         return "Be a friend."

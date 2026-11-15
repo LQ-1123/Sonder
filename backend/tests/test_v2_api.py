@@ -593,9 +593,14 @@ async def test_call_summary_not_replayed_into_chat_context(client):
     class CaptureLLM:
         uses_mock = False
 
-        async def stream_chat(self, messages, **kwargs):
+        async def complete_json(self, messages, **kwargs):
             captured.append(messages)
-            yield "Sure, tell me more."
+            if "Review two candidate" in messages[0]["content"]:
+                return {"decision": "accept", "candidate_index": 0, "issues": []}
+            return {"decision": "reply", "candidates": [
+                {"content": "Sure, tell me more.", "proposed_facts": []},
+                {"content": "What's on your mind?", "proposed_facts": []},
+            ]}
 
     old_llm = services.chat.engines.llm
     services.chat.engines = SimpleNamespace(llm=CaptureLLM(), stt=services.engines.stt)
@@ -607,3 +612,21 @@ async def test_call_summary_not_replayed_into_chat_context(client):
     joined = str(captured[0])
     assert "语音通话" not in joined
     assert "Do you have any pets?" in joined
+
+
+async def test_character_quality_failure_returns_retryable_503_without_friend_message(client, monkeypatch):
+    from app.v3.quality_engine import QualityUnavailable
+
+    http, services = client
+    friend = await _make_friend(services)
+    before = len([m for m in services.db.recent_messages(friend["id"], 100) if m["sender"] == "friend"])
+
+    async def fail(*_args, **_kwargs):
+        raise QualityUnavailable()
+
+    monkeypatch.setattr(services.chat, "_llm_reply", fail)
+    response = http.post(f"/api/v2/chat/{friend['id']}/text", json={"text": "Hi"})
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "3"
+    after = len([m for m in services.db.recent_messages(friend["id"], 100) if m["sender"] == "friend"])
+    assert before == after

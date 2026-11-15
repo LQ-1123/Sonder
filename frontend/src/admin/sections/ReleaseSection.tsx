@@ -140,6 +140,7 @@ export default function ReleaseSection() {
   const [uploading, setUploading] = useState(false);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
+  const [policyBusy, setPolicyBusy] = useState(false);
 
   if (query.isPending) return <LoadingState label="正在读取发布状态…" />;
   if (query.isError) {
@@ -209,7 +210,7 @@ export default function ReleaseSection() {
       if (result.ok === false) {
         push(result.message || "回滚失败", "error");
       } else {
-        push("已回滚到上一版");
+        push("已恢复上一版的更新推荐；已安装客户端不会降级");
         void query.refetch();
       }
     } catch (cause) {
@@ -220,6 +221,20 @@ export default function ReleaseSection() {
     }
   };
 
+  const changePolicy = async (withdraw: boolean) => {
+    setPolicyBusy(true);
+    try {
+      const result = await apiPost<{ok?: boolean; issues?: string[]}>(
+        `/api/admin/app-release/${withdraw ? "withdraw" : "policy"}`,
+        withdraw ? {} : { force: false, min_version_code: 0 },
+      );
+      if (result.ok === false) throw new Error(result.issues?.join("；") || "操作失败");
+      push(withdraw ? "已撤回更新推荐" : "已取消强制更新");
+      void query.refetch();
+    } catch (cause) { push(String(cause), "error"); }
+    finally { setPolicyBusy(false); }
+  };
+
   return (
     <section className="admin-section">
       <ToastStack toasts={toasts} />
@@ -227,7 +242,7 @@ export default function ReleaseSection() {
         <div>
           <h1 className="admin-section-title">版本发布</h1>
           <p className="admin-section-desc">
-            上传 APK 后客户端通过 <code>/api/app/latest</code> 拿到更新。回滚只切「当前版本」指针，不删历史包。
+            APK 经版本、包名和签名校验后发布。撤回或恢复推荐不会让已安装的 Android 客户端降级；恢复功能须发布更高版本号。
           </p>
         </div>
         <div className="admin-section-actions">
@@ -238,6 +253,10 @@ export default function ReleaseSection() {
       </div>
 
       <CurrentCard view={data.current} />
+      {data.current.available ? <div className="admin-row" style={{marginBottom: 16}}>
+        <Button disabled={policyBusy} onClick={() => void changePolicy(false)}>取消强制更新</Button>
+        <Button variant="danger" disabled={policyBusy} onClick={() => void changePolicy(true)}>撤回更新推荐</Button>
+      </div> : null}
 
       <div className="admin-card">
         <div className="admin-card-head">
@@ -319,7 +338,7 @@ export default function ReleaseSection() {
               onClick={() => setConfirmRollback(true)}
               disabled={data.history.length === 0}
             >
-              回滚到上一版
+              恢复上一版推荐
             </Button>
           </div>
         </div>
@@ -358,9 +377,9 @@ export default function ReleaseSection() {
 
       <ConfirmDialog
         open={confirmRollback}
-        title="回滚到上一版？"
-        body="会把客户端的「当前版本」指回上一个已发布的包。不会删除任何文件，可以再切回来。"
-        confirmLabel="回滚"
+        title="恢复上一版的更新推荐？"
+        body="仅改变更新推荐，已安装新版的设备不会降级。已发布的版本号不能重复使用。"
+        confirmLabel="恢复推荐"
         danger
         busy={rollingBack}
         onConfirm={() => void rollback()}

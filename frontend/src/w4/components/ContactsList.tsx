@@ -14,16 +14,14 @@ import { Search, UserPlus } from "lucide-react";
 
 import type { Route } from "../model";
 import { useApp } from "../store";
-import { Avatar, Icon } from "../ui";
+import { Avatar } from "../ui";
 
 export function ContactsList({
   route,
   navigate,
-  requestsCount,
 }: {
   route: Route;
   navigate: (r: Route) => void;
-  requestsCount: number;
 }) {
   const { friends, messagesOf, typing } = useApp(useShallow((state) => ({ friends: state.friends, messagesOf: state.messagesOf, typing: state.typing })));
   const scrollRef = useScrollMemory<HTMLDivElement>("contacts");
@@ -78,18 +76,6 @@ export function ContactsList({
       </div>
 
       <div className="w4-list-scroll" ref={scrollRef}>
-        {!query ? (
-          <div className="se-shortcut-wrap">
-            <button className="w4-shortcut" onClick={() => navigate({ name: "requests" })}>
-              <span className="w4-shortcut-icon">
-                <UserPlus size={20} strokeWidth={1.9} />
-              </span>
-              <span className="w4-shortcut-label">新的朋友</span>
-              {requestsCount ? <span className="w4-unread">{requestsCount}</span> : null}
-            </button>
-          </div>
-        ) : null}
-
         {groups.map(([letter, list]) => (
           <div key={letter}>
             <div className="w4-group-label">{letter}</div>

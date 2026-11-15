@@ -1,0 +1,30 @@
+{
+  "date": "2026-11-15",
+  "device": { "model": "HONOR MEP-AN00", "android_api": 37, "app_version": "4.4.1/441" },
+  "symptom": "Packaged app startup displays Failed to fetch on the physical phone after the credentialed CORS server fix",
+  "cause": "The connected Wi-Fi provides IPv6 connectivity but no IPv4 address or route. The configured API endpoint resolves only to IPv4, and the server has no global IPv6 address.",
+  "observations": {
+    "wifi_ipv4_address": null,
+    "wifi_ipv4_default_route": false,
+    "wifi_ipv6_connectivity": "HTTPS to www.baidu.com over IPv6 returns 200 with certificate verification enabled",
+    "wifi_ipv4_control": "HTTPS to www.baidu.com forced to IPv4 fails immediately",
+    "wifi_api": "DNS resolves to 47.104.24.236; connection fails immediately with Network is unreachable, before TLS or HTTP",
+    "wifi_dhcp": "Repeated DHCP DISCOVER and DHCP timeout; no IPv4 lease",
+    "wifi_reconnect": "Disabled and re-enabled Wi-Fi; IPv4 address remained absent and the API remained unreachable",
+    "cellular_api": "Same API and installed APK; HTTPS config endpoint returns 200",
+    "cellular_app": "Login screen visible; subsequent cold launch completed successfully",
+    "server": "Nginx listens on IPv4 and IPv6 sockets, but no global IPv6 address or IPv6 default route is configured"
+  },
+  "actions": {
+    "final_phone_network": "Wi-Fi disabled temporarily; cellular enabled and API verified reachable",
+    "app_data_cleared": false,
+    "apk_replaced": false,
+    "source_changed": false,
+    "server_changed": false
+  },
+  "limits": "No verification email sent and no real account login or authenticated bootstrap performed. Earlier emulator CORS validation did not cover this physical network problem.",
+  "permanent_options": [
+    "Restore working IPv4 DHCP on the Wi-Fi router/network",
+    "Provide a public IPv6 API entry point with a domain and valid HTTPS certificate supporting both address families"
+  ]
+}

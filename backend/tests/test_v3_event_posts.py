@@ -171,7 +171,7 @@ def add_event(
     status: str = "completed",
     start_hours_ago: float = 26.0,
     duration_hours: float = 2.0,
-    visibility: str = "private",
+    visibility: str = "public",
     day: str = "",
 ) -> dict:
     start = _now() - timedelta(hours=start_hours_ago)
@@ -267,20 +267,24 @@ class FakeLLM:
         self.calls: list[list[dict]] = []
         self.generations = 0
 
-    async def complete_json(self, messages, *, schema_hint="", temperature=None, max_tokens=None):
+    async def complete_json(self, messages, **kwargs):
         self.calls.append(list(messages))
-        if messages[0]["content"].startswith("Fact editor"):
-            return json.dumps({"content": json.loads(messages[1]["content"])["draft"]})
+        if messages[0]["content"].startswith("Review two candidate"):
+            data = json.loads(messages[1]["content"])
+            candidate = data["candidates"][0]["content"]
+            if "Tokyo" in candidate or "2019" in candidate:
+                return json.dumps({"decision": "skip", "reason": "unsupported place/year"})
+            return json.dumps({"decision": "accept", "candidate_index": 0})
         self.generations += 1
-        text = "\n".join(str(m.get("content") or "") for m in messages)
-        for nickname, reply in self.replies.items():
-            if f"Write as {nickname}" in text or f"You are {nickname}" in text:
-                if isinstance(reply, list):
-                    reply = reply[min(self.generations - 1, len(reply) - 1)]
-                key = "comment" if schema_hint.startswith('{"comment"') else "content"
-                return json.dumps({key: reply}, ensure_ascii=False)
-        key = "comment" if schema_hint.startswith('{"comment"') else "content"
-        return json.dumps({key: self.default}, ensure_ascii=False)
+        data = json.loads(messages[1]["content"])
+        context = data.get("context", data)
+        nickname = (context.get("persona") or {}).get("nickname")
+        reply = self.replies.get(nickname, self.default)
+        if isinstance(reply, list):
+            reply = reply[min(self.generations - 1, len(reply) - 1)]
+        return json.dumps({"decision": "publish", "intent": "share this event",
+                           "candidates": [{"content": reply, "proposed_facts": [], "used_fact_ids": []},
+                                          {"content": reply + " ", "proposed_facts": [], "used_fact_ids": []}]}, ensure_ascii=False)
 
 
 class FailingLLM:
@@ -372,16 +376,12 @@ def test_share_probability_rises_with_disclosure():
     assert all(0.0 <= v <= 1.0 for v in values)
 
 
-def test_share_probability_daily_routine_much_lower_than_achievement():
-    persona = {"id": "p_x"}
+def test_share_probability_follows_personal_interest_instead_of_global_story_tiers():
+    persona = {"id": "p_x", "interests": ["cooking"]}
     traits = {"disclosure": 0.6, "social_distance": 0.6, "warmth": 0.6}
-    daily = share_probability(persona, traits, {"event_type": "daily_routine",
-                                                "visibility": "public"})
     meal = share_probability(persona, traits, {"event_type": "meal", "visibility": "public"})
-    achievement = share_probability(persona, traits, {"event_type": "achievement",
-                                                      "visibility": "public"})
-    assert achievement > daily * 3, (daily, achievement)
-    assert achievement > meal * 2
+    achievement = share_probability(persona, traits, {"event_type": "achievement", "visibility": "public"})
+    assert meal > achievement
 
 
 def test_share_probability_reads_dna_from_persona():
@@ -402,7 +402,7 @@ def test_share_probability_reads_dna_from_persona():
 def test_should_post_is_reproducible_with_seed():
     persona = {"id": "p_emily", "speech_dna": json.dumps(_EMILY_DNA)}
     traits = dna_traits_for(persona)
-    event = {"event_type": "entertainment", "visibility": "private"}
+    event = {"event_type": "entertainment", "visibility": "public"}
 
     def sample() -> list[bool]:
         rng = random.Random(42)
@@ -438,7 +438,7 @@ def test_should_post_soft_suppression_at_half_budget():
     """用掉一半预算后概率 ×0.45：同一 roll 在预算前段通过、后半段被拒。"""
     persona = {"id": "p_emily", "speech_dna": json.dumps(_EMILY_DNA)}
     traits = dna_traits_for(persona)
-    event = {"event_type": "entertainment", "visibility": "private"}
+    event = {"event_type": "entertainment", "visibility": "public"}
     budget = persona_post_budget(traits)
     assert budget == 8
     # roll=0.30：未打折的概率 ~0.45 会通过；×0.45 后 ~0.20 会被拒
@@ -556,7 +556,7 @@ def test_generate_post_is_idempotent(tmp_path):
     assert len(llm.calls) == 2, "首次生成并校验，已有动态时不再调用 LLM"
 
 
-def test_generate_post_force_regenerates_in_place(tmp_path):
+def test_generate_post_force_preserves_published_content(tmp_path):
     db, event = two_participant_scene(tmp_path)
     persona = {"id": "p_emily", "nickname": "Emily", "language": "en",
                "speech_dna": json.dumps(_EMILY_DNA)}
@@ -568,7 +568,7 @@ def test_generate_post_force_regenerates_in_place(tmp_path):
     ))
     assert second["id"] == first["id"], "force 只重写正文，不新增行"
     assert post_count(db) == 1
-    assert second["content"] == "Jazz, again. Still better than expected."
+    assert second["content"] == first["content"]
     assert second["metadata"]["event_title"] == "Jazz at the Blue Note"
 
 
@@ -623,7 +623,7 @@ def test_public_post_keeps_short_native_text_and_paragraphs(tmp_path):
     revised = run(generate_post_for_participant(
         db, FakeLLM({"Emily": multiline}), event, persona, force=True,
     ))
-    assert revised["content"] == multiline
+    assert revised["content"] == short["content"]  # Existing publication is preserved.
 
 
 def test_public_post_rejects_overlong_output_instead_of_cutting_sentence(tmp_path):
@@ -646,7 +646,7 @@ def test_new_event_does_not_repeat_identical_existing_post(tmp_path):
     assert post_count(db) == 1
 
 
-def test_commenter_only_receives_private_facts_if_they_participated():
+def test_public_commenter_never_receives_unpublished_private_facts():
     event = {
         "title": "Jazz", "description": "UNPUBLISHED_PRIVATE_DETAIL",
         "participants": ["p_emily", "p_sophie"], "event_status": "completed",
@@ -659,7 +659,7 @@ def test_commenter_only_receives_private_facts_if_they_participated():
     assert "UNPUBLISHED_PRIVATE_DETAIL" not in outsider[1]["content"]
     assert "NOT a participant" in outsider[1]["content"]
     participant = ep._comment_messages(commenter={"id": "p_sophie"}, **kwargs)
-    assert "UNPUBLISHED_PRIVATE_DETAIL" in participant[1]["content"]
+    assert "UNPUBLISHED_PRIVATE_DETAIL" not in participant[1]["content"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1024,7 +1024,12 @@ def test_run_posts_cycle_marks_evaluated_and_moves_on(tmp_path):
 
     stats = run(run_posts_cycle(db, llm, rng=SequenceRNG([0.0, 0.99, 0.0])))
     assert stats["events"] == 3, stats
-    assert stats["posts"] == 2, stats
+    assert stats["posts"] == 1, stats
+    # The second accepted draft reserves a later slot under the shared 4h gap.
+    assert db.conn.execute("SELECT COUNT(*) FROM post_queue WHERE status='queued'").fetchone()[0] == 1
+    from app.v3 import publisher
+    later=db.conn.execute("SELECT publish_at FROM post_queue WHERE status='queued'").fetchone()[0]
+    publisher.tick(db,now=later)
     with db._lock:  # noqa: SLF001
         rows = db.conn.execute(
             "SELECT source_event_id FROM persona_posts ORDER BY source_event_id"
@@ -1065,7 +1070,11 @@ def test_run_posts_cycle_processes_oldest_first(tmp_path):
     assert [row["source_event_id"] for row in rows] == ["ev_old"], "最老的事件先处理"
 
     second = run(run_posts_cycle(db, llm, max_events=1, rng=AlwaysShareRNG()))
-    assert second["posts"] == 1, "下一轮才轮到最新的事件"
+    assert second["posts"] == 0, "下一轮生成最新事件草稿，统一间隔阻止立即连发"
+    from app.v3 import publisher
+    queued=db.conn.execute("SELECT * FROM post_queue WHERE source_event_id='ev_new'").fetchone()
+    assert queued['status']=='queued'
+    publisher.tick(db,now=queued['publish_at'])
     with db._lock:  # noqa: SLF001
         rows = db.conn.execute(
             "SELECT source_event_id FROM persona_posts ORDER BY source_event_id"
@@ -1209,7 +1218,7 @@ def test_value_tier_mapping():
     assert value_tier(None) == 0
 
 
-def test_value_ordering_prefers_achievement_over_meal(tmp_path):
+def test_event_queue_rotates_by_age_without_global_story_tiers(tmp_path):
     """meal 更早完成，但 achievement 价值更高 → max_events=1 时先处理 achievement。"""
     db = make_db(tmp_path)
     add_persona(db, "p_emily", "Emily", dna=_EMILY_DNA)
@@ -1221,21 +1230,20 @@ def test_value_ordering_prefers_achievement_over_meal(tmp_path):
               start_hours_ago=1, duration_hours=0.5)
 
     rows = ep._completed_event_rows(db, day=None, limit=10)
-    assert [row["id"] for row in rows] == ["ev_ach", "ev_meal"]
+    assert [row["id"] for row in rows] == ["ev_meal", "ev_ach"]
 
-    llm = FakeLLM({"Emily": ["Finished the half marathon.", "A sandwich for lunch."]})
-    stats = run(run_posts_cycle(db, llm, max_events=1, daily_quota=0,
-                                rng=AlwaysShareRNG()))
-    assert stats["posts"] == 1, stats
-    assert [post["source_event_id"] for post in posts_for_event(db, "ev_ach")] == [
-        "ev_ach"
-    ]
-    assert posts_for_event(db, "ev_meal") == [], "高价值事件先占当天名额"
-
-    second = run(run_posts_cycle(db, llm, max_events=1, daily_quota=0,
-                                 rng=AlwaysShareRNG()))
-    assert second["posts"] == 1
+    llm = FakeLLM({"Emily": ["A sandwich for lunch.", "Finished the half marathon."]})
+    stats = run(run_posts_cycle(db, llm, max_events=1, daily_quota=0, rng=AlwaysShareRNG()))
+    assert stats["posts"] == 1
     assert len(posts_for_event(db, "ev_meal")) == 1
+    assert posts_for_event(db, "ev_ach") == []
+    second = run(run_posts_cycle(db, llm, max_events=1, daily_quota=0, rng=AlwaysShareRNG()))
+    assert second["posts"] == 0
+    from app.v3 import publisher
+    queued=db.conn.execute("SELECT * FROM post_queue WHERE source_event_id='ev_ach'").fetchone()
+    assert queued['status']=='queued'
+    publisher.tick(db,now=queued['publish_at'])
+    assert len(posts_for_event(db, "ev_ach")) == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -1297,7 +1305,8 @@ def test_daily_quota_zero_means_unlimited(tmp_path):
     stats = run(run_posts_cycle(db, llm, max_events=4, daily_quota=0,
                                 rng=AlwaysShareRNG()))
     assert stats["daily_quota"] is None
-    assert stats["posts"] == 2, "<=0 = 不限制"
+    assert stats["posts"] == 1, "旧全局配额关闭仍遵守每个角色的共享间隔"
+    assert db.conn.execute("SELECT COUNT(*) FROM post_queue WHERE status='queued'").fetchone()[0] == 1
 
 
 # --------------------------------------------------------------------------- #

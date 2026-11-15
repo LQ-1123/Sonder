@@ -1,0 +1,23 @@
+{
+  "status": "deployed",
+  "fix": "admin-nickname-20261115-005040",
+  "backup": "/root/deploy-backup/admin-nickname-20261115-005040",
+  "files": {
+    "backend/app/admin/api/users.py": "2be9868ec2cf1c6ebd6516ca4104b86307f4dfd1bd5c8422e0d2381388a797c3",
+    "backend/tests/test_admin_users.py": "26918ae043a5a16dc4345e111e9bb2c8aad1185ebf6b4ceec59c630b91e71144"
+  },
+  "validation": {
+    "tests_passed": 94,
+    "regression_before_fix": "3 expected failures: missing profile nickname, stale registration name, nickname search count/pagination",
+    "nickname_before": "",
+    "nickname_after": "Lee",
+    "detail_name_matches": true,
+    "nickname_search_matches": true,
+    "public_https_user_list": "passed",
+    "public_https_nickname_search": "passed",
+    "formal_accounts": 5,
+    "device_key_remains_masked": true,
+    "apk_update_required": false,
+    "profile_data_migration_required": false
+  }
+}

@@ -205,6 +205,8 @@ class LLMClient:
         return self._client
 
     async def _reserve_request(self) -> None:
+        from app.v3.content_budget import reserve
+        await asyncio.to_thread(reserve, 'llm')
         budget = getattr(self, 'usage_budget', None)
         if budget is not None:
             await asyncio.to_thread(budget.reserve, 'llm')

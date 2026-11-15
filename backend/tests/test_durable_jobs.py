@@ -40,6 +40,37 @@ def test_active_calls_block_background_claims(tmp_path):
     assert queue.get(job_id)["status"] == "queued"
 
 
+def test_cancelled_inflight_job_cannot_be_resurrected_by_late_completion(tmp_path):
+    conn=sqlite3.connect(tmp_path/"jobs.sqlite")
+    queue=DurableJobQueue(conn)
+    job_id=queue.enqueue("hold",{},dedupe_key="hold")
+    job,current=queue._claim(now=100)
+    assert queue.cancel(job_id)
+    queue._finish(job,current,RuntimeError("late upstream error with private text"))
+    assert queue.get(job_id)["status"] == "cancelled"
+    assert queue.retry(job_id) is False
+
+
+def test_job_error_does_not_store_provider_or_private_exception_text(tmp_path):
+    conn=sqlite3.connect(tmp_path/"jobs.sqlite")
+    queue=DurableJobQueue(conn)
+    job_id=queue.enqueue("hold",{},dedupe_key="hold")
+    def fail(_):raise RuntimeError("secret-key and private text")
+    queue.run_one({"hold":fail},now=100)
+    assert "secret-key" not in queue.get(job_id)["last_error"]
+    assert queue.retry(job_id)
+
+
+def test_budget_pause_retains_task_without_exhausting_retries(tmp_path):
+    from app.v3.content_budget import BudgetExhausted
+    conn=sqlite3.connect(tmp_path/'jobs.sqlite');queue=DurableJobQueue(conn,max_attempts=1)
+    ident=queue.enqueue('world',{},dedupe_key='world-once')
+    def paused(_):raise BudgetExhausted('llm')
+    queue.run_one({'world':paused},now=100)
+    row=queue.get(ident)
+    assert row['status']=='retry' and row['attempts']==0 and row['run_after']>100
+
+
 def test_async_dispatcher_awaits_handlers_and_yields_to_any_call(tmp_path):
     db = sqlite3.connect(tmp_path / "jobs.sqlite", check_same_thread=False)
     queue = DurableJobQueue(db, lock=threading.RLock())

@@ -1,0 +1,27 @@
+{
+  "audit_date": "2026-11-14",
+  "implementation": "character-quality-1",
+  "prompt_version": "sonder-prompt-3.5.0",
+  "backend_validation": {
+    "passed": 1729,
+    "deselected": 2,
+    "seconds": 52.01,
+    "deselection_reason": "Both failures reproduced against an untouched HEAD backend extracted to a temporary directory",
+    "baseline_failures": [
+      "test_perf_tools.py::test_burst_offers_every_user_at_once_with_bounded_tasks",
+      "test_provider_pool.py::test_periodic_metric_flush_and_shutdown_write_latest_counters"
+    ]
+  },
+  "frontend_typecheck": "passed",
+  "diff_check": "passed",
+  "live_acceptance": {
+    "status": "blocked_model_authentication",
+    "model": "deepseek-flash",
+    "provider_http_status": 401,
+    "human_blind_review": "pending",
+    "naturalness_improvement_claimed": false,
+    "cases_available": {"characters": 6, "chat_turns_per_character": 20, "days": 7, "repeats": 3},
+    "acceptance": "At least 60 valid human blind pairs, 65 percent preference, no major fact or privacy regressions"
+  },
+  "deployed": false
+}

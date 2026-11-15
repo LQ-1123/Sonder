@@ -321,6 +321,16 @@ def test_one_event_two_personas_two_perspectives(db):
     }
     llm = _CountingLLM(payload={"content": ""})
 
+    async def candidate_json(messages, **kwargs):
+        if "Review two candidate" in messages[0]["content"]:
+            return {"decision": "accept", "candidate_index": 0, "issues": []}
+        return {"decision": "publish", "candidates": [
+            {"content": llm.payload["content"], "proposed_facts": []},
+            {"content": llm.payload["content"] + " Still thinking about it.", "proposed_facts": []},
+        ]}
+
+    llm.complete_json = candidate_json
+
     async def fake_generate(event_row):
         out = {"posts": [], "skipped": []}
         for pid in [emily["id"], sophie["id"]]:
@@ -476,13 +486,24 @@ def test_life_facts_are_bounded_and_not_a_data_dump(db):
 # --------------------------------------------------------------------------- #
 # F. 性能 / 成本
 # --------------------------------------------------------------------------- #
-def test_one_turn_is_one_llm_call(db):
+def test_one_chat_turn_generates_candidates_then_reviews_once(db):
     llm = _CountingLLM(reply="Yeah, same here.")
+    responses = iter([
+        {"decision": "reply", "candidates": [{"content": "Yeah, same here.", "proposed_facts": []},
+                                               {"content": "A quiet day.", "proposed_facts": []}]},
+        {"decision": "accept", "candidate_index": 0, "issues": []},
+    ])
+
+    async def json_reply(messages, **kwargs):
+        llm.json_calls += 1
+        return next(responses)
+
+    llm.complete_json = json_reply
     chat = _chat(db, llm)
     friend = _make_friend(db, "Adrian")
     asyncio.run(chat._llm_reply(friend, "how was your day", [], []))
-    assert llm.stream_calls == 1, f"一轮聊天调用了 {llm.stream_calls} 次模型"
-    assert llm.json_calls == 0
+    assert llm.stream_calls == 0
+    assert llm.json_calls == 2
 
 
 def test_feed_refresh_never_calls_llm(db):

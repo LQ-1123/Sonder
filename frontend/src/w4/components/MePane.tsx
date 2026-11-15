@@ -5,19 +5,15 @@ import { useShallow } from "zustand/react/shallow";
 /**
  * 我：自己的资料、练习入口和设置。
  * 顶部是一张安静的身份卡（头像 / 名字 / 在练语言 / 一个编辑入口），
- * 下面按「练习 / 语伴 / 设置」分组排成列表，不用大数字统计面板。
+ * 下面提供表达本与设置入口。
  */
 
 import { useState } from "react";
 import {
-  Bell,
   BookMarked,
   ChevronRight,
-  Info,
-  Palette,
   Pencil,
   ShieldCheck,
-  Users,
 } from "lucide-react";
 
 import { haptic } from "../../theme/haptics";
@@ -48,11 +44,9 @@ const COMMUNICATION_PREFERENCES: Array<{
 ];
 
 export function MePane({ navigate }: { navigate: (r: Route) => void }) {
-  const { profile, friends, requests, expressions, updateProfile, showToast } = useApp(
+  const { profile, expressions, updateProfile, showToast } = useApp(
     useShallow((state) => ({
       profile: state.profile,
-      friends: state.friends,
-      requests: state.requests,
       expressions: state.expressions,
       updateProfile: state.updateProfile,
       showToast: state.showToast,
@@ -140,72 +134,11 @@ export function MePane({ navigate }: { navigate: (r: Route) => void }) {
             </div>
           </section>
 
-          <section className="w4-me-group" aria-label="语伴">
-            <h2 className="w4-me-group-title">语伴</h2>
-            <div className="w4-me-card">
-              <button className="w4-me-row" onClick={() => navigate({ name: "contacts" })}>
-                <span className="w4-me-row-icon">
-                  <Users size={18} strokeWidth={1.8} />
-                </span>
-                <span className="w4-me-row-label">我的语伴</span>
-                <span className="w4-me-row-value">{friends.length} 位</span>
-                <ChevronRight size={16} className="w4-me-row-chevron" />
-              </button>
-              <button className="w4-me-row" onClick={() => navigate({ name: "requests" })}>
-                <span className="w4-me-row-icon">
-                  <Bell size={18} strokeWidth={1.8} />
-                </span>
-                <span className="w4-me-row-label">好友申请</span>
-                <span className="w4-me-row-value">
-                  {requests.length ? `${requests.length} 条待处理` : "暂无"}
-                </span>
-                <ChevronRight size={16} className="w4-me-row-chevron" />
-              </button>
-            </div>
-          </section>
-
           <section className="w4-me-group" aria-label="设置">
-            <h2 className="w4-me-group-title">设置</h2>
             <div className="w4-me-card">
-              <button
-                className="w4-me-row"
-                onClick={() => navigate({ name: "settings", section: "notify" })}
-              >
-                <span className="w4-me-row-icon">
-                  <Bell size={18} strokeWidth={1.8} />
-                </span>
-                <span className="w4-me-row-label">提醒</span>
-                <ChevronRight size={16} className="w4-me-row-chevron" />
-              </button>
-              <button
-                className="w4-me-row"
-                onClick={() => navigate({ name: "settings", section: "appearance" })}
-              >
-                <span className="w4-me-row-icon">
-                  <Palette size={18} strokeWidth={1.8} />
-                </span>
-                <span className="w4-me-row-label">外观与触感</span>
-                <ChevronRight size={16} className="w4-me-row-chevron" />
-              </button>
-              <button
-                className="w4-me-row"
-                onClick={() => navigate({ name: "settings", section: "privacy" })}
-              >
-                <span className="w4-me-row-icon">
-                  <ShieldCheck size={18} strokeWidth={1.8} />
-                </span>
-                <span className="w4-me-row-label">隐私与数据</span>
-                <ChevronRight size={16} className="w4-me-row-chevron" />
-              </button>
-              <button
-                className="w4-me-row"
-                onClick={() => navigate({ name: "settings", section: "about" })}
-              >
-                <span className="w4-me-row-icon">
-                  <Info size={18} strokeWidth={1.8} />
-                </span>
-                <span className="w4-me-row-label">关于 Sonder</span>
-                <span className="w4-me-row-value">4.1.2</span>
+              <button className="w4-me-row" onClick={() => navigate({ name: "settings" })}>
+                <span className="w4-me-row-icon"><ShieldCheck size={18} strokeWidth={1.8} /></span>
+                <span className="w4-me-row-label">设置</span>
                 <ChevronRight size={16} className="w4-me-row-chevron" />
               </button>
             </div>
@@ -228,6 +161,7 @@ export function MePane({ navigate }: { navigate: (r: Route) => void }) {
               interests: patch.interests,
               gender: patch.gender,
               nativeLanguage: patch.nativeLanguage,
+              spokenLanguages: patch.spokenLanguages,
               level: patch.levels[patch.targets[0]] || "能聊几句",
               levels: patch.levels,
               communicationPreference: patch.communicationPreference,
@@ -265,6 +199,7 @@ function EditProfileDialog({
     interests: string[];
     gender: "male" | "female" | "";
     nativeLanguage: string;
+    spokenLanguages: string[];
     levels: Record<string, string>;
     communicationPreference: "natural" | "occasional" | "improve";
   }) => Promise<boolean>;
@@ -280,6 +215,7 @@ function EditProfileDialog({
   const [interestInput, setInterestInput] = useState("");
   const [gender, setGender] = useState<"male" | "female" | "">(profile.gender ?? "");
   const [nativeLanguage, setNativeLanguage] = useState(profile.nativeLanguage ?? "zh");
+  const [spokenLanguages,setSpokenLanguages]=useState<string[]>(profile.spokenLanguages??[]);
   const [levels, setLevels] = useState<Record<string, string>>(profile.levels ?? {});
   const [communicationPreference, setCommunicationPreference] = useState<
     "natural" | "occasional" | "improve"
@@ -319,6 +255,7 @@ function EditProfileDialog({
                   interests,
                   gender,
                   nativeLanguage,
+                  spokenLanguages,
                   levels,
                   communicationPreference,
                 });
@@ -432,7 +369,7 @@ function EditProfileDialog({
           className="w4-input"
           type="date"
           value={birthday}
-          max="2020-12-31"
+          max={new Date().toLocaleDateString("en-CA")}
           onChange={(e) => setBirthday(e.target.value)}
         />
         <div className="w4-field-hint">填了之后，偶遇和自动匹配会优先找年龄相仿的人</div>
@@ -453,7 +390,9 @@ function EditProfileDialog({
         </div>
       </div>
       <div className="w4-field">
-        <div className="w4-field-label">在练</div>
+        <div className="w4-field-label">会说的语言（可选）</div>
+        <div className="w4-chips">{NATIVE_LANGUAGES.map(language=><button key={`spoken-${language.code}`} className={`w4-chip ${spokenLanguages.includes(language.code)?"is-green":""}`} onClick={()=>setSpokenLanguages(values=>values.includes(language.code)?values.filter(value=>value!==language.code):[...values,language.code])}>{language.flag} {language.label}</button>)}</div>
+        <div className="w4-field-label" style={{marginTop:12}}>想练的语言</div>
         <div className="w4-chips">
           {LANGUAGES.map((l) => {
             const on = targets.includes(l.code);

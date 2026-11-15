@@ -16,6 +16,23 @@ from app.providers.pool import PoolError
 router = APIRouter(prefix='/provider-resources')
 
 
+@router.post('/discover-models')
+async def discover_models(request: Request, payload: dict = Body(...)):
+    from app.providers.discovery import models
+    key=str(payload.get('api_key') or '')
+    base=str(payload.get('base_url') or '')
+    if not key and payload.get('resource_id'):
+        try:
+            resource=await run_db_thread(services(request).provider_store.get,str(payload['resource_id']),True)
+            if resource['provider']!='llm':
+                raise ValueError()
+            key=resource.get('api_key','')
+            if not base:base=resource.get('base_url','')
+        except Exception:
+            raise HTTPException(status_code=400,detail='无法读取对应LLM资源') from None
+    return await models(base,key)
+
+
 def services(request):
     value = deps.services(request)
     if not getattr(value, 'provider_pool', None):

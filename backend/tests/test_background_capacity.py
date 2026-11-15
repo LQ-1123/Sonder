@@ -49,7 +49,7 @@ def test_due_slots_do_not_write_unchanged_periodic_jobs(tmp_path):
     for _ in range(10):
         assert slots.enqueue_due(queue, now=1001, day="2026-11-14", rhythm=rhythm) == 0
     assert conn.total_changes == before
-    assert slots.enqueue_due(queue, now=1020, day="2026-11-14", rhythm=rhythm) == 3
+    assert slots.enqueue_due(queue, now=1020, day="2026-11-14", rhythm=rhythm) == 4
     conn.close()
 
 

@@ -189,7 +189,7 @@ def update_status(
     target = str(status or "").strip().lower()
     if target not in STATUSES:
         raise ValueError("非法状态")
-    with db._lock:  # noqa: SLF001
+    with db._lock, db.conn:  # noqa: SLF001
         row = db.conn.execute("SELECT * FROM v3_reports WHERE id=?", (report_id,)).fetchone()
         if row is None:
             raise ValueError("举报不存在")
@@ -201,6 +201,10 @@ def update_status(
             "UPDATE v3_reports SET status=?, resolution=?, handled_by=?, updated_at=? WHERE id=?",
             (target, str(resolution or "")[:DETAIL_MAX], str(handled_by or "")[:64], stamp, report_id),
         )
+        if target in {"resolved", "rejected"}:
+            from app.v3.system_notices import create
+            create(db.conn, row["reporter_user_id"], key="report:"+report_id, title="举报处理结果",
+                   message=str(resolution or "举报已处理，感谢你的反馈。"), reference=report_id)
     return dict_from_row(db, report_id)
 
 

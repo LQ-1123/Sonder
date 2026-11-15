@@ -111,3 +111,17 @@ it("login failure surfaces the server detail", async () => {
   await expect(session.loginEmail("a@example.com", "bad")).rejects.toThrow("邮箱或密码不正确");
   expect(session.readSession()).toBeNull();
 });
+
+it("logout-all preserves the session and reports failure until the server confirms revocation", async () => {
+  const store = memoryStorage();
+  const events: string[] = [];
+  const mockFetch = vi.fn(async () => jsonResponse({ detail: "revocation unavailable" }, 503));
+  vi.stubGlobal("fetch", mockFetch);
+  vi.stubGlobal("window", { fetch: mockFetch, localStorage: store, dispatchEvent: (event: Event) => events.push(event.type) });
+  (await import("./authMode")).configureEmailCodeAuth(false);
+  const session = await import("./session");
+  session.saveSession({ session_token: "still-valid", csrf_token: "csrf", user_id: "owner" });
+  await expect(session.logoutAllSessions()).rejects.toThrow("revocation unavailable");
+  expect(session.readSession()?.token).toBe("still-valid");
+  expect(events).not.toContain(session.AUTH_LOGOUT_EVENT);
+});

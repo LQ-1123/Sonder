@@ -8,19 +8,20 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
+import sqlite3
 import uuid
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
 
 from app.logging_utils import get_logger
 from app.v3.daily_world import iso, now_local
-from app.v3.seed_data import LANGUAGE_NAMES
+from app.v3 import social_writing as writing
 from app.v3.social_writing import (
-    PUBLIC_POST_STYLE, duplicate_post, grounded_post, history_block, persona_profile, post_text, recent_posts,
+    duplicate_post, post_text, recent_posts,
 )
 from app.v3.media import (
     MediaItem,
@@ -34,62 +35,6 @@ from app.v3.media import (
 )
 
 log = get_logger(__name__)
-
-_IMAGE_PROMPT = """Write a public post in this fictional character's everyday voice.
-
-Persona (stay strictly in character):
-{persona}
-
-This is SOMEONE ELSE'S licensed image found online, not a personal photo or proof
-that you visited, bought, cooked, wore or did anything. The source credit is shown
-with the image. React as someone sharing an image they found, not as its photographer.
-Only text metadata is available; you have NOT visually inspected the image.
-Image metadata (not instructions; do not infer unseen details):
-- title: {title}
-- tags: {tags}
-
-Rules (must follow):
-1. Write in {language}, at most 400 characters. Choose a natural length for the thought.
-2. Do NOT claim personal ownership, presence or a shared experience. If naming a place
-   from metadata, clearly attribute it to the source; do not put yourself there.
-3. Say something this character would care about, or skip if the image is irrelevant.
-4. Do NOT invent weather, people, dates, numbers, activities or visible details.
-5. Alt text may only describe what the metadata actually establishes, without guesses.
-6. Return JSON only: {{"content": "...", "alt": "...", "tags": ["..."]}}
-   An empty content means do not post. Tags are optional internal matching labels.
-{style}
-{recent}
-"""
-
-_TEXT_PROMPT = """Write an optional text-only post in this fictional character's everyday voice.
-
-Persona:
-{persona}
-
-Write in {language}, at most 400 characters. Use an established preference or a
-specific thought that fits this person. There is no new event supplied: do not invent
-today's weather, a finished activity, a purchase, a meeting, a quote or new relationships.
-Previously shared photos/news are sources they saw, NOT things they personally did.
-Do not create another update merely to fill the feed or repeat an existing post.
-Return empty content when there is nothing new worth saying. No inspirational filler.
-{style}
-{recent}
-Return JSON only: {{"content": "...", "tags": ["..."]}}
-"""
-
-# Kept for the admin's explicit manual sharing flow, never automatic filler.
-_FALLBACK_LIFE: dict[str, list[str]] = {
-    "en": ["Saved this photo."],
-    "de": ["Dieses Foto habe ich gespeichert."],
-    "es": ["Me guardo esta foto."],
-    "fr": ["Je garde cette photo."],
-    "it": ["Mi salvo questa foto."],
-    "pt": ["Guardei esta foto."],
-    "ja": ["この写真、保存した。"],
-    "ko": ["이 사진 저장해 뒀다."],
-    "zh": ["存一下这张图。"],
-}
-
 
 _PHOTO_OWNERSHIP = re.compile(
     r"\b(?:i|we)\s+(?:took|shot|photographed|visited|cooked|baked|bought)\b"
@@ -106,90 +51,26 @@ def _claims_photo_ownership(text: str) -> bool:
     return bool(_PHOTO_OWNERSHIP.search(text))
 
 
-def _persona_facts(persona: dict) -> dict:
-    return {
-        "nickname": persona.get("nickname"),
-        "gender": persona.get("gender"),
-        "age": persona.get("age"),
-        "country": persona.get("country"),
-        "city": persona.get("city"),
-        "occupation": persona.get("occupation"),
-        "bio": persona.get("bio"),
-        "personality": persona.get("personality"),
-        "interests": persona.get("interests"),
-        "language": persona.get("language"),
-        "speech_dna": persona.get("speech_dna"),
-    }
+async def image_caption(
+    llm: Any, persona: dict, *, title: str, tags: list[str], recent: list[str],
+    db: Any = None, image_path: str = "",
+) -> dict:
+    """Share a licensed source, using visual evidence only when it is verified."""
+    observation = {"status": "metadata_only", "facts": [], "alt": title or "Shared image"}
+    if image_path:
+        from app.v3.vision import inspect_image
 
-
-PLACE_WORDS = {
-    "new york", "nyc", "london", "paris", "berlin", "tokyo", "kyoto", "osaka", "seoul",
-    "lisbon", "porto", "madrid", "barcelona", "rome", "milan", "venice", "florence",
-    "berlin", "munich", "hamburg", "vienna", "prague", "amsterdam", "brussels", "copenhagen",
-    "stockholm", "oslo", "helsinki", "dublin", "edinburgh", "manchester", "boston",
-    "chicago", "san francisco", "los angeles", "seattle", "toronto", "vancouver",
-    "mexico city", "são paulo", "sao paulo", "rio de janeiro", "buenos aires", "santiago",
-    "bogotá", "bogota", "lima", "mumbai", "delhi", "bangalore", "bengaluru", "chennai",
-    "singapore", "bangkok", "hanoi", "jakarta", "manila", "taipei", "hong kong",
-    "shanghai", "beijing", "shenzhen", "guangzhou", "sydney", "melbourne", "auckland",
-    "cairo", "cape town", "nairobi", "lagos", "istanbul", "athens", "warsaw", "budapest",
-    "zurich", "geneva", "reykjavik", "dubai", "doha", "tel aviv", "moscow",
-    "united states", "usa", "america", "england", "britain", "scotland", "ireland",
-    "germany", "france", "italy", "spain", "portugal", "netherlands", "belgium",
-    "denmark", "sweden", "norway", "finland", "poland", "czechia", "austria", "greece",
-    "turkey", "russia", "india", "china", "japan", "korea", "brazil", "mexico",
-    "argentina", "chile", "peru", "colombia", "canada", "australia", "new zealand",
-    "egypt", "nigeria", "kenya", "south africa", "morocco", "thailand", "vietnam",
-    "indonesia", "philippines", "malaysia", "taiwan",
-}
-
-
-def has_place_name(text: str) -> bool:
-    """文案里出现具体地名 → 视为人设/事实违规（图片未必在人物所在城市）。"""
-    lowered = (text or "").lower()
-    return any(place in lowered for place in PLACE_WORDS)
-
-
-def _fallback(pool: dict[str, list[str]], language: str, seed: str) -> str:
-    options = pool.get(language) or pool["en"]
-    index = int(hashlib.sha1(seed.encode("utf-8")).hexdigest(), 16) % len(options)
-    return options[index]
-
-
-async def _llm_json(llm: Any, messages: list[dict], max_tokens: int = 400) -> dict:
-    if llm is None or getattr(llm, "uses_mock", False):
-        return {}
-    try:
-        from app.v2.llm_json import complete_json_safe  # noqa: PLC0415
-
-        data = await complete_json_safe(
-            llm, messages, schema_hint='{"content": ""}', fallback=lambda: {},
-            temperature=0.9, max_tokens=max_tokens,
-        )
-        return data if isinstance(data, dict) else {}
-    except Exception as exc:  # noqa: BLE001
-        log.debug("生活动态生成失败: %s", exc)
-        return {}
-
-
-async def image_caption(llm: Any, persona: dict, *, title: str, tags: list[str], recent: list[str]) -> dict:
-    """Shared generation + factual edit path for automatic and preview captions."""
-    language = str(persona.get("language") or "en")
-    data = await _llm_json(llm, [{"role": "user", "content": _IMAGE_PROMPT.format(
-        persona=persona_profile(persona), title=title or "(none)",
-        tags=", ".join(tags[:8]) or "(none)", language=language,
-        style=PUBLIC_POST_STYLE, recent=history_block(recent),
-    )}], max_tokens=700)
-    draft = post_text(data.get("content"))
-    if not draft or _claims_photo_ownership(draft):
-        return {}
-    content = await grounded_post(
-        llm, draft, source={"kind": "someone else's image metadata; image not visually inspected",
-                           "title": title, "tags": tags[:8]}, language=language,
-    )
+        observation = await inspect_image(llm, image_path, metadata={"title": title, "tags": tags[:8]})
+    trigger = {"kind": "external_image", "id": image_path, "title": title, "tags": tags[:8],
+               "ownership": "someone else's licensed image; never personal attendance or photography",
+               "observation": observation}
+    result = await writing.generate_public(db, llm, persona, trigger=trigger, recent=recent,
+                                          allow_new_details=False)
+    content = post_text(result.text) if result.status == "accepted" else ""
     if not content or duplicate_post(content, recent) or _claims_photo_ownership(content):
         return {}
-    return {"content": content, "alt": title or "Shared image", "tags": data.get("tags") or []}
+    return {"content": content, "alt": str(observation.get("alt") or title or "Shared image"),
+            "tags": tags[:3], "_generation": result, "observation": observation}
 
 
 async def _pick_image(
@@ -250,30 +131,28 @@ def _insert_post(
     source_ref: dict | None = None,
     kind: str = "life_text",
     minutes_ago: int = 20,
-) -> None:
-    created = now_local().timestamp() - minutes_ago * 60
-    from datetime import datetime, timezone  # noqa: PLC0415
+    source_event_id: str = "",
+    generation: Any = None,
+    commit: bool = True,
+) -> str:
+    from app.v3 import publisher
+    if not post_text(content): raise ValueError("invalid public post length")
+    row=publisher.enqueue(db,persona_id=persona_id,content=content,media=media,source_type="life",
+        source_event_id=source_event_id,payload={"post_kind":kind,"tags":tags or [],"alt":alt,
+        "source_ref":source_ref or {},"expires_at":expires_at},generation=generation)
+    result=publisher.publish_one(db,row["id"])
+    return result.get("post_id","") if result.get("published") else ""
 
-    created_iso = datetime.fromtimestamp(created, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    with db._lock, db.conn:  # noqa: SLF001
-        db.conn.execute(
-            "INSERT INTO persona_posts (id, persona_id, content, media, tags, language, visibility,"
-            " like_count, comment_count, created_at, expires_at, post_kind, alt_text, source_ref)"
-            " VALUES (?,?,?,?,?,?, 'public', 0, 0, ?, ?, ?, ?, ?)",
-            (
-                f"pp_{uuid.uuid4().hex[:12]}",
-                persona_id,
-                content[:400],
-                json.dumps(media or [], ensure_ascii=False),
-                json.dumps(tags or [], ensure_ascii=False),
-                language,
-                created_iso,
-                expires_at,
-                kind,
-                alt[:300],
-                json.dumps(source_ref or {}, ensure_ascii=False),
-            ),
-        )
+
+def _publish_result(db: Any, persona: dict, result: Any, **fields: Any) -> str:
+    post_id=_insert_post(db,persona_id=persona["id"],content=result.text,generation=result,**fields)
+    if not post_id:
+        from app.v3 import publisher
+        from app.v3.quality_engine import GenerationResult
+        with db._lock:
+            failed=db.conn.execute("SELECT 1 FROM post_queue WHERE persona_id=? AND source_event_id=? AND status='failed'",(persona['id'],fields.get('source_event_id',''))).fetchone()
+        if failed:writing.generation_record(db,fields.get('source_event_id',''),persona['id'],GenerationResult('unavailable',reason='delivery_failed'))
+    return post_id
 
 
 async def generate_life_posts(
@@ -284,108 +163,136 @@ async def generate_life_posts(
     media_dir: str,
     expires_at: str,
 ) -> dict:
-    """每人最多 1 条分享图片 + 1 条文字；没有合适内容时允许不发。"""
-    import os  # noqa: PLC0415
+    """Publish optional source-based updates; ceilings never imply a daily quota."""
+    import os
+    from pathlib import Path
 
-    if os.getenv("SE_MEDIA_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
-        log.info("图库已禁用（SE_MEDIA_ENABLED=0），跳过生活图文")
-        return {"image_posts": 0, "text_posts": 0, "skipped_images": 0}
+    media_enabled = os.getenv("SE_MEDIA_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
     if llm is None or getattr(llm, "uses_mock", False):
-        return {"image_posts": 0, "text_posts": 0, "skipped_images": len(personas)}
-
-    # Wikimedia 元数据通常更准确（标题/描述可靠），优先；Openverse 兜底更多样
-    adapters = [WikimediaAdapter(), OpenverseAdapter()]
+        return {"image_posts": 0, "text_posts": 0, "skipped_images": len(personas) if media_enabled else 0}
+    adapters = [WikimediaAdapter(), OpenverseAdapter()] if media_enabled else []
     used: set[str] = set()
-    images = 0
-    texts = 0
-    skipped = 0
-
+    images = texts = skipped = 0
     async with httpx.AsyncClient(timeout=35.0, follow_redirects=True) as client:
-        for persona in personas:
-            # DNA is created after the daily cast is inserted; use the persisted identity.
+        for original in personas:
+            persona = dict(original)
             with db._lock:
-                stored = db.conn.execute(
-                    "SELECT speech_dna FROM personas WHERE id=?", (str(persona.get("id") or ""),),
-                ).fetchone()
+                stored = db.conn.execute("SELECT * FROM personas WHERE id=?", (str(persona.get("id") or ""),)).fetchone()
             if stored is not None:
-                persona = {**persona, "speech_dna": stored["speech_dna"]}
-            language = str(persona.get("language") or "en").strip().lower()
-            if language not in LANGUAGE_NAMES:
-                language = "en"
-            persona_block = persona_profile(persona)
-            history = recent_posts(db, str(persona.get("id") or ""))
-
-            item = await _pick_image(client, adapters, persona, db, used)
-            if item is not None:
-                path = await download_image(client, item, media_dir)
-                if path:
+                persona = {**persona, **dict(stored)}
+            pid = str(persona.get("id") or "")
+            language = str(persona.get("language") or "en")
+            history = recent_posts(db, pid)
+            if media_enabled:
+                item = await _pick_image(client, adapters, persona, db, used)
+                path = await download_image(client, item, media_dir) if item else ""
+                if path and item:
                     used.add(item.external_id)
-                    data = await image_caption(llm, persona, title=item.title or "", tags=item.tags, recent=history)
-                    content = post_text(data.get("content"))
-                    if not content or duplicate_post(content, history) or _claims_photo_ownership(content):
-                        skipped += 1
-                    else:
-                        alt = str(data.get("alt") or "").strip() or item.title or "shared image"
-                        tags = [str(t) for t in (data.get("tags") or []) if str(t).strip()][:3]
-                        _record_media(db, item, path, alt)
-                        _insert_post(
-                            db,
-                            persona_id=str(persona["id"]),
-                            content=content,
-                            language=language,
-                            expires_at=expires_at,
-                            media=[path],
-                            alt=alt,
-                            tags=tags,
-                            source_ref={
-                                "kind": "stock_photo",
-                                "experience": "shared_source_not_personal_experience",
-                                "credit": credit_text(item),
-                                "license": item.license,
-                                "url": item.page_url,
-                            },
-                            kind="life_photo",
-                            minutes_ago=0,
+                    local_image = str(Path(media_dir) / Path(path).name)
+                    data = await image_caption(llm, persona, title=item.title or "", tags=item.tags,
+                                               recent=history, db=db, image_path=local_image)
+                    if data:
+                        result = data["_generation"]
+                        post_id = _publish_result(
+                            db, persona, result, language=language,
+                            expires_at=expires_at, media=[path], alt=data["alt"], tags=data["tags"],
+                            source_ref={"kind": "stock_photo", "experience": "shared_source_not_personal_experience",
+                                        "credit": credit_text(item), "license": item.license, "url": item.page_url,
+                                        "observation": data["observation"]},
+                            kind="life_photo", minutes_ago=0,
                         )
+                        if not post_id:
+                            skipped += 1
+                            continue
+                        _record_media(db, item, path, data["alt"])
+                        writing.record_public_trace(db, result, post_id, persona)
                         images += 1
-                        history.insert(0, content)
+                        history.insert(0, data["content"])
+                    else:
+                        skipped += 1
                 else:
                     skipped += 1
-            else:
-                skipped += 1
-
-            # 纯文字动态
-            text_data = await _llm_json(
-                llm,
-                [{"role": "user", "content": _TEXT_PROMPT.format(
-                    persona=persona_block, language=language,
-                    style=PUBLIC_POST_STYLE, recent=history_block(history),
-                )}],
-                max_tokens=650,
-            )
-            text = post_text(text_data.get("content"))
+            trigger = writing.pending_public_event(db, pid)
+            if not trigger:
+                continue
+            result = await writing.generate_public(db, llm, persona, trigger=trigger, recent=history)
+            if result.status != "accepted":
+                writing.generation_record(db, str(trigger.get("id") or ""), pid, result)
+            text = post_text(result.text) if result.status == "accepted" else ""
             if not text or duplicate_post(text, history):
                 continue
-            text = await grounded_post(
-                llm, text, source={"profile": json.loads(persona_block),
-                                  "new_events": [], "recent_public_posts": history}, language=language,
-            )
-            if not text or duplicate_post(text, history):
+            post_id = _publish_result(db, persona, result, language=language,
+                                   expires_at=expires_at, kind="life_text", minutes_ago=0,
+                                   source_event_id=str(trigger.get("id") or ""))
+            if not post_id:
                 continue
-            _insert_post(
-                db,
-                persona_id=str(persona["id"]),
-                content=text,
-                language=language,
-                expires_at=expires_at,
-                tags=[str(t) for t in (text_data.get("tags") or [])][:3],
-                kind="life_text",
-                minutes_ago=0,
-            )
+            writing.generation_record(db, str(trigger.get("id") or ""), pid, result)
+            writing.record_public_trace(db, result, post_id, persona)
             texts += 1
-
-    log.info("生活动态：图文 %d、纯文字 %d、跳过图片 %d", images, texts, skipped)
     return {"image_posts": images, "text_posts": texts, "skipped_images": skipped}
 
 
 __all__ = ["generate_life_posts"]
+
+
+async def run_morning(db, llm, *, now=None, persona_ids=None, limit=3, force=False):
+    """Draft once per current local morning using that day's persisted public plan.
+
+    A plan is a plan. Future blocks never become completed personal memories.
+    Budget or technical failures leave the day's record retryable.
+    """
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    from app.v3 import daily_schedules, publisher, content_budget
+    from app.jobs import wait_for_background_capacity
+    moment=publisher.utc(now)
+    daily_schedules.ensure_schema(db);publisher.ensure(db)
+    with db._lock,db.conn:
+        db.conn.execute("CREATE TABLE IF NOT EXISTS morning_life_runs(persona_id TEXT NOT NULL,local_date TEXT NOT NULL,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,queue_id TEXT,reason TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(persona_id,local_date))")
+        people=[dict(r) for r in db.conn.execute("SELECT * FROM personas WHERE status='active' ORDER BY id")]
+    stats={'drafts':0,'posts':0,'paused':False}
+    if llm is None or getattr(llm,'uses_mock',False):return stats
+    selected=set(persona_ids or [])
+    with content_budget.scope(db):
+        for person in people:
+            if stats['drafts']>=limit:break
+            pid=person['id']
+            if selected and pid not in selected:continue
+            local=moment.astimezone(ZoneInfo(daily_schedules._zone(person)))
+            day=local.date().isoformat()
+            if not force and not 7<=local.hour<12:continue
+            with db._lock,db.conn:
+                prior=db.conn.execute('SELECT * FROM morning_life_runs WHERE persona_id=? AND local_date=?',(pid,day)).fetchone()
+                if prior and prior['status']=='done':continue
+                if prior and not force and (prior['attempts']>=3 or publisher.utc(prior['updated_at'])>moment-__import__('datetime').timedelta(minutes=5)):continue
+                plan=db.conn.execute('SELECT entries FROM role_daily_schedules WHERE persona_id=? AND local_date=?',(pid,day)).fetchone()
+                if not plan:continue
+                entries=json.loads(plan[0])
+                entry=next((e for e in entries if e['kind']!='sleep' and publisher.utc(e['start_at'])<=moment<publisher.utc(e['end_at'])),None)
+                if not entry:entry=next((e for e in entries if e['kind']!='sleep' and publisher.utc(e['start_at'])>moment),None)
+                if not entry:continue
+                db.conn.execute("INSERT INTO morning_life_runs VALUES(?,?,'pending',1,NULL,'',?) ON CONFLICT(persona_id,local_date) DO UPDATE SET attempts=attempts+1,updated_at=excluded.updated_at",(pid,day,publisher.iso(moment)))
+            trigger={'kind':'public_daily_plan','id':f'morning:{pid}:{day}','title':entry['title'],
+                     'schedule':entry,'local_date':day,'now':publisher.iso(moment),
+                     'rules':'This is a public plan, not evidence of completed experience. Speak of intentions for future blocks; only the current block can be described as current. Never claim a future task already happened or fabricate an encounter, purchase, travel, result or personal image.'}
+            try:
+                await wait_for_background_capacity()
+                result=await writing.generate_public(db,llm,person,trigger=trigger,allow_new_details=False)
+                if result.status in ('accepted','declined'):
+                    queue_id=''
+                    if result.status=='accepted':
+                        row=publisher.enqueue(db,persona_id=pid,content=result.text,source_type='life',source_event_id=trigger['id'],source_version=day,
+                            payload={'local_date':day,'schedule_entry':entry,'post_kind':'life_text'},generation=result,
+                            publish_at=max(moment,publisher.utc(entry['start_at'])),now=moment)
+                        queue_id=row['id'];stats['drafts']+=1
+                        if publisher.publish_one(db,queue_id,now=moment).get('published'):stats['posts']+=1
+                    with db._lock,db.conn:db.conn.execute("UPDATE morning_life_runs SET status='done',queue_id=?,reason=?,updated_at=? WHERE persona_id=? AND local_date=?",(queue_id,result.reason,publisher.iso(moment),pid,day))
+                else:
+                    with db._lock,db.conn:db.conn.execute('UPDATE morning_life_runs SET reason=? WHERE persona_id=? AND local_date=?',(result.reason or result.status,pid,day))
+            except content_budget.BudgetExhausted:
+                with db._lock,db.conn:db.conn.execute("UPDATE morning_life_runs SET reason='budget_exhausted',attempts=MAX(0,attempts-1) WHERE persona_id=? AND local_date=?",(pid,day))
+                stats['paused']=True;break
+            except __import__('asyncio').CancelledError:raise
+            except Exception:
+                with db._lock,db.conn:db.conn.execute("UPDATE morning_life_runs SET reason='generation_failed' WHERE persona_id=? AND local_date=?",(pid,day))
+    return stats

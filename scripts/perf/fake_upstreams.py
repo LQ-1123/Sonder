@@ -105,7 +105,20 @@ def build_app(cfg: argparse.Namespace) -> FastAPI:
         text = REPLIES[next(counter) % len(REPLIES)]
         created = int(time.time())
         if not body.get("stream"):
-            # 结构化补全（润色 / 记忆 / 评论）：给一个合法但空的 JSON，后端走各自的兜底
+            # The character pipeline now requires structured candidates and review;
+            # an empty JSON response deliberately fails its quality gate.
+            instructions='\n'.join(str(item.get('content') or '') for item in body.get('messages',[]) if item.get('role')=='system')
+            structured={}
+            if '"candidate_index"' in instructions:
+                structured={'decision':'accept','candidate_index':0,'issues':[],'proposed_facts':[]}
+            elif '"candidates"' in instructions:
+                structured={'decision':'reply','intent':'respond to the latest message','candidates':[
+                    {'content':text,'proposed_facts':[],'used_fact_ids':[]},
+                    {'content':'That sounds like quite a day. Did you get a moment to unwind afterward?','proposed_facts':[],'used_fact_ids':[]}]}
+            elif '"needs_search"' in instructions:
+                structured={'needs_search':False,'public_query':''}
+            elif '"directive"' in instructions:
+                structured={'directive':'Respond briefly to the latest message.','facts':[]}
             enter("llm")
             try:
                 await asyncio.sleep(cfg.llm_json_latency)
@@ -115,7 +128,7 @@ def build_app(cfg: argparse.Namespace) -> FastAPI:
                 "id": "chatcmpl-fake", "object": "chat.completion", "created": created,
                 "model": body.get("model", "fake"),
                 "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": "{}"}}],
+                             "message": {"role": "assistant", "content": json.dumps(structured)}}],
                 "usage": {"prompt_tokens": 0, "completion_tokens": 1, "total_tokens": 1},
             }
 
