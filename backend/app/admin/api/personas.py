@@ -233,16 +233,113 @@ async def workshop_get(request: Request, draft_id: str):
     return {'ok':True,'draft':_workshop_call(request,workshop.get,draft_id)}
 
 
+@router.delete('/workshop/drafts/{draft_id}')
+async def workshop_delete_draft(request:Request,draft_id:str,body:dict=Body(...)):
+    from app.admin import workshop
+    if body.get('confirm')!=draft_id:raise HTTPException(422,'请确认要删除的草稿')
+    request.state.audit_action='workshop.draft.delete';request.state.audit_target=draft_id
+    return _workshop_call(request,workshop.delete_draft,draft_id,body.get('revision'))
+
+
+@router.delete('/workshop/roles/{persona_id}')
+async def workshop_delete_role(request:Request,persona_id:str,body:dict=Body(...)):
+    from app.admin import workshop
+    if body.get('confirm')!=persona_id:raise HTTPException(422,'请确认要删除的角色')
+    database=deps.db(request)
+    if database is None:raise HTTPException(503,'数据库未就绪')
+    try:result=workshop.delete_role(database,persona_id,getattr(request.app.state,'v3',None))
+    except ValueError as exc:
+        if str(exc)=='persona_in_use':raise HTTPException(409,'此角色已关联用户好友，不能直接删除；已有好友关系与聊天记录将保留。') from None
+        raise HTTPException(422,str(exc)) from None
+    request.state.audit_action='workshop.role.delete';request.state.audit_target=persona_id
+    return result
+
+
 @router.put('/workshop/drafts/{draft_id}/steps/{step}')
 async def workshop_step(request: Request, draft_id: str, step: int, body: dict = Body(...)):
     from app.admin import workshop
-    return {'ok':True,'draft':_workshop_call(request,workshop.save_step,draft_id,step,body)}
+    before=_workshop_call(request,workshop.get,draft_id)
+    unchanged=step==3 and before['step']>=4 and before['status']=='draft' and not before['persona_id'] and all(before['payload'].get(key)==body[key] for key in workshop.STEP_FIELDS[3] if key in body)
+    draft=before if unchanged else _workshop_call(request,workshop.save_step,draft_id,step,body)
+    result={'ok':True,'draft':draft}
+    if step==3 and not draft['persona_id']:
+        try:result.update(await _prepare_workshop_schedule(request,draft_id))
+        except HTTPException as exc:
+            # Step3 data is already saved. Report generation separately so the
+            # UI can retry the schedule without pretending the voice save failed.
+            result.update(draft=_workshop_call(request,workshop.get,draft_id),schedule_error=str(exc.detail))
+    return result
+
+
+async def _prepare_workshop_schedule(request,draft_id):
+    import asyncio
+    from app.admin import workshop
+    from app.v3.content_budget import BudgetExhausted
+    database=deps.db(request)
+    if database is None:raise HTTPException(503,'数据库未就绪')
+    slots=getattr(request.app.state,'workshop_schedule_slots',None)
+    if slots is None:request.app.state.workshop_schedule_slots=slots=asyncio.Semaphore(2)
+    try:
+        async with asyncio.timeout(45):
+            async with slots:return await workshop.prepare_schedule(database,draft_id,_llm(request))
+    except BudgetExhausted:raise HTTPException(429,'schedule_budget_exhausted') from None
+    except TimeoutError:raise HTTPException(504,'schedule_generation_timeout') from None
+    except ValueError as exc:raise HTTPException(422,str(exc)) from None
+    except Exception:raise HTTPException(503,'schedule_generation_unavailable') from None
 
 
 @router.post('/workshop/drafts/{draft_id}/preview')
 async def workshop_preview(request: Request, draft_id: str):
+    return {'ok':True,**await _prepare_workshop_schedule(request,draft_id)}
+
+
+@router.post('/workshop/drafts/{draft_id}/suggest')
+async def workshop_suggest(request:Request,draft_id:str,body:dict=Body(default={})):
     from app.admin import workshop
-    return {'ok':True,**_workshop_call(request,workshop.preview,draft_id)}
+    database=deps.db(request)
+    if database is None:raise HTTPException(503,'database_unavailable')
+    try:
+        return {'ok':True,'suggestion':await workshop.suggest(database,draft_id,_llm(request),body)}
+    except ValueError as exc:
+        raise HTTPException(422,detail=str(exc)) from None
+
+
+@router.post('/workshop/drafts/{draft_id}/suggest-identity')
+async def workshop_suggest_identity(request:Request,draft_id:str,body:dict=Body(default={})):
+    import asyncio
+    from app.admin import workshop
+    database=deps.db(request)
+    if database is None:raise HTTPException(503,'database_unavailable')
+    slots=getattr(request.app.state,'workshop_identity_slots',None)
+    if slots is None:request.app.state.workshop_identity_slots=slots=asyncio.Semaphore(2)
+    try:
+        async with asyncio.timeout(35):
+            async with slots:
+                return {'ok':True,'suggestion':await workshop.suggest_identity(database,draft_id,_llm(request),body)}
+    except TimeoutError:raise HTTPException(504,'suggestion_timeout') from None
+    except ValueError as exc:raise HTTPException(422,detail=str(exc)) from None
+
+
+@router.post('/workshop/drafts/{draft_id}/suggest-speech')
+async def workshop_suggest_speech(request:Request,draft_id:str,body:dict=Body(default={})):
+    import asyncio
+    from app.admin import speech_profile
+    from app.v3.content_budget import BudgetExhausted
+    database=deps.db(request)
+    if database is None:raise HTTPException(503,'数据库未就绪')
+    slots=getattr(request.app.state,'workshop_speech_slots',None)
+    if slots is None:request.app.state.workshop_speech_slots=slots=asyncio.Semaphore(2)
+    try:
+        async with asyncio.timeout(40):
+            async with slots:result=await speech_profile.suggest(database,draft_id,_llm(request),body)
+    except BudgetExhausted:raise HTTPException(429,'speech_profile_budget_exhausted') from None
+    except TimeoutError:raise HTTPException(504,'speech_profile_timeout') from None
+    except ValueError as exc:
+        reason=str(exc)
+        status=503 if reason in ('speech_profile_unavailable','speech_profile_schema_unavailable') else 504 if reason=='speech_profile_timeout' else 422
+        raise HTTPException(status,reason) from None
+    request.state.audit_action='workshop.speech.profile';request.state.audit_target=draft_id
+    return {'ok':True,'suggestion':result}
 
 
 @router.post('/workshop/drafts/{draft_id}/verify-voice')
@@ -251,9 +348,29 @@ async def workshop_verify_voice(request: Request, draft_id: str):
     from app.voice.catalog import verify_voice
     draft = _workshop_call(request,workshop.get,draft_id)
     payload = draft['payload']
+    _workshop_call(request,lambda db:workshop.validate_voice_gender(payload))
     provider,ref = ('fish',str(payload['fish_voice_id'])) if payload.get('fish_voice_id') else ('edge',str(payload.get('voice_id') or ''))
     verified = await verify_voice(deps.db(request),provider,ref,language=str(payload.get('language') or 'en'))
     return {'ok':verified,'issues':[] if verified else ['voice_verification_failed']}
+
+
+@router.post('/workshop/drafts/{draft_id}/generate-schedule')
+async def workshop_generate_schedule(request:Request,draft_id:str):
+    import asyncio
+    from app.admin import workshop
+    from app.v3.content_budget import BudgetExhausted
+    database=deps.db(request)
+    if database is None:raise HTTPException(503,'数据库未就绪')
+    slots=getattr(request.app.state,'workshop_schedule_slots',None)
+    if slots is None:request.app.state.workshop_schedule_slots=slots=asyncio.Semaphore(2)
+    try:
+        async with asyncio.timeout(45):
+            async with slots:result=await workshop.generate_schedule(database,draft_id,_llm(request))
+    except BudgetExhausted:raise HTTPException(429,'后台模型额度已用完，保留当前日程，请调整额度或稍后重试。') from None
+    except TimeoutError:raise HTTPException(504,'schedule_generation_timeout') from None
+    except ValueError as exc:raise HTTPException(422,str(exc)) from None
+    request.state.audit_action='workshop.schedule.generate';request.state.audit_target=draft_id
+    return {'ok':True,**result}
 
 
 @router.post('/workshop/drafts/{draft_id}/activate')
@@ -261,6 +378,18 @@ async def workshop_activate(request: Request, draft_id: str):
     from app.admin import workshop
     _studio,_db,service,_store = deps.studio(request)
     return _workshop_call(request,workshop.activate,draft_id,service)
+
+
+@router.get('/workshop/schedules/{persona_id}')
+async def workshop_schedule(request: Request,persona_id: str,day: str | None=None):
+    from app.v3 import daily_schedules
+    return {'ok':True,'schedule':_workshop_call(request,daily_schedules.read,persona_id,day)}
+
+
+@router.put('/workshop/schedules/{persona_id}')
+async def workshop_schedule_edit(request: Request,persona_id: str,body:dict=Body(...)):
+    from app.v3 import daily_schedules
+    return {'ok':True,'schedule':_workshop_call(request,daily_schedules.edit,persona_id,str(body.get('local_date') or ''),body.get('entries'),body.get('revision'))}
 
 
 @router.get("/personas/{persona_id}")
@@ -338,6 +467,8 @@ async def list_voice_pool_models(request: Request, refresh: bool = False) -> dic
         models = await voice_pool.list_all_models(refresh=refresh)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "issues": [f"{type(exc).__name__}: {exc}"], "models": []}
+    assigned=voice_pool._assigned_counts(deps.db(request)) if deps.db(request) is not None else {}
+    models=[{**model,'assigned':int((assigned.get(model['id']) or {}).get('count') or 0)} for model in models]
     return {"ok": True, "models": models, "count": len(models)}
 
 @router.post("/voice-pool/validate")

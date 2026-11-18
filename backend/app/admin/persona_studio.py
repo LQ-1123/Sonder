@@ -22,6 +22,7 @@ import re
 import shutil
 import sqlite3
 import time
+from contextlib import nullcontext
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -262,7 +263,7 @@ def persona_detail(db: Any, persona_id: str) -> dict[str, Any] | None:
 # 写：单角色
 # --------------------------------------------------------------------------- #
 def _sync_friend_rows(
-    db: Any, persona: dict[str, Any], *, sync_reply_language: bool = False
+    db: Any, persona: dict[str, Any], *, sync_reply_language: bool = False, atomic: bool = False
 ) -> int:
     """把 persona 的属性同步到 V2 ``friends`` 行（只更新存在的列）。
 
@@ -303,7 +304,7 @@ def _sync_friend_rows(
     params = [v for _, v in fields] + [persona["id"]]
     updated = 0
     try:
-        with db._lock, db.conn:  # noqa: SLF001
+        with db._lock, (nullcontext() if atomic else db.conn):
             updated += db.conn.execute(
                 f"UPDATE friends SET {assignments} WHERE persona_id=?", params
             ).rowcount
@@ -313,6 +314,7 @@ def _sync_friend_rows(
                 params,
             ).rowcount
     except sqlite3.Error as exc:
+        if atomic:raise
         log.debug("同步 friends 行失败: %s", exc)
         return 0
     return int(updated or 0)

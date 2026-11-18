@@ -547,7 +547,7 @@ export default function VoicesSection() {
 
       <div className="admin-section-head">
         <div>
-          <h1 className="admin-section-title">音色池</h1>
+          <h1 className="admin-section-title">音色库</h1>
           <p className="admin-section-desc">
             捏人时优先从这里挑音色：按语言 + 性别匹配。加入池前会用 Fish 真实合成一句做检测，
             池里的每个音色都能试听。
@@ -624,9 +624,9 @@ export default function VoicesSection() {
           {/* ---------- 手动添加 ---------- */}
           <div className="admin-card">
             <div className="admin-card-head">
-              <h2 className="admin-card-title">手动添加音色</h2>
+              <h2 className="admin-card-title">通过 Fish ID 导入音色</h2>
               <span className="admin-card-sub">
-                输入 Fish 的 reference_id，或素材池里已有的名称
+                填入 reference_id 自动获取资料；名称、语言和性别可在素材池中人工修正
               </span>
             </div>
             <div className="admin-form-grid">
@@ -650,7 +650,7 @@ export default function VoicesSection() {
                   onEnter={submitValidate}
                 />
               </Field>
-              <Field label="名称" htmlFor="vp-name" hint="给这个音色起个名字（可选）">
+              <details><summary>人工添加与资料覆盖</summary><Field label="名称" htmlFor="vp-name" hint="给这个音色起个名字（可选）">
                 <TextInput
                   id="vp-name"
                   value={name}
@@ -674,12 +674,13 @@ export default function VoicesSection() {
                   options={LANGUAGE_OPTIONS}
                 />
               </Field>
+              </details>
             </div>
 
             <div className="admin-row">
-              <Button disabled={metadataBusy||!refId.trim()} onClick={()=>void importId(refId.trim())}>{metadataBusy?"导入中…":"按 Fish ID 自动导入"}</Button>
+              <Button variant="primary" disabled={metadataBusy||!refId.trim()} onClick={()=>void importId(refId.trim())}>{metadataBusy?"导入中…":"导入音色资料"}</Button>
               <Button
-                variant="primary"
+                variant="ghost"
                 loading={validateMutation.isPending}
                 onClick={submitValidate}
               >

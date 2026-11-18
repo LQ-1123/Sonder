@@ -54,6 +54,54 @@ async def test_repair_is_bounded_and_cannot_publish_failed_review():
     assert result.trace["repaired"]
 
 
+@pytest.mark.parametrize("review_decision", ["revise", "accept"])
+async def test_repair_request_has_one_content_contract_through_real_llm_client(monkeypatch, review_decision):
+    """A provider following the first requested JSON shape must return repaired text."""
+    import httpx
+    from openai import AsyncOpenAI
+    from app.config import LLMSettings
+    from app.llm.client import LLMClient
+    from app.providers import runtime
+
+    monkeypatch.setattr(runtime, "get_pool", lambda: None)
+    requests = []
+    data = draft("Hey, I just got promoted.", "Hi, I got a promotion.")
+    for candidate in data["candidates"]:
+        candidate["proposed_facts"] = [{"key": "career", "value": "I just got promoted", "kind": "detail"}]
+
+    def response(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        # Behave like a model complying with the first explicit JSON output
+        # contract. The old repair prompt requested a review decision first.
+        shape = qe.extract_json(body["messages"][0]["content"])
+        if "candidates" in shape:
+            result = data
+        elif "decision" in shape:
+            result = {"decision": review_decision, "candidate_index": 0, "issues": ["unsupported promotion"]}
+        else:
+            assert set(shape) == {"content", "proposed_facts", "used_fact_ids"}
+            result = {"content": "Hey. Good to see you.", "proposed_facts": [], "used_fact_ids": []}
+        return httpx.Response(200, json={"id": "repair-contract", "object": "chat.completion", "created": 0,
+            "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant",
+                "content": json.dumps(result)}, "finish_reason": "stop"}]})
+
+    llm = LLMClient(LLMSettings(base_url="https://fixture.invalid/v1", api_key="offline-fixture", model="fixture"))
+    llm._client = AsyncOpenAI(base_url=llm.cfg.base_url, api_key="offline-fixture",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(response)))
+
+    async def validate(facts, text):
+        return not facts
+
+    try:
+        result = await qe.generate(llm, channel="chat", context={}, language="en", fact_validator=validate)
+        assert result.status == "accepted", result.reason
+        assert result.text == "Hey. Good to see you." and result.proposed_facts == []
+        assert result.trace["repaired"] and len(requests) == result.trace["calls"] == 3
+    finally:
+        await llm.aclose()
+
+
 async def test_memory_rejected_optional_detail_uses_existing_repair_before_delivery(tmp_path):
     from app.v2.db import DB
     from app.v3 import character_memory
@@ -92,6 +140,50 @@ async def test_malformed_reviewer_is_not_approval(response):
 async def test_failure_is_not_a_canned_character_response():
     result = await qe.generate(Scripted(RuntimeError("offline")), channel="chat", context={}, language="en")
     assert result.status == "unavailable" and not result.text
+
+
+async def test_broken_json_is_retryable_without_delivering_unreviewed_text():
+    class BrokenReview(Scripted):
+        async def complete_json(self,messages,**kwargs):
+            if len(self.calls)==1:
+                self.calls.append((messages,kwargs))
+                return '{"decision":"accept",'
+            return await super().complete_json(messages,**kwargs)
+    llm=BrokenReview(draft('Taking a reading break.','A book before dinner.'))
+    result=await qe.generate(llm,channel='post',context={},language='en')
+    assert result.status=='unavailable' and result.reason=='invalid_json'
+    assert not result.text and result.trace['calls']==2
+
+
+@pytest.mark.parametrize('base_url,disable_reasoning', [('https://api.deepseek.com/v1',True),('https://gateway.example.org/v1',False)])
+async def test_json_request_configuration_preserves_global_model_and_other_providers(base_url,disable_reasoning,monkeypatch):
+    import httpx
+    from openai import AsyncOpenAI
+    from app.config import LLMSettings
+    from app.llm.client import LLMClient
+    from app.providers import runtime
+    monkeypatch.setattr(runtime,'get_pool',lambda:None)
+    bodies=[]
+    def response(request):
+        body=json.loads(request.content);bodies.append(body)
+        reasoning_disabled=body.get('thinking')=={'type':'disabled'} and body.get('enable_thinking') is False
+        # Mimic a reasoning model exhausting its bounded JSON output allowance.
+        reply=draft('Taking a reading break.','A book before dinner.') if len(bodies)==1 else {'decision':'accept','candidate_index':0}
+        text='' if disable_reasoning and not reasoning_disabled else json.dumps(reply)
+        return httpx.Response(200,json={'id':'test','object':'chat.completion','created':0,'model':'deepseek-flash',
+            'choices':[{'index':0,'message':{'role':'assistant','content':text},'finish_reason':'stop' if text else 'length'}]})
+    cfg=LLMSettings(base_url=base_url,api_key='offline-fixture',model='deepseek-flash',extra_body={'enable_thinking':True,'custom_option':'keep'})
+    llm=LLMClient(cfg)
+    llm._client=AsyncOpenAI(base_url=base_url,api_key='offline-fixture',http_client=httpx.AsyncClient(transport=httpx.MockTransport(response)))
+    try:
+        result=await qe.generate(llm,channel='post',context={},language='en')
+        assert result.status=='accepted' and result.trace['calls']==2
+        assert cfg.extra_body=={'enable_thinking':True,'custom_option':'keep'}
+        for body in bodies:
+            assert body['custom_option']=='keep'
+            assert body['enable_thinking'] is not disable_reasoning
+            assert body.get('thinking')==({'type':'disabled'} if disable_reasoning else None)
+    finally:await llm.aclose()
 
 
 async def test_cancellation_propagates():

@@ -35,7 +35,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { AdminApiError, apiDelete, apiGet, apiPost, apiPut, withQuery } from "../api";
 import { adminKeys } from "../queryKeys";
-import { DraftGenerator, PublicationControls } from "./PublicationControls";
 import {
   Badge,
   Button,
@@ -576,8 +575,6 @@ export default function PostsSection() {
         <ErrorState title="角色列表不可用" issues={personasQuery.data.issues} />
       ) : null}
 
-      <PublicationControls />
-      <DraftGenerator />
       {/* ================= 待发队列 ================= */}
       {tab === "pending" ? (
         <>

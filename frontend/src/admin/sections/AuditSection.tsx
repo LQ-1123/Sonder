@@ -42,6 +42,9 @@ interface AuditRow {
   action: string;
   target: string;
   summary: string;
+  actor?: string;
+  result?: string;
+  operation?: string;
 }
 
 interface AuditList {
@@ -105,6 +108,9 @@ export default function AuditSection() {
   });
 
   const columns: Column<AuditRow>[] = [
+    { key: "actor", header: "操作者", render: row => <span className="admin-mono">{row.actor || "历史记录"}</span> },
+    { key: "operation", header: "类型", render: row => ({mutation:"变更",probe:"测试",preview:"预览",read:"查看"}[row.operation || "mutation"] || row.operation) },
+    { key: "result", header: "结果", render: row => <Badge tone={row.result === "failed" ? "error" : row.result === "succeeded" ? "success" : undefined}>{row.result === "failed" ? "失败" : row.result === "succeeded" ? "成功" : "历史结果未知"}</Badge> },
     {
       key: "at",
       header: "时间",
@@ -146,8 +152,8 @@ export default function AuditSection() {
     <div className="admin-col" style={{ gap: 16 }}>
       <div className="admin-row" style={{ justifyContent: "space-between" }}>
         <div>
-          <h1 className="admin-h1">操作日志</h1>
-          <p className="admin-sub">最近谁改了什么。摘要只含字段名，不含内容值。</p>
+          <h1 className="admin-section-title">操作日志</h1>
+          <p className="admin-section-desc">按管理会话追踪变更、测试与预览的实际结果。摘要仅记录字段名。</p>
         </div>
         <Button onClick={() => void list.refetch()}>刷新</Button>
       </div>
@@ -185,8 +191,7 @@ export default function AuditSection() {
           <Button onClick={applyTarget}>筛选</Button>
         </div>
         <p className="admin-muted" style={{ fontSize: 12, marginBottom: 0 }}>
-          只记成功的写操作。失败或被拒绝的请求不进这张表——这里回答的是
-          “哪些改动真的生效了”，不是“谁尝试过”。
+          区分实际变更、连接测试与预览，并记录实际结果。共享密码部署按管理会话标识操作者；历史记录的结果可能未知。
         </p>
       </div>
 

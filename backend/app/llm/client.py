@@ -20,6 +20,7 @@ import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Sequence
+from urllib.parse import urlsplit
 
 import openai
 
@@ -205,6 +206,8 @@ class LLMClient:
         return self._client
 
     async def _reserve_request(self) -> None:
+        from app.jobs import wait_for_background_capacity
+        await wait_for_background_capacity()
         from app.v3.content_budget import reserve
         await asyncio.to_thread(reserve, 'llm')
         budget = getattr(self, 'usage_budget', None)
@@ -390,8 +393,16 @@ class LLMClient:
         }
         if timeout_s is not None:
             base_kwargs["timeout"] = timeout_s
-        if getattr(self.cfg, "extra_body", None):
-            base_kwargs["extra_body"] = dict(self.cfg.extra_body)
+        extra_body = dict(getattr(self.cfg, "extra_body", None) or {})
+        if (urlsplit(self.cfg.base_url).hostname or "").lower() == "api.deepseek.com":
+            # JSON work has a bounded output allowance, including the short
+            # reviewer stage. Spend it on the requested JSON, not reasoning.
+            # Merge per request so global chat settings/transports stay intact.
+            extra_body["thinking"] = {"type": "disabled"}
+            if "enable_thinking" in extra_body:
+                extra_body["enable_thinking"] = False
+        if extra_body:
+            base_kwargs["extra_body"] = extra_body
         if getattr(self, '_pool_managed', False) and self.cfg.extra_headers:
             base_kwargs['extra_headers'] = dict(self.cfg.extra_headers)
 
@@ -431,6 +442,8 @@ class LLMClient:
             content = None
         usage = getattr(resp, 'usage', None)
         self._last_pool_usage = usage.model_dump() if hasattr(usage, 'model_dump') else None
+        from app.jobs import check_job_cancelled
+        check_job_cancelled()
         return content or ""
 
     # ---------------- 关闭 ----------------

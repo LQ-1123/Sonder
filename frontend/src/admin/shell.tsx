@@ -1,146 +1,60 @@
 "use client";
-
-/**
- * 管理台外壳：侧栏 + 顶栏 + hash 路由订阅。
- *
- * 侧栏按"四域"分组（用户 / AI 世界 / 捏人 / 系统），总览单独置顶。
- * 未交付的分区标灰而不是隐藏——运营能提前看到全貌，也不会点进空白页。
- */
-
-import { useCallback, useEffect, useState } from "react";
-
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, Users, UserRound, Globe2, Send, AudioLines, KeyRound, Megaphone, Settings, LogOut, ChevronRight, Menu, X } from "lucide-react";
 import type { AdminRoute } from "./router";
-import {
-  ADMIN_NAV,
-  DOMAIN_LABEL,
-  activeNavItem,
-  adminRouteToHash,
-  isImplemented,
-  normalizeAdminHash,
-  parseAdminRoute,
-} from "./router";
+import { ADMIN_NAV, DOMAIN_LABEL, WORKSPACE_NAV, SYSTEM_ADVANCED_NAV, adminRouteToHash, domainOf, normalizeAdminHash, parseAdminRoute } from "./router";
+import { hasUnsavedAdminChanges, navigateAdmin, confirmAdminHistoryNavigation } from "./unsaved";
 import { logout } from "./api";
 
-/**
- * 订阅地址栏 hash，返回当前路由与导航函数。
- * URL 是唯一事实来源：组件只表达"我要去哪"，不直接改 history 语义。
- */
 export function useAdminRoute(): [AdminRoute, (route: AdminRoute) => void] {
-  const [hash, setHash] = useState<string>("");
-
+  const [hash, setHash] = useState("#/overview");
+  const previousHash = useRef("#/overview");
   useEffect(() => {
-    // 首帧统一到规范化 hash（空 hash → #/overview），避免刷新后停在空白。
-    const normalized = normalizeAdminHash(window.location.hash);
-    if (normalized !== window.location.hash) {
-      window.history.replaceState(null, "", normalized);
-    }
-    setHash(normalized);
-    const onHashChange = () => setHash(normalizeAdminHash(window.location.hash));
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    const initial = normalizeAdminHash(window.location.hash);
+    window.history.replaceState(null, "", initial); previousHash.current = initial; setHash(initial);
+    const onHashChange = () => {
+      const next = normalizeAdminHash(window.location.hash);
+      if (next === previousHash.current) return;
+      if (!confirmAdminHistoryNavigation(next)) {
+        window.history.replaceState(null, "", previousHash.current);
+        return;
+      }
+      previousHash.current = next; setHash(next);
+    };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (hasUnsavedAdminChanges()) { event.preventDefault(); event.returnValue = ""; }
+    };
+    window.addEventListener("hashchange", onHashChange); window.addEventListener("beforeunload", onBeforeUnload);
+    return () => { window.removeEventListener("hashchange", onHashChange); window.removeEventListener("beforeunload", onBeforeUnload); };
   }, []);
-
-  const navigate = useCallback((route: AdminRoute) => {
-    const next = adminRouteToHash(route);
-    if (next !== window.location.hash) window.location.hash = next;
-  }, []);
-
+  const navigate = useCallback((route: AdminRoute) => navigateAdmin(adminRouteToHash(route)), []);
   return [parseAdminRoute(hash), navigate];
 }
-
-export function Sidebar({ current }: { current: AdminRoute }) {
-  const active = activeNavItem(current);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-
-  const go = (hash: string) => {
-    window.location.hash = hash;
-  };
-
-  return (
-    <aside className="admin-sidebar">
-      <div className="admin-sidebar-brand">
-        <div>
-          <div className="admin-sidebar-brand-text">Sonder</div>
-          <div className="admin-sidebar-brand-sub">运营控制台</div>
-        </div>
-      </div>
-      <nav className="admin-nav" aria-label="管理台导航">
-        {ADMIN_NAV.map((group) => {
-          const isCollapsed = collapsed[group.domain] === true;
-          /** 总览只有一个入口，不做折叠。 */
-          const collapsible = group.items.length > 1;
-          return (
-            <div key={group.domain}>
-              <div className="admin-nav-group-label">
-                {collapsible ? (
-                  <button
-                    type="button"
-                    className="admin-nav-group-toggle"
-                    onClick={() =>
-                      setCollapsed((state) => ({ ...state, [group.domain]: !isCollapsed }))
-                    }
-                    aria-expanded={!isCollapsed}
-                  >
-                    {isCollapsed ? "▸" : "▾"} {DOMAIN_LABEL[group.domain]}
-                  </button>
-                ) : (
-                  DOMAIN_LABEL[group.domain]
-                )}
-              </div>
-              {isCollapsed
-                ? null
-                : group.items.map((item) => {
-                    const isActive = active === item;
-                    // 以"有没有真实页面"为准，而不是计划里的期数：
-                    // 期数是排期，页面是否存在才是用户能不能点。
-                    const delivered = isImplemented(item.route);
-                    return (
-                      <button
-                        type="button"
-                        key={item.key}
-                        className="admin-nav-item"
-                        aria-current={isActive ? "page" : undefined}
-                        data-coming-soon={delivered ? undefined : "true"}
-                        title={
-                          delivered
-                            ? item.hint
-                            : `${item.hint || ""}（第 ${item.phase} 期上线）`
-                        }
-                        disabled={!delivered}
-                        onClick={() => {
-                          if (delivered) go(adminRouteToHash(item.route));
-                        }}
-                      >
-                        <span>{item.label}</span>
-                        {!delivered ? (
-                          <span className="admin-nav-item-badge">P{item.phase}</span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-            </div>
-          );
-        })}
-      </nav>
-      {/* 侧栏底部不再挂「旧版管理台」入口：第 4 期已删除 page.py 与 /admin/legacy，
-          留一个死链只会让人以为还有回退通道。 */}
-      <div className="admin-sidebar-foot">
-        <span className="admin-muted" style={{ fontSize: 12 }}>
-          Sonder 运营控制台
-        </span>
-      </div>
+const ICONS = { overview: Activity, users: Users, personas: UserRound, world: Globe2, posts: Send, voices: AudioLines, providers: KeyRound, commerce: Megaphone, system: Settings };
+export function Sidebar({ current, detailed = false }: { current: AdminRoute; detailed?: boolean }) {
+  const [opened, setOpened] = useState(false);
+  const domain = domainOf(current);
+  return <>
+    <button className="admin-mobile-menu admin-btn" aria-label={opened ? "关闭导航" : "打开导航"} aria-expanded={opened} onClick={() => setOpened(value => !value)}>{opened ? <X size={20}/> : <Menu size={20}/>}</button>
+    {opened ? <button className="admin-sidebar-scrim" aria-label="关闭导航" onClick={() => setOpened(false)}/> : null}
+    <aside className="admin-sidebar" data-open={opened || undefined}>
+      <a className="admin-sidebar-brand" href="#/overview" onClick={event => { event.preventDefault(); navigateAdmin("#/overview"); }}><span className="admin-brand-mark">s</span><div><div className="admin-sidebar-brand-text">Sonder<span> / admin</span></div><div className="admin-sidebar-brand-sub">运营控制台</div></div></a>
+      <nav className="admin-nav" aria-label="管理台导航">{ADMIN_NAV.map(group => {
+        const entry = group.items[0]; const Icon = ICONS[group.domain];
+        return <div key={group.domain}><a href={adminRouteToHash(entry.route)} className="admin-nav-item" aria-current={domain === group.domain ? "page" : undefined} title={entry.hint} onClick={event => { event.preventDefault(); navigateAdmin(adminRouteToHash(entry.route)); setOpened(false); }}><Icon size={18} strokeWidth={1.7}/><span>{entry.label}</span>{domain === group.domain ? <ChevronRight size={14} className="admin-nav-arrow"/> : null}</a>{detailed ? [...WORKSPACE_NAV[group.domain],...(group.domain === "system" ? SYSTEM_ADVANCED_NAV : [])].map(tool=><a className="admin-nav-item admin-detailed-nav" key={tool.key} href={adminRouteToHash(tool.route)} onClick={event=>{event.preventDefault();navigateAdmin(adminRouteToHash(tool.route));setOpened(false);}}>{tool.label}</a>) : null}</div>;
+      })}</nav>
+      <div className="admin-sidebar-foot"><span className="admin-environment"><i/> 运营工作区</span><button type="button" className="admin-btn" data-variant="ghost" onClick={() => { if (!hasUnsavedAdminChanges() || window.confirm("有未保存的修改，确定退出吗？")) void logout(); }}><LogOut size={15}/>退出管理台</button></div>
     </aside>
-  );
+  </>;
 }
-
+export function WorkspaceNav({ route }: { route: AdminRoute }) {
+  const entries = WORKSPACE_NAV[domainOf(route)];
+  if (!entries.length) return null;
+  return <nav className="admin-workspace-nav" aria-label={`${DOMAIN_LABEL[domainOf(route)]}子导航`}>{entries.map(entry => {
+    const active = route.name === entry.route.name || (route.name === "userDetail" && entry.route.name === "users") || (entry.route.name === "systemAdvanced" && SYSTEM_ADVANCED_NAV.some(item => item.route.name === route.name));
+    return <a href={adminRouteToHash(entry.route)} key={entry.key} aria-current={active ? "page" : undefined} onClick={event => { event.preventDefault(); navigateAdmin(adminRouteToHash(entry.route)); }}>{entry.label}</a>;
+  })}</nav>;
+}
 export function Topbar({ title }: { title: string }) {
-  return (
-    <header className="admin-topbar">
-      <div className="admin-topbar-title">{title}</div>
-      <div className="admin-topbar-spacer" />
-      <button type="button" className="admin-btn" data-variant="ghost" onClick={() => void logout()}>
-        退出
-      </button>
-    </header>
-  );
+  return <header className="admin-topbar"><span className="admin-topbar-breadcrumb">运营控制台</span><ChevronRight size={14}/><div className="admin-topbar-title">{title}</div><div className="admin-topbar-spacer"/><a className="admin-topbar-client" href="/" target="_blank" rel="noreferrer">打开客户端 ↗</a></header>;
 }

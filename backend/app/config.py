@@ -289,7 +289,9 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    s = Settings()
+    # The same opt-out must apply to both python-dotenv and Pydantic's own
+    # dotenv source; otherwise isolated previews can inherit live credentials.
+    s = Settings(_env_file=None) if str(os.getenv("SE_LOAD_DOTENV", "1")).strip().lower() in {"0", "false", "no"} else Settings()
     s.apply_env_overrides()
     s.apply_hf_env()
     os.makedirs(s.data_path, exist_ok=True)

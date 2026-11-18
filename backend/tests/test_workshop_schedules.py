@@ -50,7 +50,7 @@ def test_local_due_dst_and_current_day_only(db):
     plan = schedules.read(db, 'retained', now=now)
     assert plan['current']['kind'] == 'sleep'
     assert plan['planned']
-    assert all(set(e) <= {'kind','title','start_at','end_at','status'} for e in plan['entries'])
+    assert all(set(e) <= {'id','kind','title','start_at','end_at','status'} for e in plan['entries'])
 
 
 def test_started_sleep_preserved_across_midnight_and_restart(db):
@@ -79,6 +79,10 @@ def test_draft_resume_revision_preview_and_idempotent_activation(db):
     assert workshop.get(db, did)['step'] == 4
     with pytest.raises(ValueError, match='preview_required'):
         workshop.activate(db, did)
+    first_preview=workshop.preview(db,did)
+    manual=[dict(entry) for entry in first_preview['schedule']['entries']]
+    manual[2]['title']='Prepare a public art class'
+    workshop.save_step(db,did,4,{'schedule_entries':manual})
     workshop.preview(db, did)
     with pytest.raises(ValueError, match='voice_not_verified'):
         workshop.activate(db, did)
@@ -98,6 +102,43 @@ def test_draft_invalid_identity_and_out_of_order_steps_rejected(db):
         workshop.save_step(db, draft['id'], 1, dict(nickname='X',occupation='Chef',timezone='Mars/Olympus',birthday='2000-01-01',language='en',gender='female'))
 
 
+def test_workshop_suggestion_endpoint_parses_raw_json_without_saving_or_private_fields(db):
+    import json
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.admin.api.personas import router
+    from app.admin import workshop
+    class Planner:
+        async def complete_json(self,messages,**kwargs):
+            public=json.loads(messages[1]['content'])
+            assert public['nickname']=='Mina'
+            assert public['city']=='Kyoto'
+            assert 'secret' not in public and 'fact_sheet' not in public and 'voice_id' not in public
+            return json.dumps({'bio':'An art teacher who collects postcards.','personality':'Patient and curious','interests':['art','postcards'],'voice_id':'injected'})
+    draft=workshop.create(db)
+    workshop.save_step(db,draft['id'],1,dict(nickname='Mina',occupation='Teacher',timezone='Asia/Tokyo',birthday='1997-06-12',language='en',gender='female'))
+    before=workshop.get(db,draft['id'])
+    app=FastAPI();app.include_router(router,prefix='/api/admin')
+    app.state.v2=SimpleNamespace(db=db,engines=SimpleNamespace(llm=Planner()))
+    result=TestClient(app).post(f"/api/admin/workshop/drafts/{draft['id']}/suggest",json={'city':'Kyoto','secret':'private','fact_sheet':{'private':1},'voice_id':'private'})
+    assert result.status_code==200,result.text
+    assert set(result.json()['suggestion'])=={'bio','personality','interests'}
+    after=workshop.get(db,draft['id'])
+    assert after['payload']==before['payload']
+    assert after['revision']==before['revision']
+
+
+def test_workshop_suggestion_rejects_invalid_model_fields(db):
+    from app.admin import workshop
+    draft=workshop.create(db)
+    workshop.save_step(db,draft['id'],1,dict(nickname='Mina',occupation='Teacher',timezone='Asia/Tokyo',birthday='1997-06-12',language='en',gender='female'))
+    class Planner:
+        async def complete_json(self,*a,**k):return '{"bio":"","personality":[],"interests":[42]}'
+    with pytest.raises(ValueError,match='suggestion_invalid'):
+        asyncio.run(workshop.suggest(db,draft['id'],Planner()))
+
+
 def test_llm_customizes_public_plan_and_failure_falls_back(db):
     from app.v3 import daily_schedules as schedules
     role(db, 'one')
@@ -106,7 +147,7 @@ def test_llm_customizes_public_plan_and_failure_falls_back(db):
         async def complete_json(self, messages, **kwargs):
             import json
             supplied = json.loads(messages[1]['content'])
-            assert set(supplied['persona']) == {'id','nickname','occupation','timezone','interests','language','personality'}
+            assert set(supplied['persona']) == {'id','nickname','occupation','timezone','interests','language','personality','city','country','bio','birthday','age'}
             if supplied['persona']['id'] == 'two':
                 raise RuntimeError('offline')
             return {'entries':[{'title':'Public art class'} for entry in supplied['blocks']]}
@@ -165,15 +206,17 @@ def test_timezone_change_never_carries_future_incompatible_sleep(db):
     assert record['timezone'] == 'Asia/Shanghai'
 
 
-def test_timezone_edit_may_shorten_leisure_to_preserve_new_bedtime(db):
+def test_timezone_edit_finishes_current_activity_and_retains_following_sleep(db):
     from app.v3 import daily_schedules as schedules
     role(db,zone='Asia/Shanghai')
     now=datetime(2026,11,16,12,15,tzinfo=timezone.utc)
-    schedules.ensure(db,'retained','2026-11-16',now=now)
+    original=schedules.ensure(db,'retained','2026-11-16',now=now)
+    current=next(e for e in original['entries'] if datetime.fromisoformat(e['start_at'])<=now<datetime.fromisoformat(e['end_at']))
     with db._lock,db.conn:db.conn.execute("UPDATE personas SET timezone='Asia/Tokyo' WHERE id='retained'")
     schedules.ensure(db,'retained','2026-11-16',now=now,replace_future=True)
     bedtime=datetime(2026,11,16,14,45,tzinfo=timezone.utc)
-    assert schedules.get_current(db,'retained',now=bedtime)['kind'] == 'sleep'
+    assert schedules.get_current(db,'retained',now=bedtime)['id']==current['id']
+    assert schedules.get_current(db,'retained',now=datetime.fromisoformat(current['end_at']))['kind']=='sleep'
 
 
 def test_retired_api_creation_rebuild_reroll_delete_are_rejected(db):

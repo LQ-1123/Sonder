@@ -69,7 +69,7 @@ def test_stats_without_ids_never_returns_all_resource_records(admin):
                       'base_url':'https://fake.test/v1','model':'same'})
     result = client.get('/api/admin/provider-resources/stats').json()
     assert result['resources'] == []
-    assert len(result['providers']) == 4
+    assert {row['provider'] for row in result['providers']} == {'llm','fish','deepgram','siliconflow','websearch'}
     assert all(row.get('waiting') == 0 for row in result['providers'])
 
 

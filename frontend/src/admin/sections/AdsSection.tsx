@@ -11,6 +11,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { AdminApiError, apiGet, apiPost, withQuery } from "../api";
+import AdProducts from "./AdProducts";
+import { hasUnsavedAdminChanges } from "../unsaved";
 import {
   Badge,
   Button,
@@ -27,7 +29,7 @@ import {
   ToastStack,
 } from "../ui";
 
-type Tab = "brands" | "campaigns" | "creatives" | "assignments" | "deliveries" | "reports";
+type Tab = "brands" | "campaigns" | "legacy_campaigns" | "creatives" | "assignments" | "deliveries" | "reports";
 
 const TABS = [
   { value: "brands", label: "品牌" },
@@ -49,7 +51,7 @@ interface Brand {
 }
 
 interface Campaign {
-  constraints?: { is_test?: boolean };
+  constraints?: { is_test?: boolean; [key:string]:unknown };
   id: string;
   brand_id: string;
   title: string;
@@ -156,7 +158,7 @@ function AdReports({ campaigns, brands }: { campaigns: Campaign[]; brands: Brand
   }, [campaign, period, channel, start, end, refresh]);
   return <div className="admin-card">
     <h2 className="admin-card-title">广告效果 · 上海时间</h2>
-    <p className="admin-muted">曝光、点击按每次投放去重；点击归属首次曝光日期，跨期点击会更新原曝光批次。关闭和举报保留全部历史。测试活动排除，周一为每周起点。</p>
+    <p className="admin-muted">外链点击率 = 外链点击数 ÷ 可见曝光数。曝光、点击按每次投放去重；点击归属首次曝光日期，跨期点击会更新原曝光批次。测试活动排除，周一为每周起点。</p>
     <div className="admin-row">
       <Field label="产品 / 活动"><Select value={campaign} onChange={setCampaign} options={[{ value: "", label: "全部活动" }, ...campaigns.map((c) => ({ value: c.id, label: c.title }))]} /></Field>
       <Field label="统计粒度"><Select value={period} onChange={setPeriod} options={[{ value: "day", label: "日" }, { value: "week", label: "周" }, { value: "month", label: "月" }, { value: "year", label: "年" }]} /></Field>
@@ -171,8 +173,8 @@ function AdReports({ campaigns, brands }: { campaigns: Campaign[]; brands: Brand
         { key: "campaign", header: "品牌 / 产品活动", render: (row) => { const item = campaigns.find((c) => c.id === row.campaign_id); return <div>{item?.title || row.campaign_id}<div className="admin-muted">{brands.find((b) => b.id === item?.brand_id)?.name}</div></div>; } },
         { key: "delivered", header: "已投放", numeric: true, render: (row) => row.delivered },
         { key: "impressions", header: "曝光", numeric: true, render: (row) => row.impressions },
-        { key: "clicks", header: "点击曝光数", numeric: true, render: (row) => row.clicks },
-        { key: "ctr", header: "点击率", numeric: true, render: (row) => `${(row.ctr * 100).toFixed(2)}%` },
+        { key: "clicks", header: "外链点击数", numeric: true, render: (row) => row.clicks },
+        { key: "ctr", header: "外链点击率", numeric: true, render: (row) => `${(row.ctr * 100).toFixed(2)}%` },
         { key: "closes", header: "关闭", numeric: true, render: (row) => row.closes },
         { key: "reports", header: "举报", numeric: true, render: (row) => row.reports },
       ]} />}
@@ -181,7 +183,7 @@ function AdReports({ campaigns, brands }: { campaigns: Campaign[]; brands: Brand
 
 export default function AdsSection() {
   const { toasts, push } = useToasts();
-  const [tab, setTab] = useState<Tab>("brands");
+  const [tab, setTab] = useState<Tab>("campaigns");
   const [brands, setBrands] = useState<Brand[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [creatives, setCreatives] = useState<Creative[]>([]);
@@ -197,8 +199,8 @@ export default function AdsSection() {
     [campaigns],
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (background = false) => {
+    if (!background) setLoading(true);
     setError("");
     try {
       const [brandRes, campaignRes] = await Promise.all([
@@ -211,7 +213,7 @@ export default function AdsSection() {
     } catch (err) {
       setError(errText(err));
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, []);
 
@@ -295,10 +297,9 @@ export default function AdsSection() {
     <div className="admin-section">
       <header className="admin-section-head">
         <div>
-          <h1 className="admin-section-title">商业运营</h1>
+          <h1 className="admin-section-title">广告管理</h1>
           <p className="admin-section-desc">
-            品牌 → 活动（草稿/审核/启用/暂停）→ 素材审核 → 角色分配 → 投放记录。活动只有「启用 + 有审核素材 +
-            已确认角色」才可能投放；只向已核验成年且开启合作推荐的用户展示。
+            管理产品介绍、推荐文案和角色分配，查看实际投放与点击效果。
           </p>
         </div>
         <Button variant="ghost" onClick={() => void load()} loading={loading}>
@@ -306,7 +307,8 @@ export default function AdsSection() {
         </Button>
       </header>
 
-      <Segmented value={tab} onChange={(value) => setTab(value as Tab)} options={[...TABS]} />
+      <Segmented value={tab} onChange={(value) => {if(!hasUnsavedAdminChanges()||window.confirm("有未保存的修改，确定切换吗？"))setTab(value as Tab);}} options={[{value:"campaigns",label:"产品管理"},{value:"reports",label:"效果报表"},{value:"deliveries",label:"投放记录"}]} />
+      <details className="admin-card"><summary>高级：品牌、活动历史、素材与角色分配</summary><Segmented value={tab} onChange={value=>{if(!hasUnsavedAdminChanges()||window.confirm("有未保存的修改，确定切换吗？"))setTab(value as Tab);}} options={TABS.filter(item=>!["reports","deliveries"].includes(item.value)).map(item=>({...item,label:item.value==="campaigns"?"活动与版本":item.label,value:item.value==="campaigns"?"legacy_campaigns":item.value}))} /></details>
       {tab === "reports" ? <AdReports campaigns={campaigns} brands={brands} /> : null}
 
       {error ? <ErrorState title="加载失败" message={error} onRetry={() => void load()} /> : null}
@@ -317,7 +319,8 @@ export default function AdsSection() {
         <BrandsPanel brands={brands} onChanged={() => void load()} push={push} />
       ) : null}
 
-      {!loading && tab === "campaigns" ? (
+      {!loading && tab === "campaigns" ? <AdProducts brands={brands} products={campaigns} onChanged={()=>void load(true)} onStatus={(product,status)=>void setStatus(product,status)} onPreview={product=>void preview(product)} /> : null}
+      {!loading && (tab as string) === "legacy_campaigns" ? (
         <CampaignsPanel
           brands={brands}
           campaigns={campaigns}

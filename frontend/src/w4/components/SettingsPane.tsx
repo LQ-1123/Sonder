@@ -20,6 +20,7 @@ import type { ThemePreference } from "../../theme/types";
 import type { Route } from "../model";
 import { Segmented, Switch } from "../ui";
 import { AccountSection } from "./AccountSection";
+import { API_ORIGIN } from "../api";
 import { DeleteAccountPane } from "./DeleteAccountPane";
 import { clientBuildVersion } from "../v3/buildVersion";
 import { RecommendAdsSection } from "./RecommendAdsSection";
@@ -34,9 +35,10 @@ import {
 import "../styles/profile.css";
 import "../styles/notifications.css";
 
-type SettingsSectionKey = "account" | "devices" | "notify" | "recommend" | "appearance" | "privacy" | "about";
+type SettingsSectionKey = "account" | "devices" | "notify" | "recommend" | "appearance" | "privacy" | "about" | "reports";
 
 const SECTIONS: ReadonlyArray<{ key: SettingsSectionKey; label: string; icon: ReactNode }> = [
+  {key:'reports',label:'举报处理状态',icon:<ShieldCheck size={18} strokeWidth={1.8}/>},
   { key: "account", label: "账号", icon: <ShieldCheck size={18} strokeWidth={1.8} /> },
   { key: "devices", label: "设备管理", icon: <ShieldCheck size={18} strokeWidth={1.8} /> },
   { key: "notify", label: "提醒", icon: <Bell size={18} strokeWidth={1.8} /> },
@@ -101,6 +103,7 @@ export function SettingsPane({
         {active ? <div className="w4-settings-body">
           <div className="w4-settings-card">
             {active === "account" ? <AccountSection view="account" /> : null}
+            {active === "reports" ? <ReportStatusSection /> : null}
             {active === "devices" ? <AccountSection view="devices" /> : null}
             {active === "notify" ? <NotifySection /> : null}
             {active === "recommend" ? <RecommendAdsSection /> : null}
@@ -115,6 +118,20 @@ export function SettingsPane({
 }
 
 /* ---------------------------------------------------------------- 提醒 */
+
+function ReportStatusSection(){
+  const [items,setItems]=useState<Array<{id:string;status:string;category:string;resolution:string;created_at:string}>>([]);
+  const [error,setError]=useState('');
+  const [loading,setLoading]=useState(true);
+  const load=useCallback(async()=>{
+    setLoading(true);setError('');
+    try { const response=await fetch(`${API_ORIGIN}/api/v3/reports/mine`,{cache:'no-store'});if(!response.ok)throw new Error('举报记录加载失败');setItems((await response.json()).items??[]); }
+    catch(cause){setError(cause instanceof Error?cause.message:'加载失败');}finally{setLoading(false);}
+  },[]);
+  useEffect(()=>{void load();},[load]);
+  const statuses:Record<string,string>={open:'已收到',reviewing:'核查中',resolved:'已处理',rejected:'未发现违规'};
+  return <section aria-label="举报处理状态"><h2>举报处理状态</h2>{loading?<p role="status">正在加载…</p>:null}{error?<p role="alert">{error} <button onClick={()=>void load()}>重试</button></p>:null}{!loading&&!error&&!items.length?<p>你还没有提交过举报。</p>:null}{items.map(item=><article key={item.id} className="w4-settings-card"><strong>{statuses[item.status]??item.status}</strong><p>{new Date(item.created_at).toLocaleString()}</p>{item.resolution?<p>{item.resolution}</p>:<p>处理进展会显示在这里。</p>}</article>)}</section>;
+}
 
 function NotifySection() {
   const preferences = usePreferences((state) => state.value);

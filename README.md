@@ -3,8 +3,8 @@
 > **在线体验：[打开 Sonder](https://47-104-24-236.sslip.io)** · 邮箱验证码登录，新账号需要内测邀请码。
 > **获取内测码：请联系 [yulinsun547@gmail.com](mailto:yulinsun547@gmail.com)**。这是本项目的内测联系邮箱，不代表任何第三方平台或服务商。
 >
-> **Sonder v4.5.0（versionCode450）**：[下载Android APK](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.5.0-450.apk) · [发布说明与SHA-256](docs/releases/v4.5.0.md)。服务器更新渠道已于2026-11-16上线，GitHub发行渠道仍保留v4.4.0。
-> 本版整理客户端入口，加入账号注销与申诉、角色工坊及日程、统一动态队列和运营统计。容量证据及限制见[上游资源池](docs/PROVIDER_POOLS.md)与[容量测试说明](docs/PERFORMANCE_CAPACITY.md)；模拟上游短测不代表真实供应商持续容量或真机验收。
+> **Sonder v4.6.4（versionCode464）**：[下载Android APK](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.6.4-464.apk) · [发布说明与SHA-256](docs/releases/v4.6.4.md)。2026-11-18 更新服务器、Web 和 Android 更新渠道；GitHub 发行渠道仍保留 v4.4.0。
+> 本版修复语音回复改写时的格式冲突，发送失败保留当前页面录音并支持原消息重试，避免上传成功后因刷新失败误报“没发出去”。容量证据及限制见[上游资源池](docs/PROVIDER_POOLS.md)与[容量测试说明](docs/PERFORMANCE_CAPACITY.md)；模拟上游短测不代表真实供应商持续容量或真机验收。
 
 以下品牌截图为历史版本示意，当前界面与登录流程以v4.5.0为准。
 
@@ -19,7 +19,7 @@
 
 - 形态：**Web / PWA / Android APK**
 - 线上体验：<https://47-104-24-236.sslip.io>
-- 当前版本：V3（AI Persona 社交世界）· 后端 FastAPI · 前端 Next.js 静态导出 · Android **4.5.0 / 450**
+- 当前版本：V3（AI Persona 社交世界）· 后端 FastAPI · 前端 Next.js 静态导出 · Android **4.6.4 / 464**
 - 文档：[品牌与客户端说明](docs/BRANDING.md) · [V3 接口与数据模型](docs/V3_API.md) · [V3 验收清单](docs/V3_ACCEPTANCE.md) · [移动端](docs/V3_MOBILE.md) · [本地模式](docs/local-mode.md)
 
 ---

@@ -25,13 +25,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import html
+import json
 import os
 import secrets
 import time
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.routing import APIRoute
 
 from app.admin import audit
 from app.logging_utils import get_logger
@@ -375,6 +377,9 @@ def _audit_after(request: Any, body_keys: list[str]) -> None:
             action=action,
             target=target,
             summary=summary,
+            actor=str(getattr(state, "audit_actor", "legacy")),
+            operation=str(getattr(state, "audit_operation", "mutation")),
+            result=str(getattr(state, "audit_result", "succeeded")),
         )
     except Exception as exc:  # noqa: BLE001 - 审计失败不影响业务结果
         log.debug("操作日志写入失败（忽略）: %s", exc)
@@ -397,6 +402,12 @@ async def require_admin(request: Request) -> AsyncIterator[None]:
       ``audit_action`` 覆盖默认值，或 ``audit_skip = True`` 跳过。
     """
     identity = require_admin_identity(request)
+    # Shared-password deployments have session identities, not named operators.
+    if identity == "loopback":
+        request.state.audit_actor = "local:" + client_host(request)
+    else:
+        value = request.cookies.get(COOKIE_NAME, "") if identity == "cookie" else request.headers.get("X-Admin-Token", "")
+        request.state.audit_actor = identity + ":" + hashlib.sha256(value.encode()).hexdigest()[:12]
     if identity == "cookie":
         # 只有 Cookie 身份需要 CSRF（token / 本机直通豁免）
         check_csrf(request)
@@ -407,12 +418,53 @@ async def require_admin(request: Request) -> AsyncIterator[None]:
         return
 
     body_keys = await _json_body_keys(request)
+    request.state.audit_body_keys = body_keys
     try:
         yield
     except Exception:
         # handler 抛错（校验失败 / 500）不记日志：失败的写操作不该留在操作日志里
         raise
-    _audit_after(request, body_keys)
+    if not getattr(request.state, "audit_managed", False):
+        _audit_after(request, body_keys)
+
+
+class AuditedAdminRoute(APIRoute):
+    """Observe the actual response, including HTTP-200 business failures."""
+
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handle(request: Request):
+            request.state.audit_managed = True
+            tail = request.url.path.rstrip("/").split("/")[-1]
+            request.state.audit_operation = ("preview" if tail in {"preview", "simulate", "rebuild-preview", "product-match", "suggest", "suggest-identity"}
+                else "probe" if tail in {"test", "validate", "verify-voice", "discover-models", "models", "resolve", "preview-models"} else "mutation")
+            try:
+                response = await original(request)
+            except Exception:
+                request.state.audit_result = "failed"
+                if request.method not in SAFE_METHODS and getattr(request.state, "audit_actor", None):
+                    _audit_after(request, getattr(request.state, "audit_body_keys", []))
+                raise
+            failed = response.status_code >= 400
+            body = getattr(response, "body", b"")
+            if body and len(body) < 2_000_000 and "application/json" in response.headers.get("content-type", ""):
+                try:
+                    payload = json.loads(body)
+                    failed = failed or (isinstance(payload, dict) and (payload.get("ok") is False or payload.get("success") is False))
+                except (ValueError, TypeError):
+                    pass
+            request.state.audit_result = "failed" if failed else "succeeded"
+            if request.method not in SAFE_METHODS and getattr(request.state, "audit_actor", None):
+                _audit_after(request, getattr(request.state, "audit_body_keys", []))
+            return response
+        return handle
+
+
+class AuditedAdminRouter(APIRouter):
+    def add_api_route(self, path, endpoint, **kwargs):
+        kwargs["route_class_override"] = AuditedAdminRoute
+        return super().add_api_route(path, endpoint, **kwargs)
 
 
 # --------------------------------------------------------------------------- #

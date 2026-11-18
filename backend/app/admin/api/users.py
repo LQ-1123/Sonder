@@ -387,6 +387,23 @@ async def list_users(
 # --------------------------------------------------------------------------- #
 # 用户详情
 # --------------------------------------------------------------------------- #
+@router.get('/{uid}/memory-projection')
+async def user_memory(request: Request, uid: str) -> dict:
+    from app.v3 import memory_projection
+    from app.admin.audit import write_audit
+    from app.jobs import run_db_thread
+    db=deps.db(request)
+    if db is None:
+        return _DB_NOT_READY
+    items=await run_db_thread(memory_projection.for_user,db,uid)
+    # Reads require an explicit audit: write-only middleware does not cover GET.
+    await run_db_thread(write_audit,db,ip=getattr(request.client,'host',''),
+                        action='users.memory-projection.read',target=uid,
+                        summary=f'Closed vocabulary friend projections accessed; count={len(items)}')
+    return {'ok':True,'items':items,'version':memory_projection.VERSION,
+            'legacy':'unavailable_unknown_provenance'}
+
+
 @router.get("/{uid}")
 async def get_user(request: Request, uid: str) -> dict:
     """用户详情：基础信息 + 画像 + 设备 + 好友 + 自己发过的动态。

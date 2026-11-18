@@ -26,6 +26,31 @@ def source(text="A verified tournament update", stamp="2026-11-15T02:00:00+00:00
     return {"url": "https://example.org/news", "title": "Tournament", "content": text, "published_at": stamp}
 
 
+@pytest.mark.asyncio
+async def test_dedicated_encrypted_search_pool_uses_own_endpoint_and_never_llm_key(db, tmp_path, monkeypatch):
+    from app.providers.store import ProviderStore
+    from app.providers.pool import ProviderPool
+    store = ProviderStore(db,tmp_path)
+    row = store.create({'provider':'websearch','name':'search','api_key':'only-search-secret','model':'tavily','base_url':'https://search.example.org'})
+    store.verification_result(row['id'],row['revision'],True)
+    store.set_provider_enabled('websearch',True)
+    pool = ProviderPool(store)
+    await pool.reload()
+    calls=[]
+    async def fake(url,key,payload,**kwargs):
+        calls.append((url,key,payload))
+        return {'results':[source()]}
+    monkeypatch.setattr(transports,'post_json',fake)
+    model=native_model();model.provider_pool=pool
+    config.save(db, {'enabled':True,'native_protocol':'disabled'})
+    result=await service.search(db,model,'news',scope='world:pool',now='2026-11-15T03:00:00Z')
+    assert result['status']=='ok' and result['provider']=='websearch'
+    assert calls[0][0]=='https://search.example.org/search'
+    assert calls[0][1]=='only-search-secret'
+    assert 'only-search-secret' not in str(result)
+    await pool.aclose()
+
+
 def test_search_key_is_encrypted_and_not_returned(db):
     saved = config.save(db, {"enabled": True, "fallback_key": "private-search-key"})
     assert saved["has_fallback_key"] is True

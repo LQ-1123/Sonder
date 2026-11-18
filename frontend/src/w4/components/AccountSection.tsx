@@ -28,6 +28,12 @@ const cardStyle: React.CSSProperties = {
 };
 
 const buttonStyle: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 6,
+  whiteSpace: "nowrap",
+  flexShrink: 0,
   minHeight: 36,
   padding: "0 14px",
   borderRadius: 10,
@@ -143,10 +149,10 @@ export function AccountSection({ view = "all", onDeleteAccount }: {
           {(identity?.email_verified ?? session?.email_verified) ? " · 邮箱已验证" : " · 邮箱未验证"}
         </p>
         </> : null}
-        {view !== "account" ? <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {view !== "account" ? <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <button type="button" style={buttonStyle} disabled={busy} onClick={() => void signOut(false)}>
-            <LogOut size={14} style={{ verticalAlign: "-2px", marginRight: 6 }} />
-            退出登录
+            <LogOut size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
+            <span>退出登录</span>
           </button>
           <button type="button" style={buttonStyle} disabled={busy} onClick={() => void signOut(true)}>
             退出全部设备

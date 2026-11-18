@@ -49,7 +49,7 @@ def db(tmp_path):
         database.conn.execute('DELETE FROM persona_posts')
         database.conn.execute("UPDATE personas SET timezone='UTC'")
         for row in database.conn.execute('SELECT id FROM personas').fetchall():
-            database.conn.execute('INSERT INTO role_daily_schedules VALUES(?,?,?,?,?,?)',(row[0],now.date().isoformat(),'UTC',entries,'test',now.isoformat()))
+            database.conn.execute('INSERT INTO role_daily_schedules(persona_id,local_date,timezone,entries,source,generated_at) VALUES(?,?,?,?,?,?)',(row[0],now.date().isoformat(),'UTC',entries,'test',now.isoformat()))
     yield database
     database.close()
 

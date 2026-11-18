@@ -31,6 +31,7 @@ interface JobListPayload {
   offset: number;
   limit: number;
 }
+interface JobResult { id: string; status: string; result: { drafts?: number; posts?: number; events?: number; paused?: boolean; outcomes?: Array<{persona_id: string; event_id?: string; status: string; reason: string}> } }
 
 const STATUS_TONE: Record<string, "success" | "error" | "warn" | "info" | undefined> = {
   done: "success",
@@ -51,6 +52,7 @@ const KIND_LABEL: Record<string, string> = {
   audio_warm: "音频预热",
   cleanup: "清理",
   event_posts: "事件动态",
+  world_collect: "世界事件采集",
   call_memory: "通话记忆",
   followups: "追问",
   followup: "跟进消息",
@@ -65,6 +67,7 @@ const KIND_HINT: Record<string, string> = {
   audio_warm: "为最新动态预合成语音",
   cleanup: "清理过期动态、音频与图库",
   event_posts: "让角色对已发生事件发动态",
+  world_collect: "按照采集计划获取现实事件与配图",
   call_memory: "通话结束后写入记忆",
   followups: "安排与投递跟进消息",
   followup: "单条跟进消息投递",
@@ -85,6 +88,7 @@ export default function JobsSection() {
   const { toasts, push } = useToasts();
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [offset, setOffset] = useState(0);
+  const [result, setResult] = useState<JobResult | null>(null);
   const limit = 40;
 
   const listQuery = useQuery({
@@ -122,6 +126,10 @@ export default function JobsSection() {
     try{const result=await apiPost<{ok:boolean}>(`/api/admin/jobs/${id}/${action}`);if(!result.ok)throw new Error("任务状态已变更，请刷新");await listQuery.refetch();push(action==="cancel"?"已取消任务，正在执行的请求结束后停止后续阶段":"已重新排队");}
     catch(cause){push(String(cause),"error");}
   };
+  const showResult = async (id: string) => {
+    try { setResult(await apiGet<JobResult>(`/api/admin/jobs/${encodeURIComponent(id)}/result`)); }
+    catch (cause) { push(String(cause), "error"); }
+  };
 
   return (
     <section className="admin-section">
@@ -140,6 +148,7 @@ export default function JobsSection() {
         </div>
       </div>
 
+      {result ? <section className="admin-card"><div className="admin-card-head"><h2 className="admin-card-title">生成结果</h2><span className="admin-card-sub">{result.status} · 草稿 {result.result.drafts || 0} · 已发 {result.result.posts || 0}</span><div className="admin-section-actions"><Button size="sm" onClick={()=>void showResult(result.id)}>刷新</Button><Button size="sm" onClick={()=>setResult(null)}>关闭</Button></div></div>{result.result.paused ? <p role="status">达到后台预算，剩余内容稍后重试。</p> : null}<Table rows={result.result.outcomes || []} rowKey={(row)=>`${row.persona_id}:${row.event_id || ""}:${row.status}`} columns={[{key:"persona",header:"角色",render:row=>row.persona_id},{key:"status",header:"结果",render:row=><Badge>{row.status}</Badge>},{key:"reason",header:"原因",render:row=>row.reason || "—"}]} empty={<div className="admin-table-empty">任务尚未生成结果，或这是未保存结果的历史任务。</div>}/></section> : null}
       <div className="admin-card">
         <div className="admin-card-head">
           <h2 className="admin-card-title">立即执行</h2>
@@ -198,7 +207,7 @@ export default function JobsSection() {
         <>
           <Table<JobRow>
             columns={[
-              {key:"actions",header:"操作",render:row=><div className="admin-row">{["queued","retry","running"].includes(row.status)?<Button size="sm" onClick={()=>void changeJob(row.id,"cancel")}>取消</Button>:null}{["failed","retry"].includes(row.status)?<Button size="sm" onClick={()=>void changeJob(row.id,"retry")}>重试</Button>:null}</div>},
+              {key:"actions",header:"操作",render:row=><div className="admin-row">{["queued","retry","running"].includes(row.status)?<Button size="sm" onClick={()=>void changeJob(row.id,"cancel")}>取消</Button>:null}{["failed","retry"].includes(row.status)?<Button size="sm" onClick={()=>void changeJob(row.id,"retry")}>重试</Button>:null}{row.kind==="content_generate" ? <Button size="sm" onClick={()=>void showResult(row.id)}>结果</Button> : null}</div>},
               {
                 key: "kind",
                 header: "任务类型",

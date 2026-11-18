@@ -92,6 +92,8 @@ def reserve(db, day, limit):
 
 
 async def search(db, llm, query, *, scope, now=None, starts_at=None, ends_at=None, force=False):
+    from app.jobs import check_job_cancelled, JobCancelled
+    check_job_cancelled()
     moment = utc(now)
     empty = {"status": "disabled", "sources": [], "provider": "", "fetched_at": iso(moment), "cached": False}
     from app.v3.account_deletion import search_scope_deleted
@@ -137,7 +139,8 @@ async def search(db, llm, query, *, scope, now=None, starts_at=None, ends_at=Non
                 return dict(empty, status="budget_exhausted")
             # Search time is one total deadline, not one full timeout per retry.
             bounded_query=f"{query}\nOnly information publicly available as of {iso(moment)}."
-            for name in ("native", "tavily"):
+            dedicated = transports.search_pool(llm)
+            for name in (("websearch",) if dedicated else ("native", "tavily")):
                 if await asyncio.to_thread(search_scope_deleted,db,scope):return dict(empty,status='account_deleted')
                 if name == "tavily" and not settings.get("fallback_key"): continue
                 if name == "native" and not transports.has_native(llm,settings): continue
@@ -148,16 +151,20 @@ async def search(db, llm, query, *, scope, now=None, starts_at=None, ends_at=Non
                     async with asyncio.timeout(timeout):
                         from app.v3.content_budget import reserve as reserve_content
                         await asyncio.to_thread(reserve_content, "search")
-                        if name == "native":
+                        if name == 'websearch':
+                            rows = await transports.pooled_search(llm,bounded_query,timeout=timeout,max_results=settings['max_results'],
+                                starts_at=iso(start) if start else None, ends_at=iso(min(moment,end)) if end else iso(moment))
+                        elif name == "native":
                             rows = await transports.native_search(llm, bounded_query, protocol=settings["native_protocol"], timeout=timeout)
                         else:
                             rows = await transports.fallback_search(bounded_query, key=settings["fallback_key"], timeout=timeout,
                                 max_results=settings["max_results"], starts_at=iso(start) if start else None,
                                 ends_at=iso(min(moment, end)) if end else iso(moment))
+                    check_job_cancelled()
                     sources = clean_sources(rows, moment, settings["max_results"])
                     if sources: provider = name; break
                 except __import__('app.v3.content_budget',fromlist=['BudgetExhausted']).BudgetExhausted: raise
-                except asyncio.CancelledError: raise
+                except (asyncio.CancelledError,JobCancelled): raise
                 except Exception:
                     failures.append(name)  # Never persist upstream bodies or secret keys.
         finally:
@@ -168,6 +175,7 @@ async def search(db, llm, query, *, scope, now=None, starts_at=None, ends_at=Non
             return dict(empty, status="unavailable" if failures else "no_evidence")
         result = {"status": "ok", "sources": sources, "provider": provider, "fetched_at": iso(moment), "cached": False}
         def persist():
+            check_job_cancelled()
             with db._lock, db.conn:
                 if search_scope_deleted(db,scope):return False
                 db.conn.execute("INSERT OR REPLACE INTO web_search_cache VALUES(?,?,?,?,?)",

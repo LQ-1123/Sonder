@@ -430,9 +430,9 @@ class V3Service:
         params: list[Any] = [persona_id, _iso(_now_local())]
         if cursor:
             ts, _, cid = str(cursor).partition("|")
-            sql += " AND (created_at < ? OR (created_at = ? AND id < ?))"
+            sql += " AND (julianday(COALESCE(NULLIF(published_at,''),created_at)) < julianday(?) OR (julianday(COALESCE(NULLIF(published_at,''),created_at)) = julianday(?) AND id < ?))"
             params += [ts, ts, cid]
-        sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+        sql += " ORDER BY julianday(COALESCE(NULLIF(published_at,''),created_at)) DESC, id DESC LIMIT ?"
         # 多取 1 条用于判断「是否还有下一页」，避免最后一页返回非空 cursor
         params.append(limit + 1)
         with self.lock:
@@ -498,7 +498,7 @@ class V3Service:
             "content_hash": content_hash,
             "speech_version": speech_version,
             "visibility": "public",
-            "created_at": row["created_at"],
+            "created_at": (row['published_at'] if 'published_at' in row.keys() else '') or row['created_at'],
             # 事件驱动动态：可追溯到来源 life event（前端不展示内部 ID，仅做关联）
             "source_event_id": (row["source_event_id"] if "source_event_id" in row.keys() else "") or "",
             "post_type": (row["post_type"] if "post_type" in row.keys() else "") or "",
@@ -742,7 +742,7 @@ class V3Service:
         return details
 
     def feed(self, user_id: str | None = None, *, cursor: str | None = None, limit: int = FEED_PAGE) -> dict:
-        """个性化推荐流：快照游标分页（详见 :mod:`app.v3.recommend`）。
+        """按实际发布时间倒序的信息流，使用快照游标稳定分页。
 
         - 无 cursor / cursor 非法 / 快照过期 → 新建快照（**不报错**，对老客户端也安全）；
         - 有 cursor → 按 ``snap:<id>:<offset>`` 读同一份快照，翻页顺序稳定、不重不漏；
@@ -928,6 +928,9 @@ class V3Service:
             )
         from app.v3 import engagement
         engagement.record_action(self.db, user_id, "comment", cid)
+        from app.v3.automatic_moderation import enqueue
+        enqueue(self.db,user_id,'comment',cid,text,
+                context={'messages':[{'role':'assistant','content':str(post['content'])[:1500]}]})
         return {"id": cid, "post_id": post_id, "content": text, "created_at": _iso()}
 
     # ------------------------------------------------------------------ #

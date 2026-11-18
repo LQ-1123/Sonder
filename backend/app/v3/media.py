@@ -211,6 +211,80 @@ class OpenverseAdapter:
         return items
 
 
+class WebSearchImageAdapter:
+    """Dedicated encrypted search credentials; unlicensed search hits are unusable."""
+    name = 'websearch'
+
+    def __init__(self, db, llm):
+        self.db, self.llm = db, llm
+
+    async def search(self, client, query, limit=6):
+        from app.websearch import transports, config
+        from app.websearch.service import public_url
+        from app.v3.content_budget import reserve
+        policy = config.load(self.db)
+        if not policy['enabled']: return []
+        if transports.search_pool(self.llm) is None: return []
+        reserve('search')
+        rows = await transports.pooled_search(self.llm,query,timeout=policy['timeout_seconds'],max_results=limit,images=True)
+        items=[]
+        for row in rows if isinstance(rows,list) else []:
+            if not isinstance(row,dict): continue
+            licence=str(row.get('license') or '').strip()
+            normalized=licence.lower().replace('-',' ')
+            if normalized not in {'cc0','pdm','public domain','cc by','cc by sa','by','by sa'}: continue
+            url=public_url(row.get('url'));page=public_url(row.get('source_url') or row.get('page_url'))
+            if not url or not page: continue
+            items.append(MediaItem('websearch:'+hashlib.sha256(url.encode()).hexdigest()[:20],'WebSearch',
+                str(row.get('description') or row.get('title') or '')[:250],license=licence,author=str(row.get('author') or '')[:250],
+                page_url=page,image_url=url,thumb_url=url))
+        return items[:limit]
+
+
+async def resolve_world_media(db, llm, event, media_dir):
+    """Resolve before generation; failure leaves an honest manual-media queue state."""
+    from app.v3.life_posts import _record_media
+    from app.v3 import world_events, content_budget
+    from app.jobs import check_job_cancelled, JobCancelled
+    import json
+    if event.get('media'): return event['media']
+    query=' '.join([event['title'],*(event.get('tags') or [])])[:300]
+    async with httpx.AsyncClient(timeout=20,follow_redirects=False) as client:
+        adapters=(WikimediaAdapter(),OpenverseAdapter()) if (event.get('snapshot') or {}).get('provider')=='free_news' else (WebSearchImageAdapter(db,llm),WikimediaAdapter(),OpenverseAdapter())
+        for adapter in adapters:
+            try:
+                rows=await adapter.search(client,query,limit=4)
+                check_job_cancelled()
+                for item in rows:
+                    if not relevant_to_query(item,query): continue
+                    path=await download_image(client,item,media_dir)
+                    check_job_cancelled()
+                    if not path: continue
+                    _record_media(db,item,path,event['title'])
+                    with db._lock,db.conn:
+                        changed=db.conn.execute('UPDATE world_events SET media=? WHERE id=? AND revision=?',
+                            (json.dumps([path]),event['id'],event['revision'])).rowcount
+                    return [path] if changed else []
+            except (content_budget.BudgetExhausted,JobCancelled): raise
+            except Exception:
+                continue
+    return []
+
+
+async def resolve_life_media(db,llm,persona,media_dir):
+    from app.v3.life_posts import _pick_image, _record_media
+    from app.jobs import check_job_cancelled
+    async with httpx.AsyncClient(timeout=20,follow_redirects=False) as client:
+        item=await _pick_image(client,[WebSearchImageAdapter(db,llm),WikimediaAdapter(),OpenverseAdapter()],persona,db,set())
+        check_job_cancelled()
+        if not item:return [],{}
+        path=await download_image(client,item,media_dir)
+        check_job_cancelled()
+        if not path:return [],{}
+        _record_media(db,item,path,item.title)
+        return [path],{'kind':'stock_photo','experience':'shared_source_not_personal_experience','credit':credit_text(item),'license':item.license,'url':item.page_url}
+
+
 class WikimediaAdapter:
     name = "wikimedia"
     endpoint = "https://commons.wikimedia.org/w/api.php"

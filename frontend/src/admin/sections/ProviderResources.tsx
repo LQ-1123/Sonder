@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useAdminUnsavedChanges } from "../unsaved";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut, withQuery } from "../api";
@@ -71,6 +72,7 @@ function ResourceEditor({ provider, initial, defaults, quotaGroups, routeGroups,
   const [models,setModels]=useState<string[]>([]);
   const [discovering,setDiscovering]=useState(false);
   const [discoveryMessage,setDiscoveryMessage]=useState("");
+  useAdminUnsavedChanges(JSON.stringify(draft)!==JSON.stringify(savedResource?resourceDraft(savedResource):defaultResourceDraft(provider,defaults)));
   const change = (key: keyof ResourceDraft, value: string) => setDraft((current) => ({ ...current, [key]: value }));
   const selectedQuota = quotaGroups.find((group) => group.id === draft.quota_group_id);
   const discover=async()=>{
@@ -191,14 +193,16 @@ function GroupEditor({ kind, initial, provider, onClose, onSaved }: {
   </Drawer>;
 }
 
-export default function ProviderResources({ defaults = {}, onModesChange }: {
+export default function ProviderResources({ defaults = {}, onModesChange, service }: {
   defaults?: Partial<Record<ResourceProvider, Partial<ResourceDraft>>>;
   onModesChange: (modes: ProviderModes) => void;
+  service?: ResourceProvider;
 }) {
   const queryClient = useQueryClient();
   const visible = usePageVisible();
   const { toasts, push } = useToasts();
-  const [provider, setProvider] = useState<ResourceProvider | "">("fish");
+  const [provider, setProvider] = useState<ResourceProvider | "">(service || "fish");
+  useEffect(() => { if(service) {setProvider(service);setPage(1);setRoute("");} }, [service]);
   const [status, setStatus] = useState("");
   const [route, setRoute] = useState("");
   const [page, setPage] = useState(1);
@@ -255,7 +259,7 @@ export default function ProviderResources({ defaults = {}, onModesChange }: {
   return <div className="admin-col" style={{ gap: 20 }}>
     <ToastStack toasts={toasts} />
     <div className="admin-form-grid">
-      {PROVIDERS.map((key) => {
+      {(service ? [service] : PROVIDERS).map((key) => {
         const runtime = stats.data?.providers[key];
         const enabled = runtime?.enabled;
         return <div className="admin-card" key={key}>
@@ -263,7 +267,7 @@ export default function ProviderResources({ defaults = {}, onModesChange }: {
           <p className="admin-muted">使用中 {display(runtime?.active ?? runtime?.in_flight ?? runtime?.inflight)} · 等待 {display(runtime?.waiting ?? runtime?.queued)}</p>
           <div className="admin-row">
             <Button variant="primary" onClick={() => setEditor({ provider: key })} disabled={groups.isPending || groups.isError}>＋ 添加</Button>
-            <Button onClick={() => filterProvider(key)}>查看资源</Button>
+            {!service ? <Button onClick={() => filterProvider(key)}>查看资源</Button> : null}
             <Button size="sm" disabled={enabled === undefined || Boolean(busy)} onClick={() => { setActionError(""); setModeTarget({ provider: key, enabled: !enabled }); }}>{enabled === true ? "回退旧配置" : "启用资源池"}</Button>
           </div>
         </div>;
@@ -273,7 +277,7 @@ export default function ProviderResources({ defaults = {}, onModesChange }: {
       <div className="admin-card-head"><h2 className="admin-card-title">密钥资源</h2><Button onClick={refresh} disabled={list.isFetching}>刷新</Button></div>
       <p className="admin-muted">资源只显示脱敏指纹。已验证资源才可启用；暂停或删除后停止接收新请求，正在执行的请求会先排空。统计每 5 秒更新当前页，切到后台后暂停。</p>
       <div className="admin-form-grid" style={{ marginBottom: 16 }}>
-        <Field label="提供方" htmlFor="pool-provider-filter"><Select id="pool-provider-filter" value={provider} onChange={filterProvider} options={[{ value: "", label: "全部提供方" }, ...PROVIDERS.map((key) => ({ value: key, label: PROVIDER_LABELS[key] }))]} /></Field>
+        {!service ? <Field label="提供方" htmlFor="pool-provider-filter"><Select id="pool-provider-filter" value={provider} onChange={filterProvider} options={[{ value: "", label: "全部提供方" }, ...PROVIDERS.map((key) => ({ value: key, label: PROVIDER_LABELS[key] }))]} /></Field> : null}
         <Field label="状态" htmlFor="pool-status-filter"><Select id="pool-status-filter" value={status} onChange={(value) => { setStatus(value); setPage(1); }} options={[{ value: "", label: "全部状态" }, ...["active", "pending", "disabled", "cooldown", "exhausted", "draining"].map((key) => ({ value: key, label: STATE_LABELS[key] }))]} /></Field>
         <Field label="路由组" htmlFor="pool-route-filter"><Select id="pool-route-filter" value={route} onChange={(value) => { setRoute(value); setPage(1); }} options={[{ value: "", label: "全部路由组" }, ...routes.filter((group) => !provider || group.provider === provider).map((group) => ({ value: group.id, label: `${group.name}${group.model ? ` · ${group.model}` : ""}` }))]} /></Field>
       </div>
@@ -285,13 +289,14 @@ export default function ProviderResources({ defaults = {}, onModesChange }: {
           { key: "route", header: "模型 / 端点", render: (resource) => <><div>{resource.model}</div><div className="admin-muted" style={{ overflowWrap: "anywhere", maxWidth: 240 }}>{resource.base_url}</div><div className="admin-muted">{routes.find((group) => group.id === resource.route_group_id)?.name ?? "路由组"} · 修订 {resource.revision}</div></> },
           { key: "state", header: "状态", render: (resource) => {
             const live = liveResource(resource, stats.data?.resources[resource.id] ?? resource.runtime);
-            return <><Badge tone={live.state === "active" && live.enabled ? "success" : live.state === "pending" ? "warn" : undefined}>{stateLabel(live)}</Badge>{!live.enabled && live.state !== "paused" ? <div className="admin-muted">已停用</div> : null}{live.last_error ? <div className="admin-field-error" style={{ maxWidth: 240, overflowWrap: "anywhere" }}>{live.last_error}</div> : null}</>;
+            return <><Badge tone={live.last_error || ["cooldown","exhausted"].includes(live.state) ? "error" : live.state === "active" && live.enabled ? "success" : live.state === "pending" ? "warn" : undefined}>{stateLabel(live)}</Badge>{!live.enabled && live.state !== "paused" ? <div className="admin-muted">已停用</div> : null}{live.last_error ? <div className="admin-field-error" style={{ maxWidth: 240, overflowWrap: "anywhere" }}>{live.last_error}</div> : null}</>;
           } },
-          { key: "quota", header: "共享配额", render: (resource) => <><div>{quotas.find((group) => group.id === resource.quota_group_id)?.name ?? "独立配额组"}</div><div className="admin-muted">并发 {resource.concurrency_limit ?? "—"} · RPM {cap(resource.rpm_limit)} · TPM {cap(resource.tpm_limit)}</div><div className="admin-muted">日 {cap(resource.daily_limit)} / 月 {cap(resource.monthly_limit)}</div><div className="admin-muted">余额 {resource.balance_source === "manual" ? `${resource.balance_value ?? "—"}（手工）` : "未知"}</div></> },
+          { key: "quota", header: "共享账号", render: (resource) => <><div>{quotas.find((group) => group.id === resource.quota_group_id)?.name ?? "独立配额组"}</div><details><summary className="admin-muted">查看限额</summary><div className="admin-muted">并发 {resource.concurrency_limit ?? "—"} · RPM {cap(resource.rpm_limit)} · TPM {cap(resource.tpm_limit)}</div><div className="admin-muted">日 {cap(resource.daily_limit)} / 月 {cap(resource.monthly_limit)}</div><div className="admin-muted">余额 {resource.balance_source === "manual" ? `${resource.balance_value ?? "—"}（手工）` : "未知"}</div></details></> },
           { key: "runtime", header: "运行情况", render: (resource) => {
             const runtime = stats.data?.resources[resource.id] ?? resource.runtime;
-            const active=Number(runtime?.active ?? runtime?.in_flight ?? runtime?.inflight ?? 0);const limit=Number(resource.concurrency_limit||1);
-            return <><div>使用中 {display(runtime?.active ?? runtime?.in_flight ?? runtime?.inflight)}</div><progress aria-label={`${resource.name}负载`} value={active} max={Math.max(1,limit)} style={{width:"100%",accentColor:resource.last_error?"#c33":"var(--admin-primary)"}}/><div className="admin-muted">冷却 {display(runtime?.cooldown_seconds ?? runtime?.cooldown_remaining ?? runtime?.cooldown_s)} 秒</div><div className="admin-muted">耗时均值 {display(runtime?.ewma_seconds)} 秒</div><div className="admin-muted">完成 {display(runtime?.completed)} · 失败 {display(runtime?.failures)}</div><div className="admin-muted">组今日请求 {display(runtime?.daily_requests)} · 本月 {display(runtime?.monthly_requests)}</div></>;
+            const active=Number(runtime?.quota_group_active ?? 0);const limit=Number(runtime?.quota_group_limit ?? resource.concurrency_limit ?? 1);
+            const live=liveResource(resource,runtime);
+            return <><div>共享账号使用中 {active} / {limit}</div><progress aria-label={`${resource.name}共享账号负载`} value={active} max={Math.max(1,limit)} style={{width:"100%",accentColor:live.last_error?"#c33":"var(--admin-primary)"}}/><div className="admin-muted">此密钥使用中 {display(runtime?.active)} · 冷却 {display(runtime?.cooldown_seconds)} 秒</div><div className="admin-muted">耗时均值 {display(runtime?.ewma_seconds)} 秒</div><div className="admin-muted">完成 {display(runtime?.completed)} · 失败 {display(runtime?.failures)}</div><div className="admin-muted">组今日请求 {display(runtime?.daily_requests)} · 本月 {display(runtime?.monthly_requests)}</div></>;
           } },
           { key: "actions", header: "操作", render: (resource) => <div className="admin-row" style={{ minWidth: 170 }}>
             <Button size="sm" disabled={Boolean(busy)} onClick={() => setEditor({ provider: resource.provider, resource })}>编辑</Button>

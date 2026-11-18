@@ -499,11 +499,11 @@ function poolToForm(item: EventPoolItem): PoolForm {
 /* 分区                                                                        */
 /* -------------------------------------------------------------------------- */
 
-export default function EventsSection() {
+export default function EventsSection({ legacy = false }: { legacy?: boolean }) {
   const queryClient = useQueryClient();
   const { toasts, push } = useToasts();
 
-  const [tab, setTab] = useState<SectionTab>("world");
+  const [tab, setTab] = useState<SectionTab>(legacy ? "persona" : "world");
 
   /* ------------------------------ 角色事件 ------------------------------ */
 
@@ -889,7 +889,7 @@ export default function EventsSection() {
 
       <div className="admin-section-head">
         <div>
-          <h1 className="admin-section-title">事件</h1>
+          <h1 className="admin-section-title">{legacy ? "历史事件工具" : "事件"}</h1>
           <p className="admin-section-desc">
             世界事件会按主题匹配角色，形成知情记忆，并在指定时间段内获取现实进展。
             角色事件保留个人经历；旧公共事件池保留历史领取记录。
@@ -914,7 +914,7 @@ export default function EventsSection() {
           value={tab}
           onChange={setTab}
           options={[
-            { value: "world", label: "世界事件" },
+            ...(legacy ? [] : [{ value: "world" as const, label: "世界事件" }]),
             { value: "persona", label: "角色事件" },
             { value: "pool", label: "旧公共事件池" },
           ]}

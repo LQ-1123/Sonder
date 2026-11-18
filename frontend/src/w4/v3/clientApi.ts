@@ -20,6 +20,9 @@ export interface CallTicket {
   expires_in: number;
 }
 
+export interface SleepState { state: "awake" | "waiting_sleep"; next_wake_at: string | null; wake_until: string | null }
+export const sleepHeaders = { "X-Chat-Protocol": "sleep-v1" };
+
 export interface ClientPreferences {
   messages: boolean;
   interactions: boolean;
@@ -31,7 +34,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try { response = await fetch(`${API_ORIGIN}${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
+    headers: { "Content-Type": "application/json", ...sleepHeaders, ...init?.headers },
     cache: "no-store",
     signal: init?.signal ?? AbortSignal.timeout(15_000),
   }); } catch { throw new Error("连接未完成，请检查网络后重试。"); }
@@ -44,6 +47,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const clientApi = {
+  notificationCount: () => request<{unread:number}>("/api/v3/client/notification-count"),
+  notifications: () => request<{items:Array<{id:string;type:string;payload:Record<string,unknown>;is_read:boolean;created_at:string}>;unread:number}>("/api/v3/client/notifications"),
+  readNotifications: () => request<void>("/api/v3/client/notifications/read",{method:"POST"}),
+  sleepStatus: (friendId: string) => request<SleepState>(`/api/v2/friends/${encodeURIComponent(friendId)}/status`),
+  wakeFriend: (friendId: string) => request<SleepState>(`/api/v2/friends/${encodeURIComponent(friendId)}/wake`, { method: "POST", signal: AbortSignal.timeout(120_000) }),
   telemetry: (value: { device_id: string; platform: string; app_version: string; notification_permission: string }) =>
     request<void>("/api/v3/client/telemetry", { method: "POST", body: JSON.stringify(value) }),
   reading: (session_id: string, active: boolean) => request<{ qualified: boolean; day: string }>("/api/v3/client/engagement/feed", {
@@ -62,10 +70,11 @@ export const clientApi = {
       `/api/v2/friends/${encodeURIComponent(friendId)}/messages${q}`,
     );
   },
-  createCall: (friendId: string, requestId: string) =>
+  createCall: (friendId: string, requestId: string, wakeAndCall = false) =>
     request<CallTicket>("/api/v3/calls", {
       method: "POST",
-      body: JSON.stringify({ friend_id: friendId, request_id: requestId }),
+      signal: AbortSignal.timeout(120_000),
+      body: JSON.stringify({ friend_id: friendId, request_id: requestId, wake_and_call: wakeAndCall }),
     }),
   refreshCallTicket: (callId: string, signal?: AbortSignal) =>
     request<CallTicket>(`/api/v3/calls/${encodeURIComponent(callId)}/ticket`, { method: "POST", signal }),

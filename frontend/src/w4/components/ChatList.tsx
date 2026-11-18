@@ -45,7 +45,7 @@ export function ChatList({
       const msgs = messagesOf(f.id);
       const last = msgs[msgs.length - 1];
       return { friend: f, last, at: last ? last.time : "" };
-    });
+    }).filter(row => Boolean(row.last));
     withTime.sort((a, b) => new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime());
     if (!query.trim()) return withTime;
     const q = query.trim().toLowerCase();

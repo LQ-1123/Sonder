@@ -7,6 +7,36 @@ import pytest
 
 
 @pytest.mark.asyncio
+async def test_pooled_deepseek_json_uses_leased_endpoint_and_preserves_shared_settings(tmp_path,monkeypatch):
+    from app.v2.db import DB
+    from app.config import LLMSettings
+    from app.llm.client import LLMClient
+    from app.providers.store import ProviderStore
+    from app.providers.pool import ProviderPool
+    from app.providers.runtime import bind_pool,unbind_pool
+    db=DB(str(tmp_path/'deepseek-json.db'));db.init()
+    store=ProviderStore(db,tmp_path)
+    resource=store.create({'provider':'llm','name':'test','api_key':'offline-fixture','base_url':'https://api.deepseek.com/v1','model':'same'})
+    store.verification_result(resource['id'],resource['revision'],True)
+    pool=ProviderPool(store);await pool.reload();bind_pool(pool)
+    bodies=[]
+    def client_for(self):
+        async def create(**kwargs):
+            bodies.append(kwargs)
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok":true}'))])
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(LLMClient,'_ensure_client',client_for)
+    llm=LLMClient(LLMSettings(api_key='',model='same',base_url='https://other.example.org/v1',extra_body={'enable_thinking':True}))
+    try:
+        assert await llm.complete_json([{'role':'user','content':'JSON only'}])=='{"ok":true}'
+        assert bodies[0]['extra_body']=={'enable_thinking':False,'thinking':{'type':'disabled'}}
+        assert llm.cfg.extra_body=={'enable_thinking':True}
+        cached=next(iter(pool._clients.values())).value
+        assert cached.cfg.extra_body=={'enable_thinking':True}
+    finally:await pool.aclose();unbind_pool(pool);db.close()
+
+
+@pytest.mark.asyncio
 async def test_pool_only_llm_uses_exact_model_and_shared_transport_cache(tmp_path, monkeypatch):
     from app.v2.db import DB
     from app.config import LLMSettings

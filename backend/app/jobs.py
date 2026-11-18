@@ -15,6 +15,17 @@ from typing import Any, Callable
 
 
 _background_busy: ContextVar[Callable[[], bool] | None] = ContextVar("background_busy", default=None)
+_job_is_current: ContextVar[Callable[[], bool] | None] = ContextVar("job_is_current", default=None)
+
+
+class JobCancelled(RuntimeError):
+    """The current durable claim was cancelled or superseded."""
+
+
+def check_job_cancelled() -> None:
+    check = _job_is_current.get()
+    if check is not None and not check():
+        raise JobCancelled("job_cancelled")
 
 
 @contextlib.contextmanager
@@ -29,9 +40,12 @@ def background_scope(busy: Callable[[], bool]):
 
 async def wait_for_background_capacity() -> None:
     """Pause before claiming provider slots, without cancelling paid requests."""
+    check_job_cancelled()
     busy = _background_busy.get()
     while busy is not None and busy():
+        check_job_cancelled()
         await asyncio.sleep(0.1)
+    check_job_cancelled()
 
 
 def background_is_busy() -> bool:
@@ -49,7 +63,7 @@ async def run_db_thread(function, *args, **kwargs):
         raise
 
 
-PERIODIC_JOB_KINDS = ("life_events", "event_posts", "voice_readiness", "audio_warm",
+PERIODIC_JOB_KINDS = ("life_events", "event_posts", "world_collect", "voice_readiness", "audio_warm",
                       "cleanup", "persona_dna", "followups")
 
 
@@ -76,7 +90,38 @@ class DurableJobQueue:
         )
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_background_jobs_done "
                           "ON background_jobs(updated_at) WHERE status='done'")
+        if "result" not in {row[1] for row in self.conn.execute("PRAGMA table_info(background_jobs)")}:
+            self.conn.execute("ALTER TABLE background_jobs ADD COLUMN result TEXT NOT NULL DEFAULT '{}' ")
         self.conn.commit()
+
+    def get_result(self, job_id: str) -> dict[str, Any]:
+        with self.lock:
+            row = self.conn.execute("SELECT result FROM background_jobs WHERE id=?", (job_id,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    @staticmethod
+    def _public_result(result: Any) -> dict[str, Any]:
+        """Only public generation counters/outcomes; no arbitrary handler output."""
+        if not isinstance(result, dict):
+            return {}
+        import re
+        output = {key: result[key] for key in ("drafts", "posts", "events", "paused", "skipped", "failed", "new_events", "images", "missing_images", "source_images")
+                  if type(result.get(key)) in (int, bool)}
+        if result.get('status') in {'done','pending','failed','paused','skipped'}:output['status']=result['status']
+        if result.get('reason') in {'','budget_exhausted','no_new_events','no_evidence','search_disabled','search_configuration',
+                'search_unavailable','model_unavailable','daily_quota','auto_disabled','not_due','already_completed','already_running',
+                'retry_later','retry_limit','malformed_extraction','collection_failed','feeds_unavailable'}:output['reason']=result['reason']
+        outcomes = []
+        candidates = result.get("outcomes", result.get("items", []))
+        for item in candidates[:100] if isinstance(candidates, list) else []:
+            if not isinstance(item, dict): continue
+            safe = {}
+            for key in ("persona_id", "event_id", "status", "reason", "queue_id"):
+                value = str(item.get(key, ""))[:120]
+                safe[key] = value if re.fullmatch(r"[A-Za-z0-9_.:/-]*", value) else "see_content_queue"
+            outcomes.append(safe)
+        if outcomes: output["outcomes"] = outcomes
+        return output
 
     def enqueue(
         self, kind: str, payload: dict[str, Any], *, dedupe_key: str,
@@ -159,7 +204,7 @@ class DurableJobQueue:
             self.conn.commit()
         return job, current
 
-    def _finish(self, job: dict[str, Any], current: float, error: Exception | None = None) -> None:
+    def _finish(self, job: dict[str, Any], current: float, error: Exception | None = None, result: Any = None) -> None:
         with self.lock:
             existing=self.conn.execute("SELECT status,attempts FROM background_jobs WHERE id=?",(job["id"],)).fetchone()
             if not existing or existing[0]!='running' or int(existing[1])!=int(job["attempts"]):
@@ -188,8 +233,8 @@ class DurableJobQueue:
                 )
             else:
                 self.conn.execute(
-                    "UPDATE background_jobs SET status='done',lease_until=0,last_error='',updated_at=? WHERE id=?",
-                    (current, job["id"]),
+                    "UPDATE background_jobs SET status='done',lease_until=0,last_error='',updated_at=?,result=? WHERE id=?",
+                    (current, json.dumps(self._public_result(result)) if job["kind"] == "content_generate" else "{}", job["id"]),
                 )
             self.conn.commit()
 
@@ -197,6 +242,11 @@ class DurableJobQueue:
         with self.lock,self.conn:
             return bool(self.conn.execute("UPDATE background_jobs SET status='cancelled',lease_until=0,updated_at=? "
                                           "WHERE id=? AND status IN ('queued','retry','running')",(time.time(),job_id)).rowcount)
+
+    def _claim_is_current(self, job: dict[str, Any]) -> bool:
+        with self.lock:
+            row = self.conn.execute("SELECT status,attempts FROM background_jobs WHERE id=?", (job["id"],)).fetchone()
+            return bool(row and row[0] == "running" and int(row[1]) == int(job["attempts"]))
 
     def retry(self,job_id: str) -> bool:
         with self.lock,self.conn:
@@ -221,25 +271,30 @@ class DurableJobQueue:
         if claimed is None:
             return False
         job, current = claimed
+        token = _job_is_current.set(lambda: self._claim_is_current(job))
         try:
+            check_job_cancelled()
             handler = handlers.get(str(job["kind"]))
             if handler is None:
                 raise KeyError(f"No handler registered for job kind {job['kind']}")
             result = handler(json.loads(job["payload"]))
             if inspect.isawaitable(result):
-                await result
+                result = await result
+            check_job_cancelled()
         except asyncio.CancelledError:
             await self._finish_async(job, current, RuntimeError("maintenance_interrupted"))
             raise
         except Exception as exc:
             await self._finish_async(job, current, exc)
         else:
-            await self._finish_async(job, current)
+            await self._finish_async(job, current, result=result)
+        finally:
+            _job_is_current.reset(token)
         return True
 
     async def _finish_async(self, job: dict[str, Any], current: float,
-                            error: Exception | None = None) -> None:
-        task = asyncio.create_task(asyncio.to_thread(self._finish, job, current, error))
+                            error: Exception | None = None, result: Any = None) -> None:
+        task = asyncio.create_task(asyncio.to_thread(self._finish, job, current, error, result))
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -268,7 +323,7 @@ class DurableJobQueue:
         except Exception as exc:
             self._finish(job, current, exc)
         else:
-            self._finish(job, current)
+            self._finish(job, current, result=result)
         return True
 
 

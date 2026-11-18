@@ -305,14 +305,25 @@ def test_recent_behaviors_are_persisted_and_capped(db):
 # --------------------------------------------------------------------------- #
 # C/D. 事件 → 动态 → 聊天
 # --------------------------------------------------------------------------- #
-def test_one_event_two_personas_two_perspectives(db):
+def test_one_event_two_personas_two_perspectives(db, monkeypatch):
+    # This verifies two perspectives, independent of the participants' current
+    # local sleep windows and seed posts consuming today's publication slots.
+    from app.v3 import publisher
+    from zoneinfo import ZoneInfo
+    moment = datetime(2026, 11, 16, 12, tzinfo=timezone.utc)
+    original_utc = publisher.utc
+    monkeypatch.setattr(publisher, 'utc', lambda value=None: moment if value is None else original_utc(value))
+    monkeypatch.setattr(publisher, 'zone_for', lambda database, pid: ZoneInfo('UTC'))
     emily = _persona_by_nickname(db, "Camila")
     sophie = _persona_by_nickname(db, "Annika")
+    with db._lock, db.conn:
+        db.conn.execute('DELETE FROM persona_posts WHERE persona_id IN (?,?)', (emily['id'], sophie['id']))
     event = _add_event(
         db,
         emily,
         participants=[emily["id"], sophie["id"]],
         title="Jazz bar with Sophie",
+        start_time=_iso(moment-timedelta(hours=4)),end_time=_iso(moment-timedelta(hours=2)),
     )
 
     contents = {

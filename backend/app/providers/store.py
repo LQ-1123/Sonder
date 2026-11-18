@@ -19,11 +19,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .crypto import CredentialCipher
 
-PROVIDERS = frozenset(('fish', 'deepgram', 'llm', 'siliconflow'))
+PROVIDERS = frozenset(('fish', 'deepgram', 'llm', 'siliconflow', 'websearch'))
 STATES = frozenset(('pending', 'active', 'cooldown', 'exhausted', 'disabled', 'draining'))
 LIMITS = ('concurrency_limit', 'rpm_limit', 'tpm_limit', 'daily_limit', 'monthly_limit')
 DEFAULT_URLS = {'fish': 'https://api.fish.audio', 'deepgram': 'https://api.deepgram.com',
-                'llm': 'https://api.openai.com/v1', 'siliconflow': 'https://api.siliconflow.cn/v1'}
+                'llm': 'https://api.openai.com/v1', 'siliconflow': 'https://api.siliconflow.cn/v1', 'websearch':'https://api.tavily.com'}
 
 
 class StoreError(ValueError):

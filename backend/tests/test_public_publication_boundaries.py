@@ -28,7 +28,7 @@ def scene():
     entries=json.dumps([{'kind':'work','title':'Public day','start_at':start.isoformat(),'end_at':(start+timedelta(days=1)).isoformat()}])
     with db._lock,db.conn:
         for pid in ('p_one','p_two'):
-            db.conn.execute('INSERT INTO role_daily_schedules VALUES(?,?,?,?,?,?)',(pid,now.date().isoformat(),'UTC',entries,'test',now.isoformat()))
+            db.conn.execute('INSERT INTO role_daily_schedules(persona_id,local_date,timezone,entries,source,generated_at) VALUES(?,?,?,?,?,?)',(pid,now.date().isoformat(),'UTC',entries,'test',now.isoformat()))
     yield db
     db.close()
 

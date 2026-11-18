@@ -1,10 +1,11 @@
 import { AdminApiError, apiPatch, apiPost } from "./api";
 
 export const PROVIDER_RESOURCES_PATH = "/api/admin/provider-resources";
-export const PROVIDERS = ["fish", "deepgram", "llm", "siliconflow"] as const;
+export const PROVIDERS = ["fish", "deepgram", "llm", "siliconflow", "websearch"] as const;
 export type ResourceProvider = (typeof PROVIDERS)[number];
 export const PROVIDER_LABELS: Record<ResourceProvider, string> = {
   fish: "Fish 语音合成", deepgram: "Deepgram 实时识别", llm: "LLM 文本模型", siliconflow: "SiliconFlow 语音识别",
+  websearch: "WebSearch 联网搜索",
 };
 
 export interface ResourceLimits {
@@ -57,7 +58,8 @@ export interface ResourceGroup extends Partial<ResourceLimits> {
 }
 
 export function liveResource(resource: ProviderResource, runtime?: Record<string, unknown>): ProviderResource {
-  return { ...resource, state: typeof runtime?.state === "string" ? runtime.state : resource.state };
+  return { ...resource, state: typeof runtime?.state === "string" ? runtime.state : resource.state,
+    last_error: typeof runtime?.last_error === "string" ? runtime.last_error : resource.last_error };
 }
 export interface ResourceDraft extends Record<keyof ResourceLimits, string> {
   provider: ResourceProvider;

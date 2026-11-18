@@ -27,7 +27,6 @@ import { useQuery } from "@tanstack/react-query";
 import { AdminApiError, apiGet, withQuery } from "../api";
 import { adminKeys } from "../queryKeys";
 import { adminRouteToHash } from "../router";
-import EngagementSummary from "./EngagementSummary";
 import {
   Badge,
   Button,
@@ -232,7 +231,7 @@ export default function UsersSection() {
     <section className="admin-section">
       <div className="admin-section-head">
         <div>
-          <h1 className="admin-section-title">用户管理</h1>
+          <h1 className="admin-section-title">账号列表</h1>
           <p className="admin-section-desc">
             按邮箱、昵称或设备尾号搜索；点任意一行查看账号的设备、推送状态与好友。
             管理台不读取用户与角色的聊天记录。
@@ -280,7 +279,6 @@ export default function UsersSection() {
           options={SCOPE_OPTIONS}
         />
       </div>
-      <EngagementSummary />
 
       {/* 口径说明：把"注册记录数 vs 真实用户数"摆到明面，避免又出现
           "为什么有 91 个用户"这种误读。数字来自后端 summary（不受 scope 影响）。 */}

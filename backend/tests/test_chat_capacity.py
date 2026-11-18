@@ -70,6 +70,55 @@ async def test_cancelled_waiter_does_not_hold_user_or_capacity():
         pass
 
 
+@pytest.mark.asyncio
+async def test_one_user_can_wait_for_two_friends_without_cross_thread_rejection():
+    from app.capacity import ChatAdmission,CapacityError
+    gate=ChatAdmission(concurrency=4,per_user_limit=2)
+    async with gate.turn('alice',conversation_id='friend-a'):
+        async with gate.turn('alice',conversation_id='friend-b'):
+            with pytest.raises(CapacityError):
+                async with gate.turn('alice',conversation_id='friend-a'):pass
+            with pytest.raises(CapacityError):
+                async with gate.turn('alice',conversation_id='friend-c'):pass
+            async with gate.turn('bob',conversation_id='friend-a'):pass
+        with pytest.raises(CapacityError):
+            async with gate.turn('alice',conversation_id='friend-a'):pass
+    assert not gate.busy and gate.stats()['active']==0
+
+
+@pytest.mark.asyncio
+async def test_switching_friend_while_waiting_keeps_both_replies_and_idempotence(tmp_path,monkeypatch):
+    from backend.tests.test_chat_idempotency import _client
+    from app.capacity import CapacityError
+    _,services,db=_client(tmp_path)
+    first_friend=db.create_friend({'name':'First'})
+    second_friend=db.create_friend({'name':'Second'})
+    entered,release=asyncio.Event(),asyncio.Event()
+    async def reply(friend,text,*args,**kwargs):
+        if friend['id']==first_friend['id']:
+            entered.set();await release.wait()
+        return 'Reply from '+friend['name']
+    monkeypatch.setattr(services.chat,'_llm_reply',reply)
+    first=asyncio.create_task(services.chat.handle_text(first_friend['id'],'Hello A',client_message_id='switch-first-001'))
+    try:
+        await asyncio.wait_for(entered.wait(),2)
+        with pytest.raises(CapacityError):
+            await services.chat.handle_text(first_friend['id'],'Duplicate A',client_message_id='switch-duplicate-001')
+        second=await services.chat.handle_text(second_friend['id'],'Hello B',client_message_id='switch-second-001')
+        assert second['user_message']['friend_id']==second_friend['id']
+        assert second['friend_messages'][0]['transcript']=='Reply from Second'
+        assert not first.done()
+        release.set();result=await first
+        assert result['friend_messages'][0]['transcript']=='Reply from First'
+        assert result['user_message']['friend_id']==first_friend['id']
+        retried=await services.chat.handle_text(second_friend['id'],'Hello B',client_message_id='switch-second-001')
+        assert retried['user_message']['id']==second['user_message']['id']
+        assert len(db.list_messages(first_friend['id']))==len(db.list_messages(second_friend['id']))==2
+    finally:
+        release.set();await asyncio.gather(first,return_exceptions=True)
+        await services.chat.aclose();db.close()
+
+
 def test_usage_budget_is_persistent_atomic_and_day_scoped(tmp_path):
     import sqlite3
     import threading
@@ -262,11 +311,13 @@ async def test_json_provider_concurrency_is_bounded_before_dispatch(monkeypatch)
     from app.llm.client import LLMClient
     monkeypatch.setenv('SE_LLM_CONCURRENCY', '1')
     release = asyncio.Event()
+    entered = asyncio.Event()
     active = peak = 0
     async def create(**kwargs):
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
+        entered.set()
         try:
             await release.wait()
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{}'))])
@@ -275,7 +326,7 @@ async def test_json_provider_concurrency_is_bounded_before_dispatch(monkeypatch)
     llm = LLMClient(LLMSettings(api_key='offline-key'))
     llm._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     tasks = [asyncio.create_task(llm.complete_json([{'role': 'user', 'content': 'hello'}])) for _ in range(3)]
-    await asyncio.sleep(.01)
+    await asyncio.wait_for(entered.wait(), 2)
     assert peak == 1
     release.set()
     assert await asyncio.gather(*tasks) == ['{}'] * 3

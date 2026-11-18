@@ -176,6 +176,63 @@ def test_snapshot_cursor_pagination_stable(tmp_path):
         db.close()
 
 
+def test_latest_post_precedes_older_friend_interest_and_seen_preferences(tmp_path):
+    db,service=make_service(tmp_path)
+    try:
+        now=datetime.now(timezone.utc)
+        set_interests(db,'u_time',['coffee'])
+        add_persona(db,'old',interests=['coffee']);add_persona(db,'new')
+        add_post(db,'old-popular','old',tags=['coffee'],created_at=_iso(now-timedelta(hours=6)))
+        add_post(db,'new-seen','new',created_at=_iso(now-timedelta(minutes=2)))
+        with db._lock,db.conn:db.conn.execute("INSERT INTO friendships(id,user_id,persona_id,status,created_at,updated_at) VALUES('friend-time','u_time','old','accepted',?,?)",(_iso(),_iso()))
+        recommend.mark_seen(db,'u_time',[{'kind':'persona_post','id':'new-seen'}])
+        for _ in range(2):assert [item['id'] for item in service.feed('u_time',limit=10)['items']]==['new-seen','old-popular']
+    finally:db.close()
+
+
+def test_old_own_post_is_merged_by_time_instead_of_pinned_above_new_ai_post(tmp_path):
+    db,service=make_service(tmp_path)
+    try:
+        own=service.create_user_post('u_time','An earlier personal update')
+        with db._lock,db.conn:db.conn.execute('UPDATE user_posts SET created_at=? WHERE id=?',(_iso(datetime.now(timezone.utc)-timedelta(days=1)),own['id']))
+        add_persona(db,'new');add_post(db,'new-ai','new')
+        assert [item['id'] for item in service.feed('u_time',limit=10)['items']]==['new-ai',own['id']]
+    finally:db.close()
+
+
+def test_actual_publication_time_orders_feed_and_matches_display_and_profile_pagination(tmp_path):
+    db,service=make_service(tmp_path)
+    try:
+        add_persona(db,'one');now=datetime.now(timezone.utc)
+        add_post(db,'old-draft-new-publication','one',created_at=_iso(now-timedelta(days=2)))
+        add_post(db,'newer-draft-old-publication','one',created_at=_iso(now-timedelta(hours=1)))
+        with db._lock,db.conn:
+            db.conn.execute('UPDATE persona_posts SET published_at=? WHERE id=?',(_iso(now-timedelta(minutes=2)),'old-draft-new-publication'))
+            db.conn.execute('UPDATE persona_posts SET published_at=? WHERE id=?',(_iso(now-timedelta(hours=1)),'newer-draft-old-publication'))
+        page=service.feed('u_time',limit=1)
+        assert page['items'][0]['id']=='old-draft-new-publication'
+        assert page['items'][0]['created_at']==_iso(now-timedelta(minutes=2))
+        second=service.feed('u_time',cursor=page['next_cursor'],limit=1)
+        assert second['items'][0]['id']=='newer-draft-old-publication'
+        first_profile=service.persona_posts('one',user_id='u_time',limit=1)
+        assert first_profile['items'][0]['id']=='old-draft-new-publication'
+        next_profile=service.persona_posts('one',user_id='u_time',limit=1,cursor=first_profile['next_cursor'])
+        assert next_profile['items'][0]['id']=='newer-draft-old-publication'
+    finally:db.close()
+
+
+def test_small_snapshot_selects_newest_before_applying_any_relevance_preferences(tmp_path):
+    db,service=make_service(tmp_path)
+    try:
+        set_interests(db,'u_time',['coffee']);now=datetime.now(timezone.utc)
+        for index in range(8):
+            pid=f'person-{index}';add_persona(db,pid,interests=['coffee'] if index<5 else [])
+            add_post(db,f'post-{index}',pid,tags=['coffee'] if index<5 else [],created_at=_iso(now-timedelta(hours=9-index)))
+        snapshot=recommend.build_snapshot(db,'u_time',limit=3)
+        assert ids_of(snapshot)==['post-7','post-6','post-5']
+    finally:db.close()
+
+
 # --------------------------------------------------------------------------- #
 # 2) 兴趣命中排序
 # --------------------------------------------------------------------------- #

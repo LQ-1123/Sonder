@@ -36,6 +36,31 @@ from app.v2.suggestion import generate_suggestion
 
 log = get_logger(__name__)
 _turn_audio_tasks: ContextVar[list | None] = ContextVar('turn_audio_tasks', default=None)
+_QUALITY_FAILURE_REASONS = frozenset({
+    "model_unavailable", "invalid_candidates", "invalid_selection", "invalid_review",
+    "reviewer_invented_fact", "reviewer_removed_fact_without_repair", "repair_invented_fact",
+    "memory_rejected_details", "quality_timeout", "invalid_json", "invalid_facts", "invalid_fact",
+    "fact_too_long", "invalid_candidate", "empty_or_overlong", "wrong_language",
+    "new_details_disabled", "private_fact_in_public", "invalid_fact_references",
+    "author_declined", "review_declined", "empty_reply", "details_commit_failed",
+    "PoolError", "LLMError", "LLMConfigError",
+})
+
+
+def _log_quality_failure(result: Any, *, stage: str = "generation", reason: str | None = None) -> None:
+    """Keep failure diagnostics useful without logging messages, candidates or upstream bodies."""
+    status = getattr(result, "status", "unknown")
+    if status not in {"accepted", "invalid", "unavailable", "declined"}:
+        status = "unknown"
+    code = reason or getattr(result, "reason", "")
+    if code not in _QUALITY_FAILURE_REASONS:
+        code = "unknown"
+    trace = getattr(result, "trace", {})
+    trace = trace if isinstance(trace, dict) else {}
+    calls, elapsed_ms = trace.get("calls"), trace.get("elapsed_ms")
+    log.warning("Chat quality unavailable stage=%s status=%s reason=%s calls=%s elapsed_ms=%s",
+                stage, status, code, calls if type(calls) is int else 0,
+                elapsed_ms if type(elapsed_ms) is int else 0)
 
 
 def _write_bytes(path: str, data: bytes) -> None:
@@ -615,8 +640,8 @@ class ChatService:
     # 后台任务
     # ------------------------------------------------------------------ #
     @asynccontextmanager
-    async def foreground_turn(self, user_id: str):
-        async with self.admission.turn(user_id):
+    async def foreground_turn(self, user_id: str, friend_id: str | None = None):
+        async with self.admission.turn(user_id,conversation_id=friend_id):
             owned = []
             token = _turn_audio_tasks.set(owned)
             try:
@@ -694,24 +719,55 @@ class ChatService:
         filename: str,
         duration_ms: int = 0,
         context: str | None = None,
+        client_message_id: str | None = None,
+        sleep_protocol: bool = False,
     ) -> dict:
         from app.v3.identity import current_user_id
-        async with self.foreground_turn(current_user_id()):
-            return await self._handle_voice_admitted(friend_id, audio_bytes, filename, duration_ms, context)
+        async with self.foreground_turn(current_user_id(),friend_id):
+            return await self._handle_voice_admitted(friend_id, audio_bytes, filename, duration_ms, context,client_message_id,sleep_protocol)
 
-    async def _handle_voice_admitted(self, friend_id, audio_bytes, filename, duration_ms, context):
+    async def _handle_voice_admitted(self, friend_id, audio_bytes, filename, duration_ms, context, client_message_id=None, sleep_protocol=False):
         self.mark_replying(friend_id)
         try:
             friend = await asyncio.to_thread(self.db.get_friend, friend_id)
             if friend is None:
                 raise KeyError(friend_id)
 
-            ctx = copy_context()
-            decoded = await asyncio.get_running_loop().run_in_executor(
-                self._decode_pool, ctx.run, partial(self.audio.decode_upload, audio_bytes, filename))
-            reply_lang = _language_of(friend)
-            stt_language = None if reply_lang == "en" else reply_lang
-            transcript, stt_meta = await self._transcribe(decoded["pcm16"], language=stt_language)
+            existing = None
+            if client_message_id:
+                existing = await asyncio.to_thread(self.db.get_message_by_client_id, friend_id, client_message_id)
+                if existing and existing.get("sender") == "user" and existing.get("msg_type") == "voice" and existing.get("transcript"):
+                    duplicate = await asyncio.to_thread(self._duplicate_turn, friend, existing)
+                    if sleep_protocol:
+                        from app.v3 import sleep_chat
+                        batch_replies = await asyncio.to_thread(sleep_chat.replies_for, self.db, friend, existing["id"])
+                        if batch_replies:
+                            duplicate["friend_messages"] = batch_replies
+                    if duplicate["friend_messages"]:
+                        return duplicate
+                else:
+                    existing = None
+
+            sleep_admitted = False
+            if sleep_protocol:
+                from app.v3 import sleep_chat
+                sleep_admitted = sleep_chat.status(self.db,friend)['state']=='awake'
+                if sleep_admitted:await asyncio.to_thread(sleep_chat.touch,self.db,friend)
+
+            if existing is not None:
+                # A failed reply already has a durable recording/transcript. Retrying
+                # only the unfinished reply avoids another decode, STT call and file.
+                decoded = {"audio_filename": existing.get("audio_path"), "duration_ms": existing.get("duration_ms", 0)}
+                transcript = existing["transcript"]
+                context = existing.get("context")
+                stt_meta = {"backend": "stored", "latency_ms": 0.0}
+            else:
+                ctx = copy_context()
+                decoded = await asyncio.get_running_loop().run_in_executor(
+                    self._decode_pool, ctx.run, partial(self.audio.decode_upload, audio_bytes, filename))
+                reply_lang = _language_of(friend)
+                stt_language = None if reply_lang == "en" else reply_lang
+                transcript, stt_meta = await self._transcribe(decoded["pcm16"], language=stt_language)
             if not transcript:
                 raise ValueError("语音没有识别清楚，请重新录音")
             dur = int(decoded["duration_ms"] or duration_ms or 0)
@@ -723,6 +779,9 @@ class ChatService:
                 duration_ms=dur,
                 context=context,
                 stt_meta=stt_meta,
+                client_message_id=client_message_id,
+                sleep_protocol=sleep_protocol,
+                sleep_admitted=sleep_admitted,
             )
             return await self._settle_audio(result)
         finally:
@@ -734,12 +793,13 @@ class ChatService:
         text: str,
         context: str | None = None,
         client_message_id: str | None = None,
+        sleep_protocol: bool = False,
     ) -> dict:
         from app.v3.identity import current_user_id
-        async with self.foreground_turn(current_user_id()):
-            return await self._handle_text_admitted(friend_id, text, context, client_message_id)
+        async with self.foreground_turn(current_user_id(),friend_id):
+            return await self._handle_text_admitted(friend_id, text, context, client_message_id,sleep_protocol)
 
-    async def _handle_text_admitted(self, friend_id, text, context, client_message_id):
+    async def _handle_text_admitted(self, friend_id, text, context, client_message_id,sleep_protocol=False):
         self.mark_replying(friend_id)
         try:
             friend = await asyncio.to_thread(self.db.get_friend, friend_id)
@@ -750,6 +810,11 @@ class ChatService:
                     self.db.get_message_by_client_id, friend_id, client_message_id
                 )
                 if existing is not None:
+                    if sleep_protocol:
+                        from app.v3 import sleep_chat
+                        batch_replies=await asyncio.to_thread(sleep_chat.replies_for,self.db,friend,existing['id'])
+                        if batch_replies:
+                            return {**self._duplicate_turn(friend,existing),'friend_messages':batch_replies}
                     # 同一客户端消息重复提交（例如未回复时退出页面又重试）：
                     # 不再产生新消息/新回复，直接返回已有回合。
                     duplicate = await asyncio.to_thread(self._duplicate_turn, friend, existing)
@@ -759,6 +824,7 @@ class ChatService:
                 friend, text, msg_type="text", context=context,
                 stt_meta={"backend": "text", "latency_ms": 0.0},
                 client_message_id=client_message_id,
+                sleep_protocol=sleep_protocol,
             )
             return await self._settle_audio(result)
         finally:
@@ -856,6 +922,7 @@ class ChatService:
         *,
         transcript: str | None = None,
         stt_meta: dict[str, Any] | None = None,
+        client_turn_id: str | None = None,
     ):
         self.mark_replying(friend_id)
         try:
@@ -866,6 +933,7 @@ class ChatService:
                 duration_ms,
                 transcript=transcript,
                 stt_meta=stt_meta,
+                client_turn_id=client_turn_id,
             ):
                 yield event
         finally:
@@ -880,6 +948,7 @@ class ChatService:
         *,
         transcript: str | None = None,
         stt_meta: dict[str, Any] | None = None,
+        client_turn_id: str | None = None,
     ):
         """通话回合流式生成器：STT → LLM 流式 → 按句 TTS → done。
 
@@ -917,6 +986,7 @@ class ChatService:
         yield {"type": "transcript", "text": transcript, "stt": stt_meta}
 
         history = await asyncio.to_thread(self.db.recent_messages, friend_id, 20)
+        await self._moderate_message(friend,{'id':f"legacy-call:{friend_id}:{client_turn_id or uuid.uuid4().hex}",'msg_type':'voice','transcript':transcript},history)
         # 通话内容不写入聊天记录：只做本轮流式回复，挂断后由 call/summary 记一条通话摘要
         user_msg = None
         friend = await asyncio.to_thread(self.db.add_turns, friend_id, 1)
@@ -1099,13 +1169,15 @@ class ChatService:
         filename: str,
         content_type: str = "",
         caption: str = "",
+        client_message_id: str | None = None,
+        sleep_protocol: bool = False,
     ) -> dict:
         """用户发图 → 多模态 LLM 结合图片回复 → TTS，落一条 image 消息。"""
         from app.v3.identity import current_user_id
-        async with self.foreground_turn(current_user_id()):
+        async with self.foreground_turn(current_user_id(),friend_id):
             self.mark_replying(friend_id)
             try:
-                result = await self._handle_image(friend_id, image_bytes, filename, content_type, caption)
+                result = await self._handle_image(friend_id, image_bytes, filename, content_type, caption,client_message_id,sleep_protocol)
                 return await self._settle_audio(result)
             finally:
                 self.clear_replying(friend_id)
@@ -1117,17 +1189,35 @@ class ChatService:
         filename: str,
         content_type: str = "",
         caption: str = "",
+        client_message_id: str | None = None,
+        sleep_protocol: bool = False,
     ) -> dict:
         friend = await asyncio.to_thread(self.db.get_friend, friend_id)
         if friend is None:
             raise KeyError(friend_id)
+        if client_message_id:
+            existing=await asyncio.to_thread(self.db.get_message_by_client_id,friend_id,client_message_id)
+            if existing:
+                if sleep_protocol:
+                    from app.v3 import sleep_chat
+                    batch_replies=await asyncio.to_thread(sleep_chat.replies_for,self.db,friend,existing['id'])
+                    if batch_replies:return {**self._duplicate_turn(friend,existing),'friend_messages':batch_replies}
+                duplicate=await asyncio.to_thread(self._duplicate_turn,friend,existing)
+                if duplicate['friend_messages']:return duplicate
         if self.media is None:
             raise ValueError("图片存储未初始化")
+
+        from app.v3 import sleep_chat
+        sleep_admitted=sleep_protocol and sleep_chat.status(self.db,friend)['state']=='awake'
+        if sleep_protocol and sleep_admitted:await asyncio.to_thread(sleep_chat.touch,self.db,friend)
 
         image_name = await asyncio.to_thread(
             self.media.save_image, image_bytes, content_type, filename
         )
         text = (caption or "").strip() or "（发来一张图片）"
+
+        if sleep_protocol and (not sleep_admitted or sleep_chat.pending(self.db,friend)):
+            return await self._sleep_turn(friend,text,msg_type='image',image_path=image_name,client_message_id=client_message_id,admitted=sleep_admitted)
 
         history = await asyncio.to_thread(self.db.recent_messages, friend_id, 20)
         user_msg = await asyncio.to_thread(
@@ -1138,7 +1228,9 @@ class ChatService:
             msg_type="image",
             image_path=image_name,
             is_read=True,
+            client_message_id=client_message_id,
         )
+        await self._moderate_message(friend,user_msg,history)
 
         friend = await asyncio.to_thread(self.db.add_turns, friend_id, 1)
         total_turns = await asyncio.to_thread(self.db.count_turns, friend_id)
@@ -1185,7 +1277,7 @@ class ChatService:
         caption: str,
         history: list[dict],
         review_exprs: list[dict],
-        image_name: str,
+        image_name: str | list[str],
     ) -> str:
         if getattr(self.engines.llm, "uses_mock", False):
             from app.v3.quality_engine import require_model_or_demo
@@ -1198,10 +1290,12 @@ class ChatService:
         quality = quality_engine.enabled()
 
         try:
-            with open(self.media.path_for(image_name), "rb") as fh:
-                raw = fh.read()
-            mime = self.media.mime_for(image_name)
-            data_url = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+            data_urls=[]
+            for name in ([image_name] if isinstance(image_name,str) else image_name):
+                with open(self.media.path_for(name), "rb") as fh:
+                    raw = fh.read()
+                mime = self.media.mime_for(name)
+                data_urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}")
         except OSError as exc:
             if quality:
                 raise quality_engine.QualityUnavailable() from exc
@@ -1213,7 +1307,7 @@ class ChatService:
                 context = await asyncio.to_thread(self._quality_context, friend, caption, history, plan,
                                                   review_exprs=review_exprs)
                 context = await self._web_context(context, friend)
-                context["images"] = [data_url]
+                context["images"] = data_urls
                 result = await quality_engine.generate(self.engines.llm, channel="chat", context=context,
                     language=_language_of(friend), max_chars=2000, allow_new_details=False)
                 if result.status != "accepted" or not result.text.strip() or result.proposed_facts:
@@ -1244,7 +1338,7 @@ class ChatService:
             content = (item.get("transcript") or "").strip()
             if content:
                 messages.append({"role": role, "content": content})
-        messages.append(ChatMessage(role="user", content=instruction, images=(data_url,)))
+        messages.append(ChatMessage(role="user", content=instruction, images=tuple(data_urls)))
 
         chunks: list[str] = []
         try:
@@ -1299,17 +1393,35 @@ class ChatService:
         context: str | None = None,
         stt_meta: dict[str, Any] | None = None,
         client_message_id: str | None = None,
+        sleep_protocol: bool = False,
+        sleep_admitted: bool | None = None,
     ) -> dict:
         fid = friend["id"]
         transcript = (transcript or "").strip()
         if not transcript:
             raise ValueError("空文本")
 
+        if sleep_protocol:
+            from app.v3 import sleep_chat
+            if client_message_id:
+                existing=await asyncio.to_thread(self.db.get_message_by_client_id,fid,client_message_id)
+                if existing:
+                    batch_replies=await asyncio.to_thread(sleep_chat.replies_for,self.db,friend,existing['id'])
+                    if batch_replies:return {**self._duplicate_turn(friend,existing),'friend_messages':batch_replies}
+            awake=sleep_admitted if sleep_admitted is not None else sleep_chat.status(self.db,friend)['state']=='awake'
+            if not awake or sleep_chat.pending(self.db,friend):
+                return await self._sleep_turn(friend,transcript,msg_type=msg_type,audio_path=audio_filename,duration_ms=duration_ms,context=context,client_message_id=client_message_id,admitted=awake)
+            await asyncio.to_thread(sleep_chat.touch,self.db,friend)
+
         turn = await asyncio.to_thread(
             self.db.start_chat_turn, fid, transcript, msg_type=msg_type,
             audio_path=audio_filename, duration_ms=duration_ms, context=context,
             client_message_id=client_message_id, history_limit=20)
         friend, history, user_msg = turn['friend'], turn['history'], turn['user_message']
+        if not turn['inserted']:
+            duplicate=await asyncio.to_thread(self._duplicate_turn,friend,user_msg)
+            if duplicate['friend_messages']:return duplicate
+        await self._moderate_message(friend,user_msg,history)
         total_turns, level = turn['total_turns'], turn['closeness_level']
         review_exprs = turn['review_expressions']
         referral_friend = await self._maybe_refer(friend)
@@ -1356,6 +1468,27 @@ class ChatService:
     # ------------------------------------------------------------------ #
     # 商业合作（广告）投放
     # ------------------------------------------------------------------ #
+    async def _moderate_message(self,friend,message,history):
+        from app.v3.automatic_moderation import enqueue
+        await asyncio.to_thread(enqueue,self.db,friend.get('owner_user_id') or 'local',
+            'voice_transcript' if message.get('msg_type')=='voice' else 'private_message',message['id'],message.get('transcript',''),
+            context={'messages':[{'role':'user' if m.get('sender')=='user' else 'assistant','content':str(m.get('transcript',''))[:1000]} for m in history[-8:] if m.get('id')!=message['id']]})
+
+    async def _sleep_turn(self,friend,text,*,admitted=None,**fields):
+        from app.v3 import sleep_chat
+        if admitted is None:admitted=sleep_chat.status(self.db,friend)['state']=='awake'
+        message=await asyncio.to_thread(sleep_chat.record,self.db,friend,text,**fields)
+        friend=await asyncio.to_thread(self.db.get_friend,friend['id'])
+        history=await asyncio.to_thread(self.db.recent_messages,friend['id'],20)
+        await self._moderate_message(friend,message,history)
+        state=await asyncio.to_thread(sleep_chat.touch,self.db,friend)
+        replies=await asyncio.to_thread(sleep_chat.replies_for,self.db,friend,message['id'])
+        if admitted or state['state']=='awake':
+            await sleep_chat.drain(self,friend,admitted=admitted)
+            replies=await asyncio.to_thread(sleep_chat.replies_for,self.db,friend,message['id'])
+        return {'user_message':message,'friend_messages':replies,**state,'suggestion_pending':False,
+                'closeness_level':friend.get('closeness_level',1),'total_turns':friend.get('total_turns',0),'reply_language':self._reply_language(friend)}
+
     async def _maybe_ad_message(self, friend: dict, transcript: str) -> dict | None:
         """在正常回复之后尝试投放一条聊天广告；不满足条件/任何异常都返回 None。
 
@@ -1800,6 +1933,7 @@ class ChatService:
                                                        language=_language_of(friend), max_chars=2000,
                                                        fact_validator=lambda facts, text: self._candidate_facts_valid(context, facts, text))
                 if result.status != "accepted" or not result.text.strip():
+                    _log_quality_failure(result, reason="empty_reply" if result.status == "accepted" else None)
                     raise quality_engine.QualityUnavailable()
                 if result.proposed_facts:
                     from app.v3 import character_memory
@@ -1808,6 +1942,7 @@ class ChatService:
                         context["persona"], result.proposed_facts, source_text=_clean_reply(result.text),
                         user_id=context["user_id"], now=context["now"])
                     if len(allowed) != len(result.proposed_facts):
+                        _log_quality_failure(result, stage="details_validation", reason="memory_rejected_details")
                         raise quality_engine.QualityUnavailable()
                 reply = _clean_reply(result.text)
                 return _GeneratedReply(reply, result=result, context=context)
@@ -1944,6 +2079,7 @@ class ChatService:
         allowed = character_memory.validate_output_details(self.db, context["persona"], facts,
             source_text=text, user_id=context["user_id"], now=datetime.now(timezone.utc))
         if len(allowed) != len(facts):
+            _log_quality_failure(reply.result, stage="delivery_validation", reason="memory_rejected_details")
             raise quality_engine.QualityUnavailable()
 
     def _commit_reply_facts(self, reply: str, message: dict) -> None:
@@ -1959,8 +2095,10 @@ class ChatService:
                 source_ref="chat:" + message["id"], source_text=str(message.get("transcript") or reply),
                 user_id=context["user_id"], now=datetime.now(timezone.utc), commit=False)
         except Exception as exc:
+            _log_quality_failure(reply.result, stage="details_commit", reason="details_commit_failed")
             raise quality_engine.QualityUnavailable() from exc
         if len(ids or []) != len(facts):
+            _log_quality_failure(reply.result, stage="details_commit", reason="memory_rejected_details")
             raise quality_engine.QualityUnavailable()
 
     def _record_delivered_trace(self, reply: str, source_ref: str) -> None:
@@ -2100,6 +2238,7 @@ class ChatService:
     async def store_friend_voice(
         self, friend: dict, text: str, tts_text: str | None = None, *, reply_to: str | None = None,
         generation: str | None = None,
+        delivery_key: str | None = None,
     ) -> dict:
         """Persist explicit audio state; foreground admission stays until audio settles.
 
@@ -2116,6 +2255,7 @@ class ChatService:
                     fid, "friend", text, msg_type="voice", is_read=False,
                     audio_path=None, duration_ms=0, audio_status="queued",
                     context=json.dumps({'reply_to': reply_to}) if reply_to else None,
+                    client_message_id=delivery_key,
                     reply_to_message_id=reply_to or '', commit=False)
                 self._commit_reply_facts(generation, msg)
             if isinstance(generation, _GeneratedReply):
@@ -2193,13 +2333,13 @@ class ChatService:
 
     async def retry_audio(self, message_id: str) -> dict:
         from app.v3.identity import current_user_id
-        async with self.admission.turn(current_user_id()):
-            message = await asyncio.to_thread(self.db.get_message, message_id)
-            if message is None or message.get("sender") != "friend":
-                raise KeyError(message_id)
-            friend = await asyncio.to_thread(self.db.get_friend, message["friend_id"], owner_user_id=current_user_id())
-            if friend is None:
-                raise KeyError(message_id)
+        message = await asyncio.to_thread(self.db.get_message, message_id)
+        if message is None or message.get("sender") != "friend":
+            raise KeyError(message_id)
+        friend = await asyncio.to_thread(self.db.get_friend, message["friend_id"], owner_user_id=current_user_id())
+        if friend is None:
+            raise KeyError(message_id)
+        async with self.admission.turn(current_user_id(),conversation_id=friend['id']):
             if message.get("audio_path"):
                 return message
             if message_id in self._voice_tasks:

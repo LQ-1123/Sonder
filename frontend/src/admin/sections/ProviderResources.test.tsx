@@ -28,14 +28,16 @@ function renderConfig(config: Record<string, unknown>, row = resource) {
 }
 
 describe("API 与密钥 resource management", () => {
-  it("retains four legacy model/default cards in a collapsed section and the existing JPush card", () => {
+  it("shows six service choices and scopes compact settings to the selected Fish service", () => {
     const html = renderConfig({ llm: {}, stt: {}, tts: {}, deepgram: {}, jpush: {} });
     expect(html).toContain("Fish 语音合成");
     expect(html).toContain("Deepgram 实时识别");
     expect(html).toContain("LLM 文本模型");
     expect(html).toContain("SiliconFlow 语音识别");
-    expect(html).toContain('<details class="admin-card"><summary>旧配置、模型默认设置与回退</summary>');
-    expect(html).toContain('id="llm-suggestion_model"');
+    expect(html).toContain("WebSearch 联网搜索");
+    expect(html).toContain('aria-label="API 服务"');
+    expect(html).toContain('<details class="admin-card"><summary>模型默认设置与人工回退</summary>');
+    expect(html).not.toContain('id="llm-suggestion_model"');
     expect(html).toContain('id="tts-fish_reference_id"');
     expect(html).toContain("JPush 推送");
     expect(html).toContain("第 1/2 页");
@@ -47,10 +49,11 @@ describe("API 与密钥 resource management", () => {
     const html = renderConfig({ provider_modes: { fish: true, llm: true }, tts: { fish_api_key: "must-not-prefill" }, llm: { api_key: "must-not-prefill", model: "same-model" }, jpush: {} });
     expect(html).not.toContain("must-not-prefill");
     expect(html).toMatch(/id="tts-fish_api_key"[^>]*disabled=""/);
-    expect(html).toMatch(/id="llm-api_key"[^>]*disabled=""/);
-    expect(html).not.toMatch(/id="llm-model"[^>]*disabled=""/);
+    expect(html).not.toContain('id="llm-api_key"');
+    expect(html).not.toMatch(/id="tts-fish_model"[^>]*disabled=""/);
     expect(html).toContain('value="disabled"');
     expect(html).toContain('title="请先通过验证"');
-    expect(html).toContain('for="pool-provider-filter"');
+    expect(html).not.toContain('for="pool-provider-filter"');
+    expect(html).toContain('共享账号使用中');
   });
 });

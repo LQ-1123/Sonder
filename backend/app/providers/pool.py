@@ -711,6 +711,8 @@ class ProviderPool:
             except (TypeError, ValueError):
                 status = 0
             resource.errors += 1
+            # Never expose upstream bodies, arbitrary codes or credentials.
+            resource.meta['last_error'] = {401:'authentication_failed',403:'permission_denied',402:'quota_exhausted',429:'rate_limited',408:'request_timeout'}.get(status, 'upstream_unavailable' if status == 0 or status >= 500 else 'request_failed')
             resource.half_open = False
             now = time.monotonic()
             if status == 403 and str(code).startswith('voice_denied:'):
@@ -740,7 +742,7 @@ class ProviderPool:
         stamp = max(time.time_ns(), resource.health_updated_ns + 1)
         resource.health_updated_ns = stamp
         self._background(asyncio.to_thread(self.store.persist_health, resource.meta['id'], resource.meta['revision'],
-                                          resource.state, '', until, stamp))
+                                          resource.state, resource.meta.get('last_error', ''), until, stamp))
 
     def _release(self, lease):
         finalize = None
@@ -764,6 +766,7 @@ class ProviderPool:
                 group.completed += 1
                 resource.completed += 1
                 resource.failures = 0
+                resource.meta['last_error'] = ''
                 resource.half_open = False
                 resource.breaker_until = 0
                 if resource.state == 'active':
@@ -1023,6 +1026,10 @@ class ProviderPool:
                         active=resource.active, ewma_seconds=round(resource.ewma, 4), completed=resource.completed,
                         failures=resource.errors, consecutive_failures=resource.failures,
                         cooldown_seconds=max(0, math.ceil(resource.cooldown_until - time.monotonic())))
+            group = self._groups.get(resource.meta['quota_group_id'])
+            result.update(last_error=resource.meta.get('last_error', ''),
+                          quota_group_active=group.active if group else 0,
+                          quota_group_limit=group.meta['concurrency_limit'] if group else 1)
             if resource.pending_meta is not None:
                 result.update(pending_quota_group_id=resource.pending_meta['quota_group_id'],
                               pending_revision=resource.pending_meta['revision'])
@@ -1031,7 +1038,7 @@ class ProviderPool:
     def stats(self, provider=None, *, include_resources=True):
         with self._lock:
             resources = []
-            names = ('fish', 'deepgram', 'llm', 'siliconflow')
+            names = ('fish', 'deepgram', 'llm', 'siliconflow', 'websearch')
             providers = {name: dict(enabled=self._modes.get(name, False), active=0, resources=0, waiting=0)
                          for name in names if provider is None or name == provider}
             for rid, resource in self._resources.items():

@@ -22,9 +22,10 @@ import { useQuery } from "@tanstack/react-query";
 import { AdminApiError, apiGet, apiPost, apiPut } from "../api";
 import { adminKeys } from "../queryKeys";
 import { Badge, Button, ErrorState, Field, LoadingState, TextInput, useToasts, ToastStack } from "../ui";
-import type { ProviderModes, ResourceDraft, ResourceProvider } from "../providerResources";
+import { PROVIDER_LABELS, PROVIDERS, type ProviderModes, type ResourceDraft, type ResourceProvider } from "../providerResources";
 import ProviderResources from "./ProviderResources";
 import SearchConfigCard from "./SearchConfigCard";
+import { hasUnsavedAdminChanges, useAdminUnsavedChanges } from "../unsaved";
 
 /* -------------------------------------------------------------------------- */
 /* 类型                                                                        */
@@ -158,6 +159,7 @@ function ConfigCard({
   const fields = CARD_FIELDS[target];
   const { toasts, push } = useToasts();
   const [draft, setDraft] = useState<Record<string, string>>({});
+  useAdminUnsavedChanges(Object.keys(draft).length>0);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
@@ -326,6 +328,7 @@ function ConfigCard({
 /* -------------------------------------------------------------------------- */
 
 export default function ConfigSection() {
+  const [service, setService] = useState<ResourceProvider | "jpush">("fish");
   const [modes, setModes] = useState<ProviderModes>({});
   const query = useQuery({
     queryKey: adminKeys.config(),
@@ -340,6 +343,7 @@ export default function ConfigSection() {
     deepgram: { base_url: text(data?.deepgram?.base_url) || "https://api.deepgram.com", model: text(data?.deepgram?.model) || "nova-3" },
     llm: { base_url: text(data?.llm?.base_url), model: text(data?.llm?.model) },
     siliconflow: { base_url: text(data?.stt?.base_url), model: text(data?.stt?.model) },
+    websearch: {base_url:"https://api.tavily.com",model:"tavily"},
   };
   const legacyProvider: Record<Exclude<Target, "jpush">, ResourceProvider> = { llm: "llm", stt: "siliconflow", tts: "fish", deepgram: "deepgram" };
 
@@ -359,17 +363,19 @@ export default function ConfigSection() {
         </div>
       </div>
 
+      <nav className="admin-row" aria-label="API 服务" style={{marginBottom:20}}>{[...PROVIDERS,"jpush" as const].map(key=><Button key={key} variant={service===key?"primary":"ghost"} onClick={()=>{if(!hasUnsavedAdminChanges()||window.confirm("有未保存的修改，确定切换服务吗？"))setService(key);}}>{key==="jpush"?"JPush 推送":PROVIDER_LABELS[key]}</Button>)}</nav>
       <div className="admin-col" style={{ gap: 20 }}>
-        <ProviderResources defaults={defaults} onModesChange={setModes} />
-        <SearchConfigCard />
+        {service!=="jpush" ? <ProviderResources key={service} defaults={defaults} onModesChange={setModes} service={service} /> : null}
+        {service==="websearch" ? <SearchConfigCard /> : null}
+        {service!=="jpush" && service!=="websearch" ?
         <details className="admin-card">
-          <summary>旧配置、模型默认设置与回退</summary>
+          <summary>模型默认设置与人工回退</summary>
           <p className="admin-muted">保留原来的 LLM、STT、TTS 与 Deepgram 配置。资源池启用时旧密钥不可修改；回退操作由上方各提供方卡片显式切换。</p>
           {query.isPending ? <LoadingState label="正在读取旧配置…" /> : query.isError ? <ErrorState title="读取旧配置失败" message={query.error instanceof AdminApiError ? query.error.detail : String(query.error)} onRetry={() => void query.refetch()} /> : <div className="admin-col" style={{ gap: 20 }}>
-            {(["llm", "stt", "tts", "deepgram"] as const).map((target) => <ConfigCard key={target} target={target} data={data?.[target] as Record<string, unknown> | undefined} poolActive={activeModes[legacyProvider[target]] === true} onSaved={() => void query.refetch()} />)}
+            {(["llm", "stt", "tts", "deepgram"] as const).filter(target=>legacyProvider[target]===service).map((target) => <ConfigCard key={target} target={target} data={data?.[target] as Record<string, unknown> | undefined} poolActive={activeModes[legacyProvider[target]] === true} onSaved={() => void query.refetch()} />)}
           </div>}
-        </details>
-        {data ? <ConfigCard target="jpush" data={data.jpush} onSaved={() => void query.refetch()} /> : null}
+        </details> : null}
+        {service==="jpush" ? query.isPending ? <LoadingState /> : query.isError ? <ErrorState message={String(query.error)} /> : <><p className="admin-muted">此应用绑定一组 AppKey 与 MasterSecret。修改后由当前应用发送推送。</p><ConfigCard target="jpush" data={data?.jpush} onSaved={() => void query.refetch()} /></> : null}
       </div>
 
       <p className="admin-muted" style={{ fontSize: 12 }}>

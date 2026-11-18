@@ -123,13 +123,35 @@ async def native_search(llm, query, *, protocol, timeout):
     return await _native(cfg, query, protocol=protocol, timeout=timeout)
 
 
-async def fallback_search(query, *, key, timeout, max_results=5, starts_at=None, ends_at=None):
+def search_pool(llm):
+    from app.providers.runtime import get_pool
+    pool = getattr(llm, 'provider_pool', None) or get_pool()
+    return pool if pool and pool.applies('websearch', 'tavily') else None
+
+
+async def pooled_search(llm, query, *, timeout, max_results=5, starts_at=None, ends_at=None, images=False):
+    pool = search_pool(llm)
+    if pool is None: return []
+    async with pool.lease('websearch','tavily',priority='background',deadline=time.monotonic()+timeout) as lease:
+        try:
+            rows = await fallback_search(query,key=lease.api_key,base_url=lease.base_url,timeout=timeout,
+                max_results=max_results,starts_at=starts_at,ends_at=ends_at,images=images)
+        except Exception as exc:
+            lease.failure(status=getattr(getattr(exc,'response',None),'status_code',0))
+            raise
+        lease.success()
+        return rows
+
+
+async def fallback_search(query, *, key, timeout, max_results=5, starts_at=None, ends_at=None, base_url='https://api.tavily.com', images=False):
     if not key: return []
     payload = {"query": query, "search_depth": "basic", "max_results": max_results,
                "include_answer": False, "include_raw_content": False}
     if starts_at: payload["start_date"] = starts_at[:10]
     if ends_at: payload["end_date"] = ends_at[:10]
-    data = await post_json("https://api.tavily.com/search", key, payload, timeout=timeout)
+    if images: payload.update(include_images=True,include_image_descriptions=True)
+    data = await post_json(base_url.rstrip('/') + '/search', key, payload, timeout=timeout)
+    if images: return data.get('images') or []
     return [{"url": r.get("url"), "title": r.get("title"), "content": r.get("content"),
              "published_at": r.get("published_date"), "evidence_kind": "search_excerpt"}
             for r in data.get("results") or []]

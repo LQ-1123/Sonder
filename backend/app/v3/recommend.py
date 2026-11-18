@@ -1,4 +1,4 @@
-"""V3 · 个性化推荐流（用户专属快照 + 综合排序 + 20% 探索）。
+"""V3 · 按实际发布时间倒序的信息流，使用用户专属快照稳定分页。
 
 为什么需要快照
 --------------
@@ -8,16 +8,11 @@
 时生成一份快照（有序的 ``[{kind,id}]``）**，之后翻页只读快照 + 偏移量，
 ``next_cursor = "snap:<snapshot_id>:<offset>"``，30 分钟内稳定、可复现。
 
-排序（分数越高越靠前）
+排序
 ----------------------
-- 兴趣命中：动态 tags ∩ 用户兴趣 × 3；人物 interests ∩ 用户兴趣 × 2
-- 好友关系：accepted +4 / pending +1
-- 近 7 天与人物有互动（social_events）× 2
-- 新鲜度：按小时指数衰减（半衰期 36h，满分 2）
-- 已看降权：``v3_feed_seen`` 中 48h 内出现过 −3（仍保留在流里，避免空流）
-- **本人动态全部包含且排在最前**（``is_mine`` 语义由 service 序列化保持）
-- **20% 探索位**：快照容量里留 20% 给「按分数本会被截断/排在最后」的低分候选，
-  用 ``random.Random(snapshot_id)`` 打乱后按固定步长插入正序，保证同一快照内稳定。
+- 人物动态使用 published_at；旧数据缺少时回退 created_at。
+- 本人动态按 created_at 与人物动态一起排序，较新的始终在较旧的前面。
+- 时间完全相同时沿用稳定的本人优先和相关性顺序；不插入打乱时间的探索位。
 
 标签统一走 :mod:`app.v3.taxonomy`：写入数据库与打分时都用稳定 ID，
 显示名由 service 层用 ``labels_map`` 下发。
@@ -227,7 +222,7 @@ def _fresh_score(age_h: float) -> float:
 def _candidate_rows(db: Any, *, targets: list[str], now: datetime, fetch_limit: int) -> list[Any]:
     sql = (
         "SELECT pp.id AS id, pp.persona_id AS persona_id, pp.tags AS tags,"
-        " pp.created_at AS created_at"
+        " COALESCE(NULLIF(pp.published_at,''),pp.created_at) AS created_at"
         " FROM persona_posts pp"
         " JOIN personas p ON p.id = pp.persona_id"
         " WHERE pp.visibility='public' AND p.status='active'"
@@ -238,7 +233,7 @@ def _candidate_rows(db: Any, *, targets: list[str], now: datetime, fetch_limit: 
         marks = ",".join("?" * len(targets))
         sql += f" AND pp.language IN ({marks})"
         params.extend(targets)
-    sql += " ORDER BY pp.created_at DESC, pp.id DESC LIMIT ?"
+    sql += " ORDER BY julianday(COALESCE(NULLIF(pp.published_at,''),pp.created_at)) DESC, pp.id DESC LIMIT ?"
     params.append(int(fetch_limit))
     with db._lock:  # noqa: SLF001
         return db.conn.execute(sql, tuple(params)).fetchall()
@@ -399,8 +394,7 @@ def build_snapshot(
     """构建并落库一份用户专属快照。
 
     返回 ``{"id", "user_id", "created_at", "expires_at", "items": [{"kind","id"}]}``；
-    ``items`` 有序且**本人动态在最前**。同一用户每次新建快照都会得到新的 id，
-    因此 diff 快照之间排序可以变化，但单份快照内翻页永远稳定。
+    ``items`` 将本人动态与人物动态按发布时间合并；单份快照内翻页稳定。
     """
     ensure_recommend_schema(db)
     now = now or _now_utc()
@@ -419,21 +413,20 @@ def build_snapshot(
     )
 
     own_items = [
-        {"kind": "user_post", "id": str(row["id"])} for row in _own_post_rows(db, uid)
+        {"kind":"user_post","id":str(row['id']),"key":item_key('user_post',row['id']),
+         "ts":_ts(row['created_at']),"score":0} for row in _own_post_rows(db,uid)
     ]
-    capacity = max(0, limit - len(own_items))
 
     snapshot_id = f"fs_{uuid.uuid4().hex}"
-    rng = random.Random(snapshot_id)
-    regular, explore = _split_exploration(ranked, capacity=capacity, rng=rng)
-    ordered = own_items + [
+    newest=sorted(own_items+ranked,key=lambda item:(-item['ts'],item['kind']!='user_post',-item['score'],item['key']))[:limit]
+    ordered = [
         {"kind": item["kind"], "id": item["id"]}
-        for item in _interleave(regular, explore)
+        for item in newest
     ]
 
     created_at = _iso(now)
     expires_at = _iso(now + timedelta(seconds=SNAPSHOT_TTL_S))
-    payload = _dumps({"items": ordered, "explore": len(explore)})
+    payload = _dumps({"items":ordered,"order":"published_desc"})
     with db._lock, db.conn:  # noqa: SLF001
         # 顺手清理过期快照，避免表无限增长
         db.conn.execute("DELETE FROM v3_feed_snapshots WHERE expires_at<=?", (created_at,))

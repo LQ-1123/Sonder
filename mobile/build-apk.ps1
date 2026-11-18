@@ -59,7 +59,11 @@ $updaterFile = "$Root/mobile/android/app/src/main/java/com/speakeasy/app/UpdateC
 if (Test-Path $updaterFile) {
     $updaterText = [IO.File]::ReadAllText($updaterFile)
     $updaterText = [regex]::Replace($updaterText, 'String BASE = "[^"]*"', "String BASE = `"$shellBase`"")
-    [IO.File]::WriteAllText($updaterFile, $updaterText, (New-Object System.Text.UTF8Encoding($false)))
+    if ([IO.File]::ReadAllText($updaterFile) -ne $updaterText) {
+        $updaterTemp = "$updaterFile.build.tmp"
+        [IO.File]::WriteAllText($updaterTemp, $updaterText, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $updaterTemp -Destination $updaterFile -Force
+    }
     Write-Host "    updater BASE -> $shellBase"
 }
 

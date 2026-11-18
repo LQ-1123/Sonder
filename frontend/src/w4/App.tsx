@@ -55,6 +55,8 @@ import { Onboarding } from "./v3/Onboarding";
 import { PersonaProfileView } from "./v3/PersonaProfileView";
 import { installPreviewAdapter, isPreviewMode, previewVariant } from "./previewAdapter";
 import { PreviewBridge } from "./previewBridge";
+import { clientApi } from "./v3/clientApi";
+import { subscribeSocialChanges } from "./socialChanges";
 
 /* API 会话注入（浏览器环境幂等）；业务请求在 AuthGate 恢复登录后启动。 */
 installApiIdentity();
@@ -202,6 +204,15 @@ function Shell() {
     return teardown;
   }, []);
 
+  const [notificationUnread,setNotificationUnread]=useState(0);
+  useEffect(()=>{
+    let alive=true;
+    const refresh=()=>{if(!document.hidden)void clientApi.notificationCount().then(r=>{if(alive)setNotificationUnread(r.unread);}).catch(()=>undefined);};
+    refresh();window.addEventListener('speakeasy:client-event',refresh);window.addEventListener('focus',refresh);
+    const stop=subscribeSocialChanges(refresh);document.addEventListener('visibilitychange',refresh);
+    const timer=setInterval(refresh,30_000);
+    return()=>{alive=false;clearInterval(timer);stop();document.removeEventListener('visibilitychange',refresh);window.removeEventListener('speakeasy:client-event',refresh);window.removeEventListener('focus',refresh);};
+  },[]);
   const unread = friends.reduce((sum, f) => sum + f.unread, 0);
   const section = sectionOf(route);
 
@@ -332,7 +343,7 @@ function Shell() {
       <div className="w4-app" data-mobile-view={dataView}>
         <CallPanel />
         <div className="w4-shell">
-          <Rail active={section} unread={unread} requests={requests.length} navigate={navigate} />
+          <Rail active={section} unread={unread} requests={notificationUnread} navigate={navigate} />
 
           {showList ? (
             <>
@@ -378,7 +389,7 @@ function Shell() {
           <nav className="w4-tabbar w4-only-mobile" aria-label="主导航">
             {TAB_ITEMS.map((t) => {
               const badge =
-                t.key === "chats" ? unread : t.key === "discover" ? requests.length : 0;
+                t.key === "chats" ? unread : t.key === "discover" ? notificationUnread : 0;
               const isDot = false;
               return (
                 <button

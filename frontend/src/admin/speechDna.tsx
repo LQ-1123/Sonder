@@ -120,6 +120,9 @@ function valueLabel(field: string, value: string): string {
   return VALUE_LABEL[field]?.[value] ?? value;
 }
 
+export const speechDimensionLabel=fieldLabel;
+export const speechValueLabel=valueLabel;
+
 /* -------------------------------------------------------------------------- */
 /* 编辑器                                                                      */
 /* -------------------------------------------------------------------------- */

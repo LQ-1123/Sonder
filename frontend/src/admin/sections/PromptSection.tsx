@@ -30,7 +30,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AdminApiError, apiDelete, apiGet, apiPost, apiPut, withQuery } from "../api";
 import { adminKeys } from "../queryKeys";
 import { extractTavernStyleCandidates, type TavernStyleCandidate } from "../promptStyleImport";
-import PlatformPromptCard from "./PlatformPromptCard";
 import {
   Badge,
   Button,
@@ -645,7 +644,6 @@ export default function PromptSection() {
 
   return (
     <section className="admin-section">
-      <PlatformPromptCard />
       <ToastStack toasts={toasts} />
 
       <div className="admin-section-head">

@@ -20,6 +20,24 @@ from app.v3 import reports
 router = APIRouter(prefix="/reports")
 
 
+@router.get('/moderation/automatic')
+async def automatic_moderation_queue(request: Request,user_id: str='') -> dict:
+    from app.v3 import automatic_moderation
+    from app.jobs import run_db_thread
+    return await run_db_thread(automatic_moderation.queue_summary,_db(request),user_id)
+
+
+@router.post('/moderation/automatic/{input_id}/retry')
+async def retry_automatic_moderation(request: Request,input_id: str) -> dict:
+    from app.v3.automatic_moderation import retry_input
+    from app.jobs import run_db_thread
+    try:await run_db_thread(retry_input,_db(request),input_id)
+    except ValueError as exc:raise HTTPException(409,str(exc)) from None
+    request.state.audit_action='moderation.automatic.retry'
+    request.state.audit_target=input_id
+    return {'ok':True}
+
+
 @router.get("/moderation/cases")
 async def moderation_cases(request: Request, status: str = "", user_id: str = "") -> dict:
     from app.v3 import moderation

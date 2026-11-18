@@ -42,6 +42,8 @@ import { selectVoicePrefetch } from "../voicePrefetch";
 import { canRequestSuggestion } from "../messageActions";
 import { adEvent } from "../v3/accountClient";
 import { safeLandingUrl } from "../v3/adEvents";
+import { useAdImpression } from "../v3/useAdImpression";
+import { clientApi, type SleepState } from "../v3/clientApi";
 import { ReportDialog } from "../v3/ReportDialog";
 import { callSession } from "../v3/callSession";
 import { registerOverlay } from "../navigationStore";
@@ -164,6 +166,23 @@ export function ChatPane({
   const friend = friendById(friendId);
   const msgs = messagesOf(friendId);
   const isTyping = typing[friendId];
+  const [sleepState,setSleepState]=useState<SleepState | null>(null);
+  const [waking,setWaking]=useState(false);
+  const [wakeCall,setWakeCall]=useState(false);
+  useEffect(() => {
+    let alive=true;
+    const refresh=() => { if(!document.hidden) void clientApi.sleepStatus(friendId).then(s=>{ if(alive)setSleepState(s); }).catch(()=>undefined); };
+    refresh();
+    const timer=setInterval(refresh,15_000);
+    window.addEventListener('focus',refresh); document.addEventListener('visibilitychange',refresh);
+    return ()=>{alive=false;clearInterval(timer);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);};
+  },[friendId]);
+  const wakeFriend=async () => {
+    setWaking(true);
+    try { setSleepState(await clientApi.wakeFriend(friendId)); await loadThread(friendId); }
+    catch { showToast('唤醒未完成，请重试','error'); }
+    finally {setWaking(false);}
+  };
   useEffect(() => { void loadThread(friendId); }, [friendId, loadThread]);
 
   useEffect(() => {
@@ -511,7 +530,15 @@ export function ChatPane({
   };
 
   /** 顺序播放后端逐句下发的语音；播完自动继续听用户说 */
-  const startCall = () => { if (friend) void callSession.start(friend); };
+  const startCall = async () => {
+    if(!friend)return;
+    try {
+      const state=await clientApi.sleepStatus(friendId);
+      setSleepState(state);
+      if(state.state==='waiting_sleep'){setWakeCall(true);return;}
+      void callSession.start(friend);
+    } catch {showToast('暂时无法确认通话状态，请重试','error');}
+  };
 
   const grouped = useMemo(() => {
     const out: Array<{ day: string; items: Message[] }> = [];
@@ -712,6 +739,8 @@ export function ChatPane({
 
       <div className="w4-chat-layout">
         <div className="w4-chat">
+          {sleepState?.state==='waiting_sleep' ? <div role="status" className="se-connection-error"><span>TA 正在休息。消息已保存{sleepState.next_wake_at ? `，预计 ${new Date(sleepState.next_wake_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} 醒来后回复` : '，醒来后回复'}。</span><button disabled={waking} onClick={()=>void wakeFriend()}>{waking?'正在唤醒…':'唤醒 TA'}</button></div> : null}
+          {wakeCall ? <div role="dialog" aria-modal="true" aria-label="唤醒并通话" className="admin-card"><p>TA 正在休息。是否唤醒并开始通话？唤醒只对你生效，空闲 30 分钟或累计 2 小时后恢复休息。</p><button onClick={()=>{setWakeCall(false);if(friend)void callSession.start(friend,true);}}>唤醒并通话</button><button onClick={()=>setWakeCall(false)}>取消</button></div> : null}
           <div className="w4-chat-scroll" ref={scrollRef}>
             <div className="w4-chat-inner">
               {hasOlder ? <button className="se-load-older" disabled={loadingOlder} onClick={async () => {
@@ -1518,6 +1547,7 @@ function SuggestionCard({
 function ChatAdCard({ message, friend }: { message: Message; friend: Friend }) {
   const ad = message.ad;
   const [hidden, setHidden] = useState(false);
+  const impressionRef=useAdImpression(ad?.delivery_id,hidden);
   const [feedback, setFeedback] = useState("");
   const [reporting, setReporting] = useState(false);
 
@@ -1531,7 +1561,7 @@ function ChatAdCard({ message, friend }: { message: Message; friend: Friend }) {
   };
 
   return (
-    <div className="w4-msg" data-chat-ad="1">
+    <div ref={impressionRef} className="w4-msg" data-chat-ad="1">
       <button className="w4-msg-avatar" onClick={() => undefined} aria-label="人物头像">
         <Avatar friend={friend} size={36} />
       </button>

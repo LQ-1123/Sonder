@@ -35,6 +35,7 @@ MAX_PCM_BYTES = 16000 * 2 * 30
 class CallIn(BaseModel):
     friend_id: str = Field(min_length=1, max_length=100)
     request_id: str = Field(default="", max_length=100)
+    wake_and_call: bool = False
 
 
 async def require_user(request: Request) -> str:
@@ -75,6 +76,20 @@ async def create_call(body: CallIn, request: Request) -> dict:
     friend = await asyncio.to_thread(services.db.get_friend, body.friend_id, owner_user_id=user)
     if not friend or friend.get("owner_user_id") != user:
         raise HTTPException(404, "好友不存在")
+    from app.v3 import sleep_chat
+    if sleep_chat.enabled(request):
+        # Existing admitted sessions retain their reconnect grace at bedtime.
+        REGISTRY._purge(time.time())
+        existing=next((c for c in REGISTRY._calls.values() if body.request_id and c.user_id==user and c.friend_id==body.friend_id and c.request_id==body.request_id),None)
+        state=sleep_chat.wake(services.db,friend) if body.wake_and_call else sleep_chat.status(services.db,friend)
+        if state['state']=='waiting_sleep' and not existing:
+            raise HTTPException(409,detail=state)
+        if body.wake_and_call and state['state']=='awake':
+            with services.db._lock:
+                pending=services.db.conn.execute("SELECT 1 FROM sleep_chat_queue q LEFT JOIN sleep_chat_batches b ON b.id=q.batch_id WHERE q.friend_id=? AND (q.batch_id='' OR b.state<>'done') LIMIT 1",(friend['id'],)).fetchone()
+            if pending:
+                async with services.chat.foreground_turn(user,friend['id']):
+                    await sleep_chat.drain(services.chat,friend)
     try:
         call = REGISTRY.create(user, body.friend_id, friend.get("reply_language") or "en",
                                request_id=body.request_id)
@@ -309,6 +324,11 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
             await report("empty-transcript", turn_id)
             return
         if runtime.begin_turn(turn_id, text.strip()):
+            from app.v3 import sleep_chat
+            await asyncio.to_thread(sleep_chat.touch,services.db,friend)
+            from app.v3.automatic_moderation import enqueue
+            await asyncio.to_thread(enqueue,services.db,call.user_id,'voice_transcript',f'{call_id}:{turn_id}',text.strip(),
+                context={'messages':runtime.history[-8:]})
             runtime.generation = asyncio.create_task(generate(text.strip(), turn_id), name=f"call-reply:{call_id}")
 
     async def finalize_turn(turn_id: str, audio: bytes):

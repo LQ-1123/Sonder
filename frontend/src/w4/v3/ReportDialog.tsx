@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { reportContent, type ReportTarget } from "./accountClient";
 import { describeAuthFailure } from "./authFlow";
+import { navigateTo } from "../navigationStore";
 
 const CATEGORIES: Array<{ key: string; label: string }> = [
   { key: "harassment", label: "骚扰 / 攻击" },
@@ -84,8 +85,9 @@ export function ReportDialog({
         {sent ? (
           <>
             <p style={{ margin: 0, fontSize: 13, opacity: 0.78 }}>
-              已提交，运营会尽快核查。你可以在设置 · 账号里查看处理状态（同一内容 24 小时内只需举报一次）。
+              已提交，运营会尽快核查。你可以查看举报处理状态（同一内容 24 小时内只需举报一次）。
             </p>
+            <button type="button" onClick={()=>{onClose();navigateTo({name:'settings',section:'reports'});}}>查看举报处理状态</button>
             <button
               type="button"
               onClick={onClose}

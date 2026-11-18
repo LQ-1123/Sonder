@@ -88,7 +88,7 @@ export function mergeMessages(current: Message[], incoming: Message[], removeIds
  * - 乐观消息不晚于服务端最新一条却仍没被确认 → 这次 POST 实际没落库/丢失，
  *   标记 failed 让用户点重试（复用同一 clientId，后端幂等不会重复落库）。
  */
-export function reconcileThread(current: Message[], incoming: Message[], friendId: string): Message[] {
+export function reconcileThread(current: Message[], incoming: Message[], friendId: string, activeClientIds?: ReadonlySet<string>): Message[] {
   const merged = mergeMessages(current, incoming);
   const fresh = incoming.filter((item) => item.friendId === friendId);
   if (!fresh.length) return merged;
@@ -100,6 +100,7 @@ export function reconcileThread(current: Message[], incoming: Message[], friendI
   if (!newest) return merged;
   return merged.map((item) => {
     if (item.friendId !== friendId || !isOptimisticMessage(item) || item.failed) return item;
+    if (item.clientId && activeClientIds?.has(item.clientId)) return item;
     const at = Date.parse(item.time);
     if (Number.isFinite(at) && at <= newest) return { ...item, failed: true };
     return item;

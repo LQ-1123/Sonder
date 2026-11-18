@@ -348,4 +348,43 @@ async def admin_overview(request: Request) -> dict:
         "server_time_iso": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
+
+@router.get("/workbench")
+async def admin_workbench(request: Request) -> dict:
+    """Actionable operator counts; legacy overview shape remains compatible."""
+    db = deps.db(request)
+    snapshot = await admin_overview(request)
+    from app.v3 import push_config
+    push = push_config.effective()
+    snapshot["services"]["jpush"] = _status_entry(bool(push.get("app_key") and push.get("master_secret")), bool(push.get("app_key") and push.get("master_secret")), push.get("source", ""))
+    attention = {
+        "waiting_media": _count(db, "SELECT COUNT(*) FROM post_queue WHERE status='waiting_media'"),
+        "review_posts": _count(db, "SELECT COUNT(*) FROM post_queue WHERE status='review'"),
+        "failed_posts": _count(db, "SELECT COUNT(*) FROM post_queue WHERE status='failed'"),
+        "reports": _count(db, "SELECT COUNT(*) FROM v3_reports WHERE status IN ('open','reviewing')"),
+        "appeals": _count(db, "SELECT COUNT(*) FROM moderation_appeals WHERE status='pending'"),
+        "mail_failed": _count(db, "SELECT COUNT(*) FROM moderation_mail_outbox WHERE status='failed'"),
+    }
+    pool = getattr(getattr(request.app.state, "v2", None), "provider_pool", None)
+    provider_stats = pool.stats() if pool else {"resources": [], "active": 0, "waiting": 0}
+    from app.websearch import config as search_config
+    search = search_config.load(db) if db is not None else {}
+    search_ready = bool(search.get("enabled") and (search.get("has_fallback_key") or any(row.get("provider") in {"llm", "websearch"} and row.get("state") == "active" for row in provider_stats.get("resources", []))))
+    snapshot["services"]["websearch"] = _status_entry(search_ready, search_ready, "admin")
+    # Never return provider credentials or private payloads on the workbench.
+    resources = [{key: row.get(key) for key in ("id", "provider", "model", "state", "active", "last_error", "quota_group_active", "quota_group_limit")}
+                 for row in provider_stats.get("resources", [])]
+    attention["provider_errors"] = sum(bool(row.get("last_error")) for row in resources)
+    effective_today = 0
+    from app.v3 import engagement
+    if db is not None:
+        engagement.ensure_schema(db)
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+        ids = _rows(db, "SELECT a.user_id FROM v3_accounts a JOIN v3_users u ON u.id=a.user_id WHERE a.status='active' AND a.email_verified_at<>'' AND u.archived_at=''")
+        for row in ids:
+            days = engagement.user_rollup(db, row[0])["days"]
+            effective_today += any(day["date"] == today and day["effective"] for day in days)
+    return {"overview": snapshot, "attention": attention, "effective_today": effective_today,
+            "providers": {"resources": resources, "active": provider_stats.get("active", 0), "waiting": provider_stats.get("waiting", 0)}}
+
 __all__ = ["SERVICE_KEYS", "router"]

@@ -101,23 +101,36 @@ async def lifespan(app: FastAPI):
 
     migrate_tags(db)
     repair_persona_voices(db)
+    from app.v3.role_locations import repair_legacy_timezones
+    timezone_repairs=repair_legacy_timezones(db)
+    if timezone_repairs['updated']:log.info('Repaired public role timezones: %s',timezone_repairs['updated'])
     app.state.v3 = V3Service(db, engines, str(settings.data_path))
     app.state.v3_audio = PersonaAudioCache(
         db, app.state.v2.voice, os.path.join(str(settings.data_path), "v3_audio"))
     app.state.session_store = SessionStore(ttl_s=float(os.getenv("SESSION_TTL_S", "3600")))
     app.state.background_jobs = DurableJobQueue(db.conn, lock=db._lock)
-    from app.v3 import account_deletion
+    from app.v3 import account_deletion, automatic_moderation, memory_projection, sleep_chat, technical_abuse
     from app.v3 import moderation
     from app.v3 import daily_schedules
     from app.admin import workshop
     daily_schedules.ensure_schema(db)
     workshop.ensure_schema(db)
     moderation.ensure_schema(db)
+    memory_projection.ensure_schema(db)
+    automatic_moderation.ensure_schema(db)
+    technical_abuse.ensure_schema(db)
+    sleep_chat.ensure_schema(db)
     account_deletion.ensure_schema(db)
 
     # No provider or world generation is awaited before serving requests.
     from app.providers.metrics import periodic_flush
-    from app.maintenance import publisher_loop
+    from app.maintenance import publisher_loop, foreground_busy
+    from app.jobs import background_scope
+    async def moderation_loop():
+        # Moderation remains independent from maintenance scheduling but yields
+        # before model calls when the user is chatting or in a call.
+        with background_scope(lambda: foreground_busy(app, active_calls=calls.REGISTRY.active_count())):
+            await automatic_moderation.worker(db, engines.llm)
     tasks = [
         asyncio.create_task(account_deletion.erasure_worker(db, str(settings.data_path)), name="account-erasure"),
         asyncio.create_task(maintenance_loop(app, settings, engines, app.state.background_jobs),
@@ -127,6 +140,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(periodic_flush(app.state.v2.provider_pool), name='provider-metrics'),
         asyncio.create_task(moderation.mail_worker(db), name="moderation-mail"),
         asyncio.create_task(publisher_loop(db), name="content-publisher"),
+        asyncio.create_task(moderation_loop(), name="automatic-moderation"),
+        asyncio.create_task(sleep_chat.run_worker(app.state.v2), name="sleep-chat"),
     ]
     app.state.maintenance_task = tasks[1]
     app.state.client_events_task = tasks[2]
@@ -173,6 +188,8 @@ def create_app() -> FastAPI:
         description="本地语音栈（Silero-VAD + faster-whisper + CosyVoice2/F5-TTS）+ 云端 LLM 的实时英语口语对练。",
         lifespan=lifespan,
     )
+    from app.v3.technical_abuse import TechnicalAbuseMiddleware
+    app.add_middleware(TechnicalAbuseMiddleware)
     from app.capacity import CapacityError
     @app.exception_handler(CapacityError)
     async def capacity_error(request: Request, exc: CapacityError):

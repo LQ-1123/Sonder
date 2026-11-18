@@ -202,7 +202,7 @@ export class CallSessionController {
     this.update(this.snapshot);
   }
 
-  async start(friend: { id: string; name: string }): Promise<void> {
+  async start(friend: { id: string; name: string }, wakeAndCall = false): Promise<void> {
     if (this.snapshot) return;
     if (
       typeof window !== "undefined" &&
@@ -231,7 +231,7 @@ export class CallSessionController {
     this.update(this.snapshot);
     try {
       const requestId = crypto.randomUUID();
-      const ticket = await clientApi.createCall(friend.id, requestId);
+      const ticket = await clientApi.createCall(friend.id, requestId,wakeAndCall);
       if (this.disposed || !this.snapshot) { await clientApi.endCall(ticket.call_id).catch(() => undefined); return; }
       const identity = await currentClientIdentity();
       if (this.disposed || !this.snapshot) { await clientApi.endCall(ticket.call_id).catch(() => undefined); return; }

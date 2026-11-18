@@ -6,7 +6,7 @@ import io
 import json
 import time
 import wave
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import websockets
@@ -49,6 +49,12 @@ def public_failure(status: int = 0) -> str:
         return '账户额度不足'
     if status == 429:
         return '上游暂时限流，请稍后测试'
+    if status == 400:
+        return '验证请求参数与所选模型不兼容，请检查模型配置'
+    if status == 404:
+        return '上游模型或接口地址不存在，请检查端点与模型'
+    if status in (408, 504):
+        return '上游验证请求超时，请稍后重试'
     return '上游连接或业务响应未通过验证，请检查端点与模型'
 
 
@@ -92,10 +98,19 @@ async def probe_resource(resource: dict, *, transport=None, client=None, ws_conn
                     await socket.close()
             else:
                 headers = {'Authorization': f'Bearer {key}'}
-                if provider == 'llm':
+                if provider == 'websearch':
+                    response = await client.post(base + '/search', headers=headers,
+                        json={'query':'public web search connectivity test','max_results':1,'include_answer':False})
+                elif provider == 'llm':
+                    payload = {'model': model, 'messages': [{'role': 'user', 'content': 'Reply OK.'}],
+                               'max_tokens': 32, 'stream': False}
+                    # Official DeepSeek models can spend the entire tiny probe
+                    # allowance on reasoning. Probe visible generation directly;
+                    # do not send vendor-specific options to arbitrary gateways.
+                    if (urlsplit(base).hostname or '').lower() == 'api.deepseek.com':
+                        payload['thinking'] = {'type': 'disabled'}
                     response = await client.post(base + '/chat/completions', headers=headers,
-                        json={'model': model, 'messages': [{'role': 'user', 'content': 'Reply OK.'}],
-                              'max_tokens': 8, 'stream': False})
+                        json=payload)
                 elif provider == 'fish':
                     headers['model'] = model
                     capabilities = resource.get('capabilities') or {}
@@ -117,15 +132,23 @@ async def probe_resource(resource: dict, *, transport=None, client=None, ws_conn
                 else:
                     body = response.json()
                     if provider == 'llm':
-                        content = body.get('choices', [{}])[0].get('message', {}).get('content')
+                        choices = body.get('choices') or []
+                        choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+                        content = (choice.get('message') or {}).get('content')
                         if not isinstance(content, str) or not content.strip():
+                            if choice.get('finish_reason') == 'length':
+                                return {'ok': False, 'message': '模型已连通，但未在验证输出额度内生成正文，请检查推理设置', 'status_code': 422}
                             raise ValueError('empty model output')
+                    elif provider == 'websearch':
+                        if not isinstance(body.get('results'), list): raise ValueError('invalid search results')
                     elif not isinstance(body.get('text'), str):
                         raise ValueError('invalid transcription')
         return {'ok': True, 'message': '业务连接验证通过', 'status_code': 200,
                 'latency_ms': round((time.monotonic() - started) * 1000, 1)}
     except asyncio.CancelledError:
         raise
+    except (TimeoutError, httpx.TimeoutException):
+        return {'ok': False, 'message': public_failure(504), 'status_code': 504}
     except Exception as exc:
         status = getattr(exc, 'status_code', 0)
         if not status:

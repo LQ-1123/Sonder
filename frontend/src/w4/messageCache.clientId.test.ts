@@ -76,6 +76,12 @@ describe("mergeMessages / clientId", () => {
 });
 
 describe("reconcileThread / loadThread 对齐", () => {
+  it("切回线程时不会把尚未完成的 POST 误判成失败", () => {
+    const pending=optimistic({id:"pending-active",clientId:"active-send",time:"2026-01-01T00:00:03.000Z"});
+    const server=message({id:"newer",time:"2026-01-01T00:00:04.000Z"});
+    const reconciled=reconcileThread([pending],[server],"friend-1",new Set(["active-send"]));
+    expect(reconciled.find(item=>item.clientId==="active-send")?.failed).toBeUndefined();
+  });
   it("比服务端最新消息还新的乐观消息保持发送中", () => {
     const pending = optimistic({ id: "pending-1", time: "2026-01-01T00:00:05.000Z" });
     const server = message({ id: "srv-1", time: "2026-01-01T00:00:04.000Z" });

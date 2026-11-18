@@ -1,6 +1,6 @@
 "use client";
 import { CoalescedRefresh } from "../clientRefresh";
-import { subscribeSocialChanges } from "../socialChanges";
+import { publishSocialChange, subscribeSocialChanges } from "../socialChanges";
 import type { ClientEvent } from "./clientEvents";
 
 import { useShallow } from "zustand/react/shallow";
@@ -22,7 +22,7 @@ import { useApp } from "../store";
 import { resolveAvatar } from "../avatar";
 import { haptic } from "../../theme/haptics";
 import { Avatar } from "../ui";
-import { nativeBridge } from "./clientApi";
+import { clientApi, nativeBridge } from "./clientApi";
 import {
   acceptEvent,
   declineEvent,
@@ -42,6 +42,14 @@ const TYPE_TEXT: Record<string, string> = {
 };
 
 export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
+  const [systems,setSystems]=useState<Awaited<ReturnType<typeof clientApi.notifications>>['items']>([]);
+  const [systemUnread,setSystemUnread]=useState(0);
+  useEffect(()=>{
+    let alive=true;
+    const refresh=()=>{void clientApi.notifications().then(r=>{if(alive){setSystems(r.items);setSystemUnread(r.unread);}}).catch(()=>undefined);};
+    refresh();window.addEventListener('speakeasy:client-event',refresh);window.addEventListener('focus',refresh);
+    return()=>{alive=false;window.removeEventListener('speakeasy:client-event',refresh);window.removeEventListener('focus',refresh);};
+  },[]);
   const requests = useApp((state) => state.requests);
   const acceptRequest = useApp((state) => state.acceptRequest);
   const declineRequest = useApp((state) => state.declineRequest);
@@ -140,9 +148,11 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
   const readAll = async () => {
     try {
       await markAllEventsRead();
+      await clientApi.readNotifications();setSystemUnread(0);setSystems(prev=>prev.map(e=>({...e,is_read:true})));
       for (const event of events) nativeBridge()?.cancelNotification?.(`social:${event.id}`);
       setEvents((prev) => prev.map((e) => ({ ...e, is_read: true })));
       setUnread(0);
+      publishSocialChange();
       haptic("save");
     } catch {
       showToast("操作失败");
@@ -168,7 +178,7 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
   const open = async (ev: SocialEvent) => {
     if (!ev.is_read) {
       void markEventRead(ev.id)
-        .then(() => nativeBridge()?.cancelNotification?.(`social:${ev.id}`))
+        .then(() => {nativeBridge()?.cancelNotification?.(`social:${ev.id}`);publishSocialChange();})
         .catch(() => undefined);
       setEvents((prev) => prev.map((x) => (x.id === ev.id ? { ...x, is_read: true } : x)));
       setUnread((n) => Math.max(0, n - 1));
@@ -184,7 +194,7 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
         </button>
         <div className="w4-head-main">
           <div className="w4-head-title disc-head-title">通知</div>
-          <div className="w4-head-sub">{unread > 0 ? `${unread} 条未读` : "AI 人物的互动"}</div>
+          <div className="w4-head-sub">{unread+systemUnread > 0 ? `${unread+systemUnread} 条未读` : "系统消息与人物互动"}</div>
         </div>
         <div className="w4-head-actions disc-head-actions">
           <button className="w4-btn disc-readall" onClick={() => void readAll()}>
@@ -198,6 +208,7 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
 
       <div className="w4-scroll">
         <div className="w4-feed disc-events-page">
+          {systems.length ? <section aria-label="系统通知" className="disc-events">{systems.map(event=><button key={event.id} className={`disc-event ${event.is_read?'':'is-unread'}`} onClick={()=>{void clientApi.markEventRead(event.id).then(()=>{setSystems(rows=>rows.map(e=>e.id===event.id?{...e,is_read:true}:e));if(!event.is_read)setSystemUnread(n=>Math.max(0,n-1));});}}><Bell size={24}/><div><strong>{String(event.payload.title??'系统通知')}</strong><p>{String(event.payload.message??event.payload.text??event.payload.reason??'你有一条新的系统通知')}</p><small>{relTimeOf(event.created_at)}</small></div></button>)}</section>:null}
           {loading ? (
             <div className="disc-state">
               <div className="disc-spinner" aria-hidden />
@@ -226,7 +237,7 @@ export function EventsView({ navigate }: { navigate: (r: Route) => void }) {
             </div>)}
           </div> : null}
 
-          {!loading && !error && events.length === 0 && extraRequests.length === 0 ? (
+          {!loading && !error && events.length === 0 && extraRequests.length === 0 && systems.length===0 ? (
             <div className="disc-state">
               <div className="disc-state-icon">
                 <Bell size={28} strokeWidth={1.6} />

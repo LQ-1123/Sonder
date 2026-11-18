@@ -31,12 +31,13 @@ class CapacityError(RuntimeError):
 
 class ChatAdmission:
     def __init__(self, *, concurrency: int | None = None, queue_size: int | None = None,
-                 timeout_s: float = 30):
+                 timeout_s: float = 30, per_user_limit: int | None = None):
         self.limit = max(1, concurrency if concurrency is not None else env_int('SE_CHAT_CONCURRENCY', 10, 1, 100))
         self.queue_size = max(0, queue_size if queue_size is not None else env_int('SE_CHAT_QUEUE_SIZE', 20, 0, 200))
         self.timeout_s = max(.001, min(30.0, timeout_s))
+        self.per_user_limit=max(1,min(10,per_user_limit if per_user_limit is not None else env_int('SE_CHAT_PER_USER_CONCURRENCY',3,1,10)))
         self.active = 0
-        self._users: set[str] = set()
+        self._users: set[tuple[str,str]] = set()
         self._waiting: deque[asyncio.Future] = deque()
         self._counts = {'accepted': 0, 'rejected': 0, 'timeouts': 0, 'completed': 0}
         self.last_activity = 0.0
@@ -59,12 +60,16 @@ class ChatAdmission:
             future.set_result(None)
 
     @asynccontextmanager
-    async def turn(self, user_id: str):
+    async def turn(self, user_id: str, *, conversation_id: str | None = None):
         user_id = str(user_id)
-        if user_id in self._users or (self.active >= self.limit and len(self._waiting) >= self.queue_size):
+        key=(user_id,str(conversation_id or ''))
+        user_turns=sum(owner==user_id for owner,_ in self._users)
+        if (key in self._users or (user_id,'') in self._users
+                or (conversation_id is None and user_turns) or user_turns>=self.per_user_limit
+                or (self.active >= self.limit and len(self._waiting) >= self.queue_size)):
             self._counts['rejected'] += 1
             raise CapacityError('当前消息仍在处理或服务繁忙，请稍后重试')
-        self._users.add(user_id)
+        self._users.add(key)
         self.last_activity = time.monotonic()
         self._counts['accepted'] += 1
         future = None
@@ -94,7 +99,7 @@ class ChatAdmission:
                     self._waiting.remove(future)
             if acquired:
                 self._release()
-            self._users.discard(user_id)
+            self._users.discard(key)
             self.last_activity = time.monotonic()
 
 

@@ -11,7 +11,7 @@
  *    表单控件都有 label 关联——这些一次性做对，后面 16 个分区就不用重复想。
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 /* -------------------------------------------------------------------------- */
@@ -132,12 +132,16 @@ export function Field({
   children: ReactNode;
   htmlFor?: string;
 }) {
+  const generatedId = useId();
+  const child = isValidElement<{id?: string}>(children) ? children : null;
+  const isControl = child && (child.type === TextInput || child.type === TextArea || child.type === Select || ["input", "textarea", "select"].includes(String(child.type)));
+  const controlId = htmlFor || child?.props.id || (isControl ? `admin-field-${generatedId}` : undefined);
   return (
     <div className="admin-field">
-      <label className="admin-field-label" htmlFor={htmlFor}>
+      <label className="admin-field-label" htmlFor={controlId}>
         {label}
       </label>
-      {children}
+      {isControl && child ? cloneElement(child, {id: controlId}) : children}
       {error ? <div className="admin-field-error">{error}</div> : null}
       {hint && !error ? <div className="admin-field-hint">{hint}</div> : null}
     </div>

@@ -9,16 +9,13 @@
  * - 未成年人/未开启账号不会拿到这类条目（服务端判定）。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useAdImpression } from "./useAdImpression";
 
 import { adEvent } from "./accountClient";
 import {
-  adEventBody,
   hideDelivery,
-  impressionAlreadyReported,
-  markImpressionReported,
   safeLandingUrl,
-  shouldReportImpression,
 } from "./adEvents";
 
 export interface SponsoredItem {
@@ -45,36 +42,9 @@ export function SponsoredCard({
   onHide?: (deliveryId: string) => void;
 }) {
   const deliveryId = deliveryOf(item);
-  const ref = useRef<HTMLDivElement | null>(null);
-  const seenAt = useRef<number>(0);
   const [hidden, setHidden] = useState(false);
+  const ref = useAdImpression(deliveryId,hidden);
   const [feedback, setFeedback] = useState("");
-
-  useEffect(() => {
-    if (!deliveryId || impressionAlreadyReported(deliveryId)) return;
-    const node = ref.current;
-    if (!node || typeof IntersectionObserver === "undefined") return;
-    seenAt.current = 0;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        if (entry.isIntersecting) {
-          seenAt.current = Date.now();
-          return;
-        }
-        if (!seenAt.current) return;
-        const visibleMs = Date.now() - seenAt.current;
-        seenAt.current = 0;
-        if (!shouldReportImpression(visibleMs)) return;
-        markImpressionReported(deliveryId);
-        void adEvent(deliveryId, "impression", adEventBody("impression", visibleMs).payload as Record<string, unknown>).catch(() => undefined);
-      },
-      { threshold: 0.6 },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [deliveryId]);
 
   if (hidden) return null;
   const landing = safeLandingUrl(item.landing_url);

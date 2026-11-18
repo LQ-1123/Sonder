@@ -61,6 +61,13 @@ def test_job_error_does_not_store_provider_or_private_exception_text(tmp_path):
     assert queue.retry(job_id)
 
 
+def test_collection_result_preserves_safe_feedback_and_excludes_raw_upstream_text(tmp_path):
+    conn=sqlite3.connect(tmp_path/'collection-jobs.sqlite');queue=DurableJobQueue(conn)
+    ident=queue.enqueue('content_generate',{},dedupe_key='collection-result')
+    queue.run_one({'content_generate':lambda _:dict(new_events=2,images=1,missing_images=1,status='done',reason='no_new_events',secret='private')})
+    assert queue.get_result(ident)==dict(new_events=2,images=1,missing_images=1,status='done',reason='no_new_events')
+
+
 def test_budget_pause_retains_task_without_exhausting_retries(tmp_path):
     from app.v3.content_budget import BudgetExhausted
     conn=sqlite3.connect(tmp_path/'jobs.sqlite');queue=DurableJobQueue(conn,max_attempts=1)

@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import SearchConfigCard, { EvidenceView } from "./SearchConfigCard";
 import WorldEventsSection from "./WorldEventsSection";
+import WorldCollectionPanel, { COLLECTION_KEY } from "./WorldCollectionPanel";
+import NewsSourcesPanel from "./NewsSourcesPanel";
 
 vi.stubGlobal("React", React);
 const clients: QueryClient[] = [];
@@ -37,12 +39,56 @@ it("shows failed and stale search results honestly with accessible source links"
   expect(stale).toContain('rel="noopener noreferrer"');
 });
 
-it("asks for an explicit tracking window and time zone instead of event-pool slots", () => {
+it("starts with the event list and opens creation explicitly without legacy event-pool slots", () => {
   const html = render(<WorldEventsSection />, ["admin", "world-events"], { items: [] });
-  expect(html).toContain('type="datetime-local"');
-  expect(html).toContain('id="world-start"');
-  expect(html).toContain('id="world-end"');
-  expect(html).toContain('value="Asia/Shanghai"');
-  expect(html).toContain("保存并自动匹配");
+  expect(html).toContain("新建事件");
+  expect(html).toContain("一键采集");
+  expect(html).not.toContain('id="world-title"');
   expect(html).not.toContain("领取名额");
+});
+
+it("shows exact automatic times, budget failure, and image outcomes without claiming missing images", () => {
+  const html=render(<WorldCollectionPanel />,COLLECTION_KEY,{
+    timezone:"Asia/Shanghai",new_events:2,schedule_times:["09:00","15:00"],next_run_at:"2026-11-18T01:00:00Z",
+    settings:{enabled:true,new_events_per_day:20,collector:"websearch"},budget:{search_used:30,search_limit:30,llm_used:18,llm_limit:300},blocked_reason:"budget_exhausted",
+    job:{id:"j",status:"done",updated_at:1,result:{new_events:2,images:1,missing_images:1,status:"done"}},
+  });
+  expect(html).toContain("09:00、15:00");
+  expect(html).toContain("设置自动采集时间");
+  expect(html).toContain("额度已用完");
+  expect(html).toContain("配图 1 条");
+  expect(html).toContain("1 条暂未获取到配图，文字已保存");
+});
+
+it("shows free collection and distinguishes source image references from authorized media",()=>{
+  const html=render(<WorldCollectionPanel/>,COLLECTION_KEY,{
+    timezone:"Asia/Shanghai",new_events:12,schedule_times:["09:00"],next_run_at:null,
+    settings:{enabled:false,new_events_per_day:20,collector:"free_news"},budget:{search_used:30,search_limit:30,llm_used:300,llm_limit:300},
+    job:{id:"free",status:"done",updated_at:1,result:{new_events:12,images:0,source_images:8,missing_images:12,status:"done"}},
+  });
+  expect(html).toContain("免费 RSS / Atom");
+  expect(html).toContain("来源带图 8 条");
+  expect(html).not.toContain("额度已用完");
+});
+
+it("shows independently failed sources and a free supplement without requesting credentials",()=>{
+  const html=render(<NewsSourcesPanel/>,["admin","news-sources"],{
+    settings:{gdelt_enabled:true,sources:[{id:"nasa",name:"NASA",field:"science",url:"https://www.nasa.gov/feed",enabled:true}]},
+    health:{sources:[{id:"nasa",status:"ok"}],gdelt:{enabled:true,status:"rate_limited"}},
+  });
+  expect(html).toContain("NASA · 可用");
+  expect(html).toContain("限流，稍后自动重试");
+  expect(html).toContain("管理新闻源");
+  expect(html).toContain("不消耗模型或付费搜索次数");
+});
+
+it("renders collected local images and original news source links", () => {
+  const html=render(<WorldEventsSection />,["admin","world-events"],{items:[{
+    id:"e",title:"真实报道",description:"已核实内容",tags:["science"],timezone:"UTC",status:"active",minimum_score:40,
+    media:["/media/report.webp","javascript:bad"],sources:[{url:"https://example.org/report",title:"原始报道"}],
+  }]});
+  expect(html).toContain('src="/media/report.webp"');
+  expect(html).toContain('href="https://example.org/report"');
+  expect(html).toContain("原始报道");
+  expect(html).not.toContain("javascript:bad");
 });

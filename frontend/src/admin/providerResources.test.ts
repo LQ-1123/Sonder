@@ -24,6 +24,10 @@ const resource: ProviderResource = {
 beforeEach(() => vi.resetAllMocks());
 
 describe("provider resource forms", () => {
+  it("merges live error and clears recovered errors without changing operator enablement", () => {
+    expect(liveResource(resource, {state: "cooldown", last_error: "rate_limited", enabled: false})).toMatchObject({last_error: "rate_limited", enabled: true});
+    expect(liveResource({...resource, last_error: "rate_limited"}, {state: "active", last_error: ""}).last_error).toBe("");
+  });
   it("uses the latest polled health while retaining the operator enabled flag", () => {
     expect(liveResource(resource, { state: "cooldown", active: 0 })).toMatchObject({ state: "cooldown", enabled: true });
     expect(liveResource(resource, undefined).state).toBe(resource.state);

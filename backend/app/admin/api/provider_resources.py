@@ -92,7 +92,7 @@ async def stats(request: Request, provider: str | None = None, resource_ids: str
     snapshot = pool.stats(provider, include_resources=False)
     groups = snapshot.get('providers', {})
     if isinstance(groups, dict):
-        names = [provider] if provider else ['fish', 'deepgram', 'llm', 'siliconflow']
+        names = [provider] if provider else ['fish', 'deepgram', 'llm', 'siliconflow', 'websearch']
         groups = [dict(groups.get(name, {'enabled': False}), provider=name) for name in names]
     resources = [pool.resource_stats(rid) for rid in ids if pool.resource_stats(rid)]
     budgets = await run_db_thread(group_budgets, pool.store, [row['quota_group_id'] for row in resources])

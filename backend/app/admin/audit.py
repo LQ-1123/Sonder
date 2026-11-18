@@ -79,23 +79,30 @@ def ensure_audit_table(db: Any) -> bool:
     if conn is None:
         return False
     key = id(db)
-    if key in _ENSURED:
-        return True
     lock = getattr(db, "_lock", None)  # noqa: SLF001
     try:
         if lock is not None:
             with lock, conn:
                 for statement in _AUDIT_DDL:
                     conn.execute(statement)
+                _migrate_audit_columns(conn)
         else:  # pragma: no cover - 非标准 DB 壳
             with conn:
                 for statement in _AUDIT_DDL:
                     conn.execute(statement)
+                _migrate_audit_columns(conn)
     except sqlite3.Error as exc:
         log.warning("admin_audit 建表失败（忽略）: %s", exc)
         return False
     _ENSURED.add(key)
     return True
+
+
+def _migrate_audit_columns(conn: Any) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(admin_audit)")}
+    for name, default in (("actor", "legacy"), ("operation", "mutation"), ("result", "unknown")):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE admin_audit ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
 
 
 def reset_ensure_cache() -> None:
@@ -208,6 +215,9 @@ def write_audit(
     summary: str = "",
     at: str | None = None,
     audit_id: str | None = None,
+    actor: str = "legacy",
+    operation: str = "mutation",
+    result: str = "succeeded",
 ) -> dict[str, Any] | None:
     """写一条操作日志；成功返回落库的记录，失败返回 ``None``（不影响业务）。
 
@@ -221,6 +231,9 @@ def write_audit(
         "action": _clip(redact(action), 120),
         "target": _clip(redact(target), 240),
         "summary": _clip(redact(summary), 500),
+        "actor": _clip(redact(actor), 100),
+        "operation": operation if operation in {"mutation", "probe", "preview", "read"} else "mutation",
+        "result": result if result in {"succeeded", "failed", "unknown"} else "unknown",
     }
     conn = getattr(db, "conn", None)
     lock = getattr(db, "_lock", None)  # noqa: SLF001 - 与 DB 层共用连接与锁
@@ -232,8 +245,8 @@ def write_audit(
         if lock is not None:
             with lock, conn:
                 conn.execute(
-                    "INSERT INTO admin_audit (id, at, ip, action, target, summary)"
-                    " VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO admin_audit (id, at, ip, action, target, summary, actor, operation, result)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         record["id"],
                         record["at"],
@@ -241,13 +254,14 @@ def write_audit(
                         record["action"],
                         record["target"],
                         record["summary"],
+                        record["actor"], record["operation"], record["result"],
                     ),
                 )
         else:  # pragma: no cover - 非标准 DB 壳
             with conn:
                 conn.execute(
-                    "INSERT INTO admin_audit (id, at, ip, action, target, summary)"
-                    " VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO admin_audit (id, at, ip, action, target, summary, actor, operation, result)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         record["id"],
                         record["at"],
@@ -255,6 +269,7 @@ def write_audit(
                         record["action"],
                         record["target"],
                         record["summary"],
+                        record["actor"], record["operation"], record["result"],
                     ),
                 )
     except sqlite3.Error as exc:
@@ -308,7 +323,7 @@ def list_audit(
                     ).fetchone()[0]
                 )
                 rows = conn.execute(
-                    "SELECT id, at, ip, action, target, summary FROM admin_audit"
+                    "SELECT id, at, ip, action, target, summary, actor, operation, result FROM admin_audit"
                     f"{clause} ORDER BY at DESC, id DESC LIMIT ? OFFSET ?",
                     (*params, limit_v, offset_v),
                 ).fetchall()
@@ -319,7 +334,7 @@ def list_audit(
                 ).fetchone()[0]
             )
             rows = conn.execute(
-                "SELECT id, at, ip, action, target, summary FROM admin_audit"
+                "SELECT id, at, ip, action, target, summary, actor, operation, result FROM admin_audit"
                 f"{clause} ORDER BY at DESC, id DESC LIMIT ? OFFSET ?",
                 (*params, limit_v, offset_v),
             ).fetchall()

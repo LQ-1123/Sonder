@@ -5,6 +5,7 @@
 """
 
 from __future__ import annotations
+from app.v3 import sleep_chat
 
 import random
 
@@ -1320,12 +1321,34 @@ async def friend_status(request: Request, friend_id: str) -> dict:
     chat = getattr(services, "chat", None)
     replying = bool(getattr(chat, "is_replying", lambda _fid: False)(friend_id))
     return {
+        **(sleep_chat.status(services.db,friend) if sleep_chat.enabled(request) else {}),
         "friend_id": friend_id,
         "replying": replying,
         "started_at": getattr(chat, "replying_started_at", lambda _fid: None)(friend_id)
         if replying
         else None,
     }
+
+
+@router.post('/friends/{friend_id}/wake')
+async def wake_friend(request: Request,friend_id: str) -> dict:
+    from app.v3 import sleep_chat
+    services=_services(request)
+    friend=await _thread(services.db.get_friend,friend_id)
+    if not friend:raise HTTPException(404,'好友不存在')
+    await _teen_gate(request,services,current_user_id(),friend)
+    state=await _thread(sleep_chat.wake,services.db,friend)
+    if state['state']=='awake':
+        async with services.chat.foreground_turn(current_user_id(),friend_id):
+            await sleep_chat.drain(services.chat,friend)
+    return state
+
+
+def _call_sleep_gate(request,services,friend):
+    from app.v3 import sleep_chat
+    if sleep_chat.enabled(request):
+        state=sleep_chat.status(services.db,friend)
+        if state['state']=='waiting_sleep':raise HTTPException(409,detail=state)
 
 
 @router.get("/friends/{friend_id}/messages")
@@ -1368,6 +1391,7 @@ async def call_warmup(request: Request, friend_id: str) -> dict:
     friend = await _thread(services.db.get_friend, friend_id)
     if friend is None:
         raise HTTPException(status_code=404, detail="好友不存在")
+    _call_sleep_gate(request,services,friend)
     lang = str(friend.get("reply_language") or "en").strip().lower()
     stt_engine = getattr(services.engines, "stt", None)
     prewarm = getattr(stt_engine, "prewarm", None)
@@ -1412,6 +1436,7 @@ async def call_turn_stream(
     if friend is None:
         raise HTTPException(status_code=404, detail="好友不存在")
     await _teen_gate(request, services, current_user_id(), friend)
+    _call_sleep_gate(request,services,friend)
     data = await audio.read()
     filename = audio.filename or "call.webm"
     user_id = current_user_id()
@@ -1420,7 +1445,8 @@ async def call_turn_stream(
     async def gen():
         try:
             async for event in services.chat.handle_call_turn_stream(
-                friend_id, data, filename, duration_ms
+                friend_id, data, filename, duration_ms,
+                **({'client_turn_id':request.headers['x-client-turn-id'][:100]} if request.headers.get('x-client-turn-id') else {})
             ):
                 event_type = event.get("type")
                 if event_type == "done":
@@ -1598,6 +1624,7 @@ async def call_turn_text(
     if friend is None:
         raise HTTPException(status_code=404, detail="好友不存在")
     await _teen_gate(request, services, current_user_id(), friend)
+    _call_sleep_gate(request,services,friend)
 
     async def gen():
         try:
@@ -1608,6 +1635,7 @@ async def call_turn_text(
                 int(body.duration_ms or 0),
                 transcript=(body.text or "").strip(),
                 stt_meta={"backend": "deepgram-stream", "latency_ms": 0.0},
+                **({'client_turn_id':request.headers['x-client-turn-id'][:100]} if request.headers.get('x-client-turn-id') else {}),
             ):
                 if event.get("type") == "done":
                     event["user_message"] = _message_public(event.get("user_message"))
@@ -1659,6 +1687,7 @@ async def chat_image(
     friend_id: str,
     image: UploadFile = File(...),
     text: str = Form(""),
+    client_message_id: str | None = Form(None),
 ) -> dict:
     """用户发图片 → 多模态 LLM 结合图片回复（语音条）。"""
     services = _services(request)
@@ -1674,6 +1703,7 @@ async def chat_image(
             image.filename or "image.jpg",
             image.content_type or "",
             text,
+            **({'client_message_id':client_message_id,'sleep_protocol':True} if sleep_chat.enabled(request) else {}),
         )
     except QualityUnavailable:
         raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
@@ -1685,16 +1715,7 @@ async def chat_image(
         raise HTTPException(status_code=422, detail=str(exc)) from None
     # 多用户隔离：本轮的用户图片与好友语音条在落盘后登记归属
     await _thread(_register_turn_media, services, friend, current_user_id(), result)
-    return {
-        "user_message": _message_public(result["user_message"]),
-        "friend_messages": [_message_public(m) for m in result["friend_messages"]],
-        "suggestion_pending": result.get("suggestion_pending", False),
-        "closeness_level": result.get("closeness_level", 1),
-        "total_turns": result.get("total_turns", 0),
-        "memory_updated": result.get("memory_updated", False),
-        "reply_language": result.get("reply_language", "en"),
-        "stt": result.get("stt", {"backend": "image", "latency_ms": 0.0}),
-    }
+    return _turn_public(result)
 
 
 @router.post("/chat/{friend_id}/voice")
@@ -1703,6 +1724,7 @@ async def chat_voice(
     friend_id: str,
     audio: UploadFile = File(...),
     duration_ms: int = Form(0),
+    client_message_id: str | None = Form(None),
 ) -> dict:
     services = _services(request)
     user_id = current_user_id()
@@ -1711,13 +1733,14 @@ async def chat_voice(
         raise HTTPException(status_code=404, detail="好友不存在")
     await _teen_gate(request, services, user_id, friend)
     try:
-        async with services.chat.foreground_turn(user_id):
+        async with services.chat.foreground_turn(user_id,friend_id):
             max_bytes = env_int('SE_AUDIO_MAX_BYTES', 8 * 1024 * 1024, 1024, 64 * 1024 * 1024)
             data = await audio.read(max_bytes + 1)
             if len(data) > max_bytes:
                 raise HTTPException(status_code=413, detail='语音文件过大，请缩短录音')
             result = await services.chat._handle_voice_admitted(
-                friend_id, data, audio.filename or 'voice.webm', duration_ms, None)
+                friend_id, data, audio.filename or 'voice.webm', duration_ms, None,client_message_id,
+                sleep_chat.enabled(request))
     except QualityUnavailable:
         raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
                             headers={"Retry-After": "3"}) from None
@@ -1743,7 +1766,8 @@ async def chat_text(request: Request, friend_id: str, body: TextTurnBody) -> dic
     await _teen_gate(request, services, user_id, friend)
     try:
         result = await services.chat.handle_text(
-            friend_id, body.text, body.context, client_message_id=body.client_message_id
+            friend_id, body.text, body.context, client_message_id=body.client_message_id,
+            **({'sleep_protocol':True} if sleep_chat.enabled(request) else {})
         )
     except QualityUnavailable:
         raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
@@ -1800,7 +1824,7 @@ async def request_message_suggestion(request: Request, message_id: str) -> dict:
     if message.get('suggestion') is not None:
         return {'message': _message_public(message)}
     try:
-        async with services.chat.admission.turn(current_user_id()):
+        async with services.chat.admission.turn(current_user_id(),conversation_id=friend['id']):
             from app.v2.suggestion import generate_suggestion
             suggestion = await generate_suggestion(
                 services.engines.llm, message.get('transcript') or '',
@@ -2221,6 +2245,9 @@ async def update_memories(request: Request, body: MemoryUpdate) -> dict:
         profile = await _thread(services.db.update_profile, **fields)
     else:
         profile = await _thread(services.db.get_profile)
+    if 'fact_sheet' in fields:
+        from app.v3 import memory_projection
+        await _thread(memory_projection.clear_user,services.db,current_user_id())
     return {"profile": profile, "fact_sheet": profile.get("fact_sheet") or {}}
 
 
@@ -2236,6 +2263,8 @@ async def update_friend_memory(
         friend = await _thread(services.db.update_friend, friend_id, **fields)
     except KeyError:
         raise HTTPException(status_code=404, detail="好友不存在") from None
+    from app.v3 import memory_projection
+    await _thread(memory_projection.clear_friend,services.db,friend_id)
     return {"friend": await _friend_public(services, friend), "memory": await _friend_memory(friend)}
 
 

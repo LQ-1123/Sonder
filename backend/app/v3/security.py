@@ -200,6 +200,8 @@ async def bind_current_user(request: Request) -> str:
         if session is None:
             raise HTTPException(status_code=401, detail="会话已失效，请重新登录")
         user_id = str(session["user_id"])
+        # Only a verified session may attribute server telemetry to an account.
+        request.state.authenticated_user_id = user_id
         request.state.session_id = str(session["session_id"])
         set_current_user(user_id)
         return user_id

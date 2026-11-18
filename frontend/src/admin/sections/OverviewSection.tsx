@@ -1,214 +1,52 @@
 "use client";
-
-/**
- * 总览：服务健康、今日产出、后台任务。
- *
- * 数据来自 `GET /api/admin/overview`（一个聚合接口，避免首屏打 8 个请求）。
- */
-
 import { useQuery } from "@tanstack/react-query";
+import { ArrowUpRight, RefreshCw } from "lucide-react";
+import { apiGet } from "../api";
+import { Badge, Button, ErrorState, LoadingState } from "../ui";
+import { navigateAdmin } from "../unsaved";
 
-import { apiGet, AdminApiError } from "../api";
-import { adminKeys } from "../queryKeys";
-import { Badge, ErrorState, LoadingState } from "../ui";
-
-interface ServiceStatus {
-  configured: boolean;
-  ok: boolean;
-  source?: string;
-  detail?: string;
+interface Workbench {
+  overview: { users: {formal: number}; personas: {active: number}; today: {posts_pending: number; posts_published: number; events: number};
+    jobs: {running: number; queued: number; failed_recent: Array<{id: string; kind: string; last_error: string}>};
+    services: Record<string, {configured: boolean; ok: boolean}>; server_time: number };
+  effective_today: number;
+  attention: Record<string, number>;
+  providers: { active: number; waiting: number; resources: Array<{id: string;provider: string;model: string;state: string;last_error: string}> };
 }
-
-interface OverviewPayload {
-  users: { total: number; formal: number; history: number; sessions: number; devices: number; active_today: number };
-  personas: { total: number; active: number };
-  today: { events: number; posts_pending: number; posts_published: number };
-  services: Record<string, ServiceStatus>;
-  jobs: { failed_recent: Array<Record<string, unknown>>; running: number; queued: number };
-  push: { pending: number; sent: number; failed: number; unconfigured: number };
-  server_time?: number;
+const SERVICES: Record<string, string> = { llm: "语言模型", stt: "语音识别与语种检测", tts: "语音合成", deepgram: "Deepgram 实时识别", jpush: "JPush 推送", websearch: "WebSearch 联网搜索" };
+const ACTIONS = [
+  { key: "waiting_media", label: "等待配图", hint: "检查搜图结果，或手动选择图片", hash: "#/world/posts" },
+  { key: "review_posts", label: "动态待审核", hint: "确认内容后进入发布时间表", hash: "#/world/posts" },
+  { key: "failed_posts", label: "发布失败", hint: "查看原因，编辑或重试", hash: "#/world/posts" },
+  { key: "reports", label: "用户举报", hint: "处理反馈并发送回信", hash: "#/safety" },
+  { key: "appeals", label: "处罚申诉", hint: "复核判定，必要时撤销处罚", hash: "#/safety" },
+  { key: "mail_failed", label: "提醒邮件失败", hint: "查看发送结果和重试记录", hash: "#/safety" },
+  { key: "provider_errors", label: "上游账号异常", hint: "检查错误、额度与恢复状态", hash: "#/system/config" },
+];
+function Link({hash,children}: {hash: string; children: React.ReactNode}) {
+  return <a href={hash} onClick={event => {event.preventDefault();navigateAdmin(hash);}}>{children}</a>;
 }
-
-const SERVICE_LABEL: Record<string, string> = {
-  llm: "LLM",
-  stt: "语音识别 STT",
-  tts: "语音合成 TTS",
-  deepgram: "Deepgram 流式识别",
-  jpush: "JPush 推送",
-};
-
-function Stat({ label, value, hint }: { label: string; value: number | string; hint?: string }) {
-  return (
-    <div className="admin-stat">
-      <div className="admin-stat-label">{label}</div>
-      <div className="admin-stat-value">{value}</div>
-      {hint ? <div className="admin-stat-hint">{hint}</div> : null}
-    </div>
-  );
-}
-
-function ServiceRow({ name, status }: { name: string; status: ServiceStatus }) {
-  const label = SERVICE_LABEL[name] || name;
-  if (!status.configured) {
-    return (
-      <tr>
-        <td>{label}</td>
-        <td>
-          <Badge>未配置</Badge>
-        </td>
-        <td className="admin-muted">{status.source === "env" ? "环境变量" : "后台"}</td>
-        <td className="admin-muted">{status.detail || "—"}</td>
-      </tr>
-    );
-  }
-  return (
-    <tr>
-      <td>{label}</td>
-      <td>
-        {status.ok ? (
-          <Badge tone="success">可用</Badge>
-        ) : (
-          <Badge tone="error">异常</Badge>
-        )}
-      </td>
-      <td className="admin-muted">{status.source === "env" ? "环境变量" : "后台"}</td>
-      <td className="admin-muted">{status.detail || "—"}</td>
-    </tr>
-  );
-}
-
 export default function OverviewSection() {
-  const query = useQuery({
-    queryKey: adminKeys.overview(),
-    queryFn: () => apiGet<OverviewPayload>("/api/admin/overview"),
-  });
-
-  if (query.isPending) return <LoadingState label="正在读取总览…" />;
-  if (query.isError) {
-    const error = query.error;
-    return (
-      <ErrorState
-        title="读取总览失败"
-        message={error instanceof AdminApiError ? error.detail : String(error)}
-        issues={error instanceof AdminApiError ? error.issues : undefined}
-        onRetry={() => void query.refetch()}
-      />
-    );
-  }
-
-  const data = query.data;
-  const failed = data.jobs.failed_recent || [];
-
-  return (
-    <section className="admin-section">
-      <div className="admin-section-head">
-        <div>
-          <h1 className="admin-section-title">总览</h1>
-          <p className="admin-section-desc">
-            服务健康、今日产出与后台任务。数据每 30 秒自动刷新。
-          </p>
-        </div>
-        <div className="admin-section-actions">
-          <button
-            type="button"
-            className="admin-btn"
-            onClick={() => void query.refetch()}
-            disabled={query.isFetching}
-          >
-            {query.isFetching ? "刷新中…" : "刷新"}
-          </button>
-        </div>
+  const query = useQuery({queryKey:["admin","workbench"],queryFn:()=>apiGet<Workbench>("/api/admin/workbench"),refetchInterval:30_000});
+  if (query.isPending) return <LoadingState label="读取运营进度…"/>;
+  if (query.isError) return <ErrorState title="工作台加载失败" message={String(query.error)} onRetry={()=>void query.refetch()}/>;
+  const {overview:data,attention,providers} = query.data;
+  const metrics = [
+    {label:"正式账号",value:data.users.formal,hint:"按已验证邮箱去重",hash:"#/users"},
+    {label:"今日有效活跃",value:query.data.effective_today,hint:"实际聊天、阅读、评论或通话",hash:"#/users"},
+    {label:"今日已发动态",value:data.today.posts_published,hint:`${data.today.posts_pending} 条已进入排期`,hash:"#/world/posts"},
+    {label:"运行中任务",value:data.jobs.running,hint:`${data.jobs.queued} 项等待执行`,hash:"#/system/jobs"},
+  ];
+  return <section className="admin-section">
+    <div className="admin-section-head"><div><h1 className="admin-section-title">工作台</h1><p className="admin-section-desc">今日进度与待办 · 上海时间 {new Date(data.server_time*1000).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})} · 每 30 秒刷新</p></div><div className="admin-section-actions"><Button disabled={query.isFetching} onClick={()=>void query.refetch()}><RefreshCw size={13}/>刷新</Button></div></div>
+    <div className="admin-stat-grid admin-workbench-stats">{metrics.map(stat=><Link hash={stat.hash} key={stat.label}><div className="admin-stat-label">{stat.label}</div><div className="admin-stat-value">{stat.value}</div><div className="admin-stat-hint">{stat.hint}</div></Link>)}</div>
+    <div className="admin-grid-2">
+      <section><h2 className="admin-workbench-heading">需要处理</h2><div className="admin-action-list">{ACTIONS.map(action=><Link hash={action.hash} key={action.key}><div><strong>{action.label}</strong><small>{action.hint}</small></div><div className="admin-row"><Badge tone={attention[action.key] ? "warn" : undefined}>{attention[action.key] || 0}</Badge><ArrowUpRight size={14}/></div></Link>)}</div></section>
+      <div className="admin-col" style={{gap:24}}>
+        <section className="admin-card"><div className="admin-card-head"><h2 className="admin-card-title">内容供给</h2><div className="admin-section-actions"><Link hash="#/posts/generate">生成动态 ↗</Link></div></div><p className="admin-muted">{data.personas.active} 个活跃角色 · 今日 {data.today.events} 个角色事件</p><div className="admin-row"><Button onClick={()=>navigateAdmin("#/personas/studio")}>创建角色</Button><Button onClick={()=>navigateAdmin("#/world/collection")}>管理采集</Button></div></section>
+        <section className="admin-card"><div className="admin-card-head"><h2 className="admin-card-title">服务状态</h2><span className="admin-card-sub">正在调用 {providers.active} · 等待 {providers.waiting}</span></div><p className="admin-muted" style={{fontSize:11}}>下表显示配置与已知故障；真实连接测试在 API 与密钥中执行。</p><div className="admin-table-wrap"><table className="admin-table"><tbody>{Object.entries(data.services).map(([key,status])=><tr key={key}><td>{SERVICES[key] || key}</td><td><Badge tone={status.configured ? status.ok ? "success" : "error" : undefined}>{status.configured ? status.ok ? "已配置" : "已知故障" : "未配置"}</Badge></td></tr>)}</tbody></table></div><div style={{marginTop:14}}><Link hash="#/system/config">管理账号与查看负载 ↗</Link></div></section>
+        <section className="admin-card"><div className="admin-card-head"><h2 className="admin-card-title">失败任务</h2><div className="admin-section-actions"><Link hash="#/system/jobs">查看任务 ↗</Link></div></div>{data.jobs.failed_recent.length ? data.jobs.failed_recent.map(job=><p className="admin-row" key={job.id}><Badge tone="error">{job.kind}</Badge><span className="admin-mono">{job.last_error}</span></p>) : <p className="admin-muted">当前没有失败任务。</p>}</section>
       </div>
-
-      <div className="admin-stat-grid">
-        <Stat
-          label="正式账号"
-          value={data.users.formal}
-          hint="已验证邮箱；同账号多设备只计一次"
-        />
-        <Stat
-          label="推送设备"
-          value={data.users.devices}
-          hint="当前启用的设备绑定"
-        />
-        <Stat label="有效会话" value={data.users.sessions} />
-        <Stat label="历史身份" value={data.users.history} hint="旧设备身份及归档账号" />
-        <Stat label="今日活跃" value={data.users.active_today} />
-        <Stat label="AI 角色" value={data.personas.total} hint={`其中 ${data.personas.active} 个在用`} />
-        <Stat label="今日事件" value={data.today.events} />
-        <Stat label="今日已发动态" value={data.today.posts_published} />
-        <Stat label="待发动态" value={data.today.posts_pending} hint="队列中的动态" />
-      </div>
-
-      <div className="admin-grid-2">
-        <div className="admin-card">
-          <div className="admin-card-head">
-            <h2 className="admin-card-title">服务状态</h2>
-          </div>
-          <div className="admin-table-wrap" style={{ border: 0 }}>
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>服务</th>
-                  <th>状态</th>
-                  <th>来源</th>
-                  <th>说明</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(data.services || {}).map(([name, status]) => (
-                  <ServiceRow key={name} name={name} status={status} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="admin-card">
-          <div className="admin-card-head">
-            <h2 className="admin-card-title">后台任务</h2>
-            <span className="admin-card-sub">
-              运行中 {data.jobs.running} · 排队 {data.jobs.queued}
-            </span>
-          </div>
-          {failed.length === 0 ? (
-            <p className="admin-muted" style={{ margin: 0 }}>
-              最近没有失败的任务。
-            </p>
-          ) : (
-            <div className="admin-table-wrap" style={{ border: 0 }}>
-              <table className="admin-table">
-                <thead>
-                  <tr>
-                    <th>类型</th>
-                    <th>错误</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {failed.map((job, index) => (
-                    <tr key={String(job.id ?? index)}>
-                      <td>{String(job.kind ?? "")}</td>
-                      <td className="admin-mono">{String(job.last_error ?? "")}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="admin-card">
-        <div className="admin-card-head">
-          <h2 className="admin-card-title">推送送达</h2>
-        </div>
-        <div className="admin-stat-grid">
-          <Stat label="待发送" value={data.push.pending} />
-          <Stat label="已送达" value={data.push.sent} />
-          <Stat label="失败" value={data.push.failed} />
-          <Stat label="未配置" value={data.push.unconfigured} />
-        </div>
-      </div>
-    </section>
-  );
+    </div>
+  </section>;
 }

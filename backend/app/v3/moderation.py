@@ -1,4 +1,4 @@
-"""Evidence-limited human review, reversible strikes and a durable mail outbox."""
+"""Shared transactional penalties for human and independent automatic review."""
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +16,9 @@ CATEGORIES = {"sexual", "violence", "gambling", "drugs", "harassment", "endpoint
 
 
 def inspect_public_post(db: Any, user_id: str, post_id: str, text: str) -> None:
-    """Conservative hints only: quoted news/science never becomes an automatic strike."""
+    """Persist the full canonical input for contextual automatic adjudication."""
+    from app.v3.automatic_moderation import enqueue
+    enqueue(db,user_id,'public_post',post_id,text)
     patterns={"sexual":r"(?:色情服务|裸聊|sex service|explicit sexual)","violence":r"(?:杀了你|kill you|伤害他人)",
               "gambling":r"(?:赌博平台|下注链接|betting link)","drugs":r"(?:出售毒品|buy cocaine|sell meth)",
               "harassment":r"(?:去死|hate you|辱骂)","spam":r"(?:免费领取.*点击|click.*free money)"}
@@ -96,7 +98,7 @@ def create_case(db: Any, user_id: str, *, category: str, evidence_type: str, evi
             canonical = str((evidence or {}).get("incident_ref") or "").strip()
             if not canonical or len(canonical)>160:
                 raise ValueError("用户举报需填写经核查的独立事件编号；同一事件的多份举报共用编号")
-            incident = "incident:"+canonical
+            incident = canonical if re.match(r'^(?:post|comment|message|technical):[^\s]+$',canonical) else "incident:"+canonical
         ident, now = "case_" + secrets.token_hex(12), time.time()
         db.conn.execute("INSERT OR IGNORE INTO moderation_cases(id,user_id,category,evidence_type,evidence_ref,incident_key,evidence,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                         (ident, user_id, category, evidence_type, evidence_ref[:200], incident, json.dumps(saved, ensure_ascii=False), now, now))
@@ -128,7 +130,8 @@ def review_case(db: Any, case_id: str, action: str, *, reason: str, actor: str) 
         db.conn.execute("INSERT INTO moderation_actions VALUES (?,?,?,?,?,?,?)", (secrets.token_hex(12),uid,case_id,action,reason[:500],actor[:64],now))
         if action == "confirm":
             if strike == 1:
-                system_notices.create(db.conn, uid, key=case_id, title="账号使用提醒", message="经人工复核发现不符合平台规则的行为，这是第一次提醒。如有异议可向平台申诉。", reference=case_id)
+                source = "自动规则与独立核验" if actor.startswith('auto:') else "人工复核"
+                system_notices.create(db.conn, uid, key=case_id, title="账号使用提醒", message=f"经{source}发现不符合平台规则的行为，这是第一次提醒。如有异议可向平台申诉。", reference=case_id)
             elif strike == 2:
                 db.conn.execute("INSERT OR IGNORE INTO moderation_mail_outbox(id,user_id,case_id) VALUES (?,?,?)", ("warning:"+case_id,uid,case_id))
             elif strike >= 3:
@@ -250,7 +253,10 @@ def deliver_one_mail(db: Any) -> bool:
                 reply=db.conn.execute("SELECT resolution FROM moderation_appeals WHERE id=?",(row["id"][7:],)).fetchone()
             sent = bool(reply and accounts._send_mail(row["email"],"Sonder 申诉处理结果",reply[0]+"\n案件编号："+row["case_id"]))
         else:
-            sent = bool(accounts._send_mail(row["email"], "Sonder 账号使用提醒", "经人工复核发现不符合平台规则的行为，这是第二次提醒。如有异议，请在登录页面提交账号申诉。案件编号：" + row["case_id"]))
+            with db._lock:
+                handled = db.conn.execute('SELECT handled_by FROM moderation_cases WHERE id=?',(row['case_id'],)).fetchone()
+            source = '自动规则与独立核验' if handled and handled[0].startswith('auto:') else '人工复核'
+            sent = bool(accounts._send_mail(row["email"], "Sonder 账号使用提醒", f"经{source}发现不符合平台规则的行为，这是第二次提醒。如有异议，请在登录页面提交账号申诉。案件编号：" + row["case_id"]))
     except Exception:
         pass
     attempts = row["attempts"] + 1

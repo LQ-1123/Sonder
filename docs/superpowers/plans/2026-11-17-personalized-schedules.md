@@ -1,0 +1,17 @@
+# Personalized role schedules
+
+Goal: produce different, coherent daily activities from each role's public biography, personality, occupation and interests, in the role's timezone; make generation reviewable and editable before activation.
+
+Root cause: workshop.preview always uses the shared fixed template and never calls the model. Daily planning omits biography and uses the default800-token reply cap. Its failed fallback becomes today's permanent plan.
+
+1. Add one shared planner accepting only public persona fields and exact local-day sleep anchors. Ask for8–14 specific daytime blocks with differing lengths, occupation rhythm, personality habits and interests. Use localHH:mm ranges, not model-computedUTC. Normalize to validated contiguous UTC entries bounded by the existing two sleep blocks. Preserve7–9hour sleep, date/DST and started activity rules. Use6000tokens and bounded35second requests.
+2. Add explicit workshopgenerate-schedule endpoint returning/storing a preview with source metadata. Recheck draftrevision/live-role after the model finishes; never silently save to the active role. Generated preview supports existing editor+explicitactivation. Activated roles have an edit-and-customize entry.
+3. Use the same planner for automatic02:30local planning, including bio and birthday. Retry genuinely generic/template fallback plans at most3times/day with15minute backoff; preserve started/completed activities and manual plans. Expose fallback reasons and generation source in preview.
+4. Regression tests: materially different two-persona plans, manual edits and savedpreview reuse, model failures, revision/deletion races, timezone/DST/gap validation, current activity preservation, automatic fallback upgrade and bounded retries. Run related backend/frontend checks, syntheticbrowser and tiny production-configured model test.
+5. Independentreview, scopedbackend/admin deployment, publichealth/hashverification. Regenerate only future generic activities for existing roles using the shared daily job, preserve manual/pastplans. NoAPK change required.
+
+Completed2026-11-17. Sharedplannerusespublicbio/personality/occupation/interests/localdate,6000tokenboundedJSONandserverownedlocalclockconversion. WorkshophasexplicitAIgeneration+editablepreview+activation, sourcehintandactivatedroleeditshortcut. Automaticplanningupgradesonlygenerictemplate/workshopplans,with3attempts/dayand15minbackoff;humanplansandcustomLLMplansremain. Deletion/profile/liveplanrevisionandcompletionclockfencesprotectlatewrites,startedactivitiesandmidnight/timezonechanges.
+
+Validation:121relatedbackendtestsand235frontendtestspassed;typecheck/buildpassed.Independent54testspassedwithnooutstandingfindings. Tinyproductionmodelpreviewfortwopublicprofilesproduceddifferent16-blockplans(acousticsconsultantvsmarinebiologist),noschedulewrites. Browserverifiedgeneratedceramicartistactivities,manualtitleedit,savepreviewandactivationusingdisposablelocaldata.
+
+Deploymentpersonalized-schedule-20261117-213309health/integrity/hash/authverified;coreaccount/role/friend/messagecountsunchanged. All6activeproductionrolesnowhavesourcellmschedules;readbackconfirmsdifferentfutureactivities,includingMaraVoss honeytastingvocabulary/beehivecoverrepairvsMarco museumexhibitnotes/historyreading. Begunactivitiesretained. Publicchunk2797.eeede6991f27d343.jsverified. NoAPKchange. Evidence:.tmp/personalized-schedule-release/verification.json.

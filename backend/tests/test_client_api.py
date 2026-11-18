@@ -75,3 +75,25 @@ def test_device_token_cannot_be_claimed_by_second_user(fixture):
     body = {'platform':'android','registration_id':'r'*24,'enabled':True}
     assert client.post('/api/v3/client/devices',headers=headers(alice),json=body).status_code == 200
     assert client.post('/api/v3/client/devices',headers=headers(bob),json=body).status_code == 409
+
+
+def test_notifications_count_systems_and_interactions_without_empty_conversations(fixture):
+    from app.v3.system_notices import send
+    client,db,alice,bob,headers=fixture
+    token=set_current_user(alice['user_id'])
+    try:db.create_friend({'name':'No messages yet'})
+    finally:reset_current_user(token)
+    send(db,alice['user_id'],key='test',title='System title',message='System message')
+    with db._lock,db.conn:
+        db.conn.execute("INSERT INTO client_events(id,user_id,type,payload,created_at) VALUES('app-update',?,'release','{\"title\":\"Update\"}','2026-11-16')",(alice['user_id'],))
+    boot=client.get('/api/v3/client/bootstrap',headers=headers(alice)).json()
+    assert len(boot['friends'])==1
+    assert boot['conversations']==[]
+    assert boot['unread_events']==2
+    assert client.get('/api/v3/client/notification-count',headers=headers(alice)).json()['unread']==2
+    assert client.get('/api/v3/client/notification-count',headers=headers(bob)).json()['unread']==0
+    notifications=client.get('/api/v3/client/notifications',headers=headers(alice)).json()
+    assert notifications['items'][0]['payload']['title']=='Update'
+    assert client.get('/api/v3/client/notifications',headers=headers(bob)).json()['items']==[]
+    assert client.post('/api/v3/client/notifications/read',headers=headers(alice)).status_code==200
+    assert client.get('/api/v3/client/notification-count',headers=headers(alice)).json()['unread']==1

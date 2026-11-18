@@ -206,7 +206,9 @@ async def generate_public(
             with db._lock:
                 prior = db.conn.execute("SELECT status,reason FROM character_quality_runs WHERE source_ref=?",
                                         (decision_ref,)).fetchone()
-            if prior and prior["status"] in ("declined", "invalid"):
+            if prior and (prior["status"] == "declined" or (
+                prior["status"] == "invalid" and prior["reason"] != "invalid_json"
+            )):
                 return quality_engine.GenerationResult(prior["status"], reason=prior["reason"])
         except sqlite3.Error:
             pass

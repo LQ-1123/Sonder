@@ -34,7 +34,7 @@ from app.logging_utils import get_logger
 
 log = get_logger(__name__)
 
-router = APIRouter(
+router = admin_auth.AuditedAdminRouter(
     prefix="/api/admin",
     tags=["admin"],
     # 鉴权 / CSRF / 审计统一挂在路由级：handler 里不再逐个写 `deps.guard`。

@@ -34,6 +34,26 @@ def add(store, key, **patch):
 
 
 @pytest.mark.asyncio
+async def test_live_stats_report_sanitized_failure_recovery_and_shared_account_load(store):
+    first = add(store, 'a', concurrency_limit=2)
+    second = add(store, 'b', quota_group_id=first['quota_group_id'])
+    pool = ProviderPool(store)
+    await pool.reload()
+    async with pool.lease('fish', 's1') as lease:
+        sibling = second if lease.resource_id == first['id'] else first
+        assert pool.resource_stats(sibling['id'])['quota_group_active'] == 1
+        assert pool.resource_stats(sibling['id'])['quota_group_limit'] == 2
+        rid = lease.resource_id
+        lease.failure(status=429, code='secret-never-echo', retry_after=1)
+    assert pool.resource_stats(rid)['last_error'] == 'rate_limited'
+    pool._resources[rid].cooldown_until = 0
+    async with pool.lease('fish', 's1', exclude_resource_ids={sibling['id']}) as lease:
+        lease.success()
+    assert pool.resource_stats(rid)['last_error'] == ''
+    await pool.aclose()
+
+
+@pytest.mark.asyncio
 async def test_shared_group_cap_and_independent_groups(store):
     first = add(store, 'a', concurrency_limit=2)
     add(store, 'b', quota_group_id=first['quota_group_id'])
@@ -643,7 +663,7 @@ async def test_periodic_metric_flush_and_shutdown_write_latest_counters(store):
         for _ in range(100):
             with store._lock:
                 row = store.conn.execute('SELECT completed FROM provider_metric_snapshots').fetchone()
-            if row:
+            if row and row[0] >= 1:
                 break
             await asyncio.sleep(.002)
         assert row[0] == 1

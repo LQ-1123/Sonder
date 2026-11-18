@@ -14,9 +14,9 @@ import { QueryClientProvider } from "@tanstack/react-query";
 
 import { queryClient } from "../w4/queryClient";
 import "./admin.css";
-import { Sidebar, Topbar, useAdminRoute } from "./shell";
+import { Sidebar, Topbar, WorkspaceNav, useAdminRoute } from "./shell";
 import type { AdminRoute } from "./router";
-import { DOMAIN_LABEL, activeNavItem, domainOf } from "./router";
+import { DOMAIN_LABEL, domainOf } from "./router";
 import { LoadingState } from "./ui";
 
 /* 每个分区独立 chunk：切到哪个才下载哪个。 */
@@ -96,6 +96,13 @@ const AdsSection = dynamic(() => import("./sections/AdsSection"), {
   loading: () => <LoadingState />,
 });
 const SafetySection = dynamic(() => import("./sections/SafetySection"), {ssr:false,loading:()=> <LoadingState/>});
+const CollectionSection = dynamic(() => import("./sections/OperationsSection").then(module => module.CollectionSection), {ssr:false,loading:()=> <LoadingState/>});
+const PostSettingsSection = dynamic(() => import("./sections/OperationsSection").then(module => module.PostSettingsSection), {ssr:false,loading:()=> <LoadingState/>});
+const PostGenerateSection = dynamic(() => import("./sections/OperationsSection").then(module => module.PostGenerateSection), {ssr:false,loading:()=> <LoadingState/>});
+const PlatformRulesSection = dynamic(() => import("./sections/OperationsSection").then(module => module.PlatformRulesSection), {ssr:false,loading:()=> <LoadingState/>});
+const UserAnalyticsSection = dynamic(() => import("./sections/OperationsSection").then(module => module.UserAnalyticsSection), {ssr:false,loading:()=> <LoadingState/>});
+const WorldWorkspaceSection = dynamic(() => import("./sections/OperationsSection").then(module => module.WorldWorkspaceSection), {ssr:false,loading:()=> <LoadingState/>});
+const SystemAdvancedSection = dynamic(() => import("./sections/OperationsSection").then(module => module.SystemAdvancedSection), {ssr:false,loading:()=> <LoadingState/>});
 
 function sectionFor(route: AdminRoute) {
   switch (route.name) {
@@ -118,20 +125,27 @@ function sectionFor(route: AdminRoute) {
     case "personaPool":
       return <PoolSection />;
     case "personaStudio":
-      return <StudioSection />;
+      return <StudioSection personaId={route.personaId} />;
     case "personaVoices":
       return <VoicesSection />;
     // P3
     case "users":
       return <UsersSection />;
+    case "usersAnalytics": return <UserAnalyticsSection />;
     case "userSafety":
       return <SafetySection />;
     case "userDetail":
       return <UserDetailSection userId={route.userId} />;
     case "worldEvents":
-      return <EventsSection />;
+      return <WorldWorkspaceSection />;
+    case "systemLegacyEvents": return <EventsSection legacy />;
     case "worldPosts":
       return <PostsSection />;
+    case "worldCollection": return <CollectionSection />;
+    case "postSettings": return <PostSettingsSection />;
+    case "postGenerate": return <PostGenerateSection />;
+    case "systemPrompt": return <PlatformRulesSection />;
+    case "systemAdvanced": return <SystemAdvancedSection />;
     case "personaPrompts":
       return <PromptSection />;
     // P4
@@ -148,15 +162,16 @@ function sectionFor(route: AdminRoute) {
 
 function AdminShell() {
   const [route] = useAdminRoute();
-  const item = activeNavItem(route);
-  const title = item ? item.label : DOMAIN_LABEL[domainOf(route)];
+  const title = DOMAIN_LABEL[domainOf(route)];
+  const workspaces = process.env.NEXT_PUBLIC_ADMIN_WORKSPACES !== "0";
 
   return (
     <div className="admin-root">
-      <Sidebar current={route} />
+      <Sidebar current={route} detailed={!workspaces} />
       <div className="admin-main">
         <Topbar title={title} />
-        <div className="admin-content">{sectionFor(route)}</div>
+        {workspaces ? <WorkspaceNav route={route} /> : null}
+        <main className="admin-content" key={route.name}>{sectionFor(route)}</main>
       </div>
     </div>
   );

@@ -71,6 +71,41 @@ def _campaign(client, brand_id: str) -> dict:
     return res.json()["campaign"]
 
 
+def test_product_semantic_suggestions_have_reasons_and_do_not_assign_without_operator(client, db):
+    with db._lock,db.conn:db.conn.execute("UPDATE personas SET interests='[\"coffee\"]' WHERE id=(SELECT id FROM personas LIMIT 1)")
+    response=client.post('/api/admin/ads/product-match',json={'description':'适合咖啡爱好者的 espresso 咖啡机','limit':5})
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert 'coffee' in result['tags']
+    assert result['method']=='deterministic_fallback'
+    assert result['personas'] and result['personas'][0]['reasons']
+    assert db.conn.execute('SELECT COUNT(*) FROM ads_assignments').fetchone()[0]==0
+
+
+def test_product_semantic_model_suggestions_are_allowlisted_and_never_confirm_roles(client,db):
+    class Model:
+        uses_mock=False
+        async def complete_json(self,messages):return '{"tags":["coffee","invented_sensitive_segment"]}'
+    client.app.state.v2.engines=SimpleNamespace(llm=Model())
+    response=client.post('/api/admin/ads/product-match',json={'description':'适合安静早餐的便携饮品设备'})
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result['method']=='semantic' and result['tags']==['coffee']
+    assert result['requires_operator_confirmation'] is True
+    assert db.conn.execute('SELECT COUNT(*) FROM ads_assignments').fetchone()[0]==0
+
+
+def test_product_creative_edit_preserves_identity_and_requires_fresh_review(client):
+    brand=_brand(client);campaign=_campaign(client,brand['id'])
+    creative=client.post('/api/admin/ads/creatives',json={'campaign_id':campaign['id'],'channel':'chat','title':'product','body_template':'facts only'}).json()['creative']
+    client.post('/api/admin/ads/creatives/'+creative['id']+'/review',json={'approved':True})
+    response=client.patch('/api/admin/ads/creatives/'+creative['id'],json={'body_template':'new verified facts'})
+    assert response.status_code==200,response.text
+    edited=response.json()['creative']
+    assert edited['id']==creative['id'] and edited['status']=='draft'
+    assert edited['body_template']=='new verified facts' and edited['reviewed_by']==''
+
+
 def test_brand_campaign_creative_flow(client):
     brand = _brand(client)
     assert brand["id"].startswith("br_")

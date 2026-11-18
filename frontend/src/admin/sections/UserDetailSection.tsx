@@ -66,6 +66,8 @@ interface UserCounts {
   devices?: number;
 }
 
+interface MemoryProjection {friend_id:string;friend_name:string;version:string;updated_at:number;interests:string[];learning:string[];follow_up:string[]}
+
 interface UserRow {
   id?: string;
   display_name?: string;
@@ -270,7 +272,6 @@ const PROFILE_LABEL: Record<string, string> = {
   gender: "性别",
   target_languages: "学习语言",
   birthday: "生日",
-  fact_sheet: "事实表（fact_sheet）",
   updated_at: "资料更新时间",
   profile_setup_completed_at: "资料填写完成时间",
 };
@@ -391,6 +392,12 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
     enabled: Boolean(uid),
   });
 
+  const memoryQuery = useQuery({
+    queryKey: ['admin','user',uid,'memory-projection'],
+    queryFn: () => apiGet<{items:MemoryProjection[]}>(`/api/admin/users/${encodeURIComponent(uid)}/memory-projection`),
+    enabled: Boolean(uid),
+  });
+
   const candidatesQuery = useQuery({
     queryKey: candidateKey(uid, candidateQ),
     queryFn: () =>
@@ -498,7 +505,7 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
   const profileRows: KV[] = [];
   if (profileRecord) {
     for (const [key, value] of Object.entries(profileRecord)) {
-      if (PROFILE_SKIP.has(key)) continue;
+      if (PROFILE_SKIP.has(key) || !(key in PROFILE_LABEL)) continue;
       const text = cellText(value);
       if (!text) continue;
       profileRows.push({
@@ -661,6 +668,20 @@ export default function UserDetailSection({ userId }: { userId?: string } = {}) 
               { key: "detail", header: "提交说明", render: (row) => row.detail },
               { key: "status", header: "状态", render: (row) => row.status },
             ]} empty={<EmptyState title="暂无提交的举报" />} />
+          </div>
+
+          <div className="admin-card">
+            <h2 className="admin-card-title">好友记忆概况</h2>
+            <p className="admin-muted">按好友展示新对话提炼的宽泛兴趣、学习和跟进类别。每次读取均记录审计。历史来源不明的记忆不可用。</p>
+            {memoryQuery.isError ? <ErrorState title="记忆概况读取失败" onRetry={() => void memoryQuery.refetch()} /> :
+             memoryQuery.isPending ? <LoadingState label="正在读取记忆概况…" /> :
+             <Table<MemoryProjection> rows={memoryQuery.data?.items ?? []} rowKey={row=>row.friend_id} columns={[
+               {key:'friend',header:'好友',render:row=>row.friend_name || row.friend_id},
+               {key:'interests',header:'兴趣',render:row=>row.interests.join('、') || '暂无'},
+               {key:'learning',header:'学习',render:row=>row.learning.join('、') || '暂无'},
+               {key:'follow',header:'后续跟进',render:row=>row.follow_up.join('、') || '暂无'},
+               {key:'time',header:'更新时间',render:row=>formatTime(row.updated_at)},
+             ]} empty={<EmptyState title="暂无可展示的新记忆" description="未生成新提炼或历史来源不明时，此处不展示。" />} />}
           </div>
 
           {/* ---------- 资料 profile ---------- */}

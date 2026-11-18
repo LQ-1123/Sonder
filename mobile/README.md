@@ -1,5 +1,13 @@
 # Sonder Android
 
+Latest server update: **4.6.4 / 464**, non-forced, published November 18, 2026. Fixes the voice reply repair format, preserves failed recordings in the current page, and retries the original voice message without duplication. [Download 4.6.4](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.6.4-464.apk). Original signing certificate; 143 embedded web assets verified and 14 JVM tests passed. See [release record](../docs/releases/v4.6.4.md). Older release entries follow.
+
+Latest server update: **4.6.2 / 462**, non-forced. Schedules follow the AI's residence timezone and display in the viewer's device-local timezone, with explicit cross-day dates. [Download 4.6.2](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.6.2-462.apk). See [release record](../docs/releases/v4.6.2.md). Older release entries follow.
+
+Latest server update: **4.6.1 / 461**, non-forced, fixes account-action icon/text alignment. [Download 4.6.1](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.6.1-461.apk). See [release record](../docs/releases/v4.6.1.md); older entries below describe previous builds.
+
+Current server release: **v4.6.0 / versionCode 460** (November 16, 2026). [Download 4.6.0](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.6.0-460.apk). This is a non-forced update using the original release certificate; full public download SHA-256 verified: `7194fed6f720ea82ca8ad4adf139bb0f7a61457b55add5e78ff743f25dc4b946`. All 144 packaged web assets match. See [release verification](../docs/releases/v4.6.0.md). The older entries below are historical validation records.
+
 Current server release: **v4.4.1 / versionCode 441**. Download [Sonder 4.4.1 APK](https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.4.1-441.apk). The server updater and landing page now point to this build. SHA-256: `3c63675dce13a61f12948e62256df0cfe90458d7a1425d287a2e744249bf92d6`. It includes the latest embedded frontend and uses the existing release certificate. The separate [GitHub v4.4.0 Release](https://github.com/LQ-1123/speakeasy/releases/tag/v4.4.0) remains unchanged.
 
 For 4.4.1: 14 JVM tests passed; all 141 packaged web assets match this build; Android API 36 emulator upgrade from 4.3.5 preserved the original install timestamp and launched the email login page without observed fatal/WebView errors. Public full download matches the SHA-256, and Range download returns 206. This does not establish physical-device microphone, lock-screen push or OEM delivery acceptance. See [the validation record](../docs/qa/apk-4.4.1-validation.json).

@@ -5,7 +5,7 @@ import asyncio
 import os
 import time
 
-from app.jobs import DurableJobQueue, background_scope, wait_for_background_capacity, run_db_thread
+from app.jobs import DurableJobQueue, background_scope, wait_for_background_capacity, run_db_thread, check_job_cancelled
 from app.voice import fish_tts
 from app.logging_utils import get_logger
 
@@ -40,6 +40,7 @@ class PeriodicSchedule:
         periods = {
             "life_events": max(5.0, rhythm["life_tick_s"]),
             "event_posts": max(60.0, rhythm["posts_tick_s"]),
+            "world_collect": 60,
             "voice_readiness": 300, "audio_warm": 600, "cleanup": 3600,
             "persona_dna": 3600, "followups": 60, "role_schedules": 60,
         }
@@ -49,7 +50,7 @@ class PeriodicSchedule:
             return 0
         queue.enqueue_many([
             {"kind": kind, "payload": {"day": day}, "dedupe_key": f"{kind}:{slot}",
-             "priority": 120 if kind == "daily_world" else 110 if kind == "voice_readiness" else 200}
+             "priority": 120 if kind in ("daily_world","world_collect") else 110 if kind == "voice_readiness" else 200}
             for kind, slot in changed.items()
         ])
         self.slots.update(changed)
@@ -166,33 +167,44 @@ async def maintenance_loop(app, settings, engines, queue: DurableJobQueue) -> No
                 await event_posts.run_posts_cycle(
                     db,engines.llm,max_events=max(1,int(rhythm.get("posts_max_events",4))),
                     since_hours=max(1.0,float(rhythm.get("posts_since_hours",6.0))))
-                await life_posts.run_morning(db,engines.llm,limit=3)
-                await world_collection.run_due(db,engines.llm)
-                await world_events.run_cycle(db,engines.llm,max_posts=2)
+                check_job_cancelled()
+                await life_posts.run_morning(db,engines.llm,limit=3,media_dir=media_dir)
+                check_job_cancelled()
+                await world_events.run_cycle(db,engines.llm,max_posts=2,media_dir=media_dir)
+                check_job_cancelled()
         except content_budget.BudgetExhausted:
             pass  # Sources retain pending state; the next eligible day can retry.
         await app.state.v3.retry_public_interactions(limit=4)
+
+    async def collection_job(payload):
+        from app.v3 import world_collection
+        return await world_collection.run_due(db,engines.llm,media_dir=media_dir)
 
     async def content_generate_job(payload):
         from app.v3 import life_posts,world_events,world_collection,content_budget
         ids=payload.get('persona_ids') or []
         if payload.get('source')=='collect':
-            result=await world_collection.run_due(db,engines.llm,force=True)
-            if result.get('paused'):raise content_budget.BudgetExhausted('search')
-            return
+            return await world_collection.run_manual(db,engines.llm,
+                manual_key=payload.get('manual_key') or 'legacy-manual',media_dir=media_dir)
+        if payload.get('source')=='organize_news':
+            from app.v3 import news_organize
+            return await news_organize.run(db,engines.llm,(payload.get('event_ids') or [''])[0])
         if not ids:return
         with content_budget.scope(db):
             if payload.get('source')=='world':
                 result=await world_events.run_cycle(db,engines.llm,max_posts=len(ids),persona_ids=ids,
-                    event_ids=payload.get('event_ids') or None,force=True)
+                    event_ids=payload.get('event_ids') or None,force=True,media_dir=media_dir)
             else:
-                result=await life_posts.run_morning(db,engines.llm,persona_ids=ids,limit=len(ids),force=True)
+                result=await life_posts.run_morning(db,engines.llm,persona_ids=ids,limit=len(ids),force=True,media_dir=media_dir)
         if result.get('paused'):raise content_budget.BudgetExhausted('llm')
+        check_job_cancelled()
+        return result
 
     handlers = {"world": world_job, "daily_world": daily_job, "life_events": life_job,
                 "persona_dna": dna_job, "voice_readiness": voices_job, "role_schedules": daily_job,
                 "audio_warm": audio_job, "cleanup": cleanup_job, "event_posts": posts_job,
                 "call_memory": call_memory_job, "followups": followups_job,"content_generate":content_generate_job,
+                "world_collect": collection_job,
                 "followup": lambda p: deliver_followup(app.state.v2,p)}
     # Retire creation jobs/retries left by earlier releases; daily_world now only plans.
     with db._lock, db.conn:

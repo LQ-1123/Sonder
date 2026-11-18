@@ -50,6 +50,7 @@ JOB_KINDS: tuple[str, ...] = (
     "audio_warm",
     "cleanup",
     "event_posts",
+    "world_collect",
     "call_memory",
     "followups",
     "followup",
@@ -154,6 +155,15 @@ async def cancel_existing_job(request: Request,job_id:str)->dict:
     changed=queue.cancel(job_id)
     request.state.audit_action="jobs.cancel";request.state.audit_target=job_id
     return {"ok":changed}
+
+
+@router.get("/{job_id}/result")
+async def job_result(request: Request, job_id: str) -> dict:
+    queue = deps.queue(request)
+    if queue is None: raise HTTPException(status_code=503, detail="后台任务队列未就绪")
+    row = queue.get(job_id)
+    if row is None: raise HTTPException(status_code=404, detail="任务不存在")
+    return {"id": job_id, "status": row["status"], "result": queue.get_result(job_id)}
 
 
 @router.post("/{job_id}/retry")

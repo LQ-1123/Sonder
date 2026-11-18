@@ -12,6 +12,7 @@ import { profileAvatar, resolveAvatar } from "./avatar";
 import { clientApi } from "./v3/clientApi";
 import { queryClient } from "./queryClient";
 import { publishSocialChange } from "./socialChanges";
+import { createClientId, mergeMessages } from "./messageCache";
 
 /* ------------------------------------------------------------ 常量与工具 */
 
@@ -359,19 +360,23 @@ export async function sendText(
 ): Promise<Message[] | null> {
   const payload: Record<string, unknown> = { text, context: null };
   /* 幂等键：同一 clientMessageId 重试时后端只落一条用户消息 */
-  if (clientMessageId) payload.client_message_id = clientMessageId;
-  const ok = await getJson(`${BASE}/chat/${friendId}/text`, {
+  payload.client_message_id = clientMessageId || crypto.randomUUID();
+  const receipt = await getJson<{ user_message?: RawMessage; friend_messages?: RawMessage[]; ad_message?: RawMessage }>(`${BASE}/chat/${friendId}/text`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Chat-Protocol": "sleep-v1" },
     body: JSON.stringify(payload),
   });
-  if (!ok) return null;
+  if (!receipt) return null;
   const r = await getJson<{ messages?: RawMessage[] }>(
     `${BASE}/friends/${friendId}/messages?limit=20`,
   );
-  return (r?.messages ?? [])
+  const acknowledged = [receipt.user_message, ...(receipt.friend_messages ?? []),receipt.ad_message]
+    .filter((message): message is RawMessage => Boolean(message))
     .map((m) => mapMessage(m, friendId))
     .filter((m): m is Message => m !== null);
+  const refreshed=(r?.messages ?? []).map(m=>mapMessage(m,friendId)).filter((m): m is Message=>m!==null);
+  const messages=mergeMessages(acknowledged,refreshed);
+  return messages.length ? messages : null;
 }
 
 /** 拉某位好友的最新消息（轮询用） */
@@ -727,25 +732,52 @@ export async function removeFriend(id: string) {
 /**
  * 发一条真实语音。
  *
- * 后端做三件事：语音识别 → LLM 回复 → TTS 合成，返回该好友的最新消息列表。
+ * 后端做三件事：语音识别 → LLM 回复 → TTS 合成，返回本轮消息回执。
  * 这条链路通常要 5–20 秒，调用方要显示「正在听 / 正在想」。
  */
+export class VoiceSendError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = "VoiceSendError";
+  }
+}
+
 export async function sendVoiceBlob(
   friendId: string,
   blob: Blob,
   durationMs: number,
+  clientMessageId?: string,
 ): Promise<Message[] | null> {
   const form = new FormData();
   form.append("audio", blob, blob.type.includes("ogg") ? "voice.ogg" : "voice.webm");
   form.append("duration_ms", String(Math.round(durationMs)));
+  form.append("client_message_id", clientMessageId || createClientId());
 
-  const resp = await fetch(`${BASE}/chat/${friendId}/voice`, { method: "POST", body: form });
-  if (!resp.ok) {
-    const detail = await resp.text().catch(() => "");
-    console.warn("[voice] 发送失败", resp.status, detail.slice(0, 200));
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/chat/${friendId}/voice`, {
+      method: "POST", body: form, headers: { "X-Chat-Protocol": "sleep-v1" },
+    });
+  } catch {
     return null;
   }
-  return fetchMessages(friendId);
+  const receipt = await response.json().catch(() => null) as {
+    user_message?: RawMessage; friend_messages?: RawMessage[]; ad_message?: RawMessage; detail?: unknown;
+  } | null;
+  if (!response.ok) {
+    const detail = typeof receipt?.detail === "string" ? receipt.detail : "语音发送失败，请点重试";
+    const message = response.status === 503 && detail === "暂时没能生成合适的回复，请稍后重试"
+      ? "语音已收到，但对方暂时没能回复，请点重试" : detail;
+    throw new VoiceSendError(message, response.status);
+  }
+  if (!receipt) return null;
+  const acknowledged = [receipt.user_message, ...(receipt.friend_messages ?? []), receipt.ad_message]
+    .filter((message): message is RawMessage => Boolean(message))
+    .map(message => mapMessage(message, friendId))
+    .filter((message): message is Message => message !== null);
+  const refreshed = await fetchMessages(friendId);
+  const messages = mergeMessages(acknowledged, refreshed ?? []);
+  return messages.length ? messages : null;
 }
 
 /* ========================================================================== */
@@ -881,9 +913,10 @@ export async function uploadChatImage(
 ): Promise<boolean> {
   const fd = new FormData();
   fd.append("image", file, (file as File).name || "photo.jpg");
+  fd.append("client_message_id", crypto.randomUUID());
   if (text) fd.append("text", text);
   try {
-    const res = await fetch(`${BASE}/chat/${friendId}/image`, { method: "POST", body: fd });
+    const res = await fetch(`${BASE}/chat/${friendId}/image`, { method: "POST", body: fd, headers: { "X-Chat-Protocol": "sleep-v1" } });
     return res.ok;
   } catch {
     return false;

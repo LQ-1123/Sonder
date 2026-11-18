@@ -15,16 +15,20 @@ function render(node: React.ReactNode, entries: Array<[string[], unknown]>) {
 }
 
 it("shows actual attempt usage, collection counts and separate pacing controls", () => {
-  const html = render(<PublicationControls />, [[["admin", "publication-status"], {
+  const data = {
     settings: { posts_per_local_day: 2, minimum_gap_hours: 4, auto_publish: true },
     counts: { queued: 3, waiting_media: 2 },
     budget: { day: "2026-11-15", llm_used: 18, llm_limit: 300, search_used: 4, search_limit: 30 },
     collection: { new_events: 5, settings: { enabled: true, rounds_per_day: 4, new_events_per_day: 20, field_weights: { science: 2, culture: 1 } }, rounds: [{ slot: 0, status: "done" }, { slot: 1, status: "pending", reason: "budget_exhausted" }] },
-  }]]);
+  };
+  const html = render(<PublicationControls mode="collection" />, [[["admin", "publication-status"], data]]);
+  const publisher = render(<PublicationControls mode="publication" />, [[["admin", "publication-status"], data]]);
   expect(html).toContain("18/300");
   expect(html).toContain("4/30");
-  expect(html).toContain('id="publication-day-cap"');
-  expect(html).toContain('id="publication-gap"');
+  expect(html).not.toContain('id="publication-day-cap"');
+  expect(publisher).toContain('id="publication-day-cap"');
+  expect(publisher).toContain('id="publication-gap"');
+  expect(publisher).not.toContain('id="collection-weight-culture"');
   expect(html).toContain('id="collection-weight-culture"');
   expect(html).toContain("budget_exhausted");
   expect(html).toContain("授权图片");

@@ -43,3 +43,27 @@ def test_missing_search_credentials_are_not_reported_as_connected(client):
     response=client.post("/api/admin/world-search/test",json={"query":"latest public news"})
     assert response.status_code==200
     assert response.json()["ok"] is False
+
+
+def test_manual_collection_reuses_active_job_and_status_recovers_it(client):
+    from app.jobs import DurableJobQueue
+    db=client.app.state.v2.db
+    queue=DurableJobQueue(db.conn,lock=db._lock)
+    client.app.state.background_jobs=queue
+    first=client.post('/api/admin/world-search/collect').json()
+    second=client.post('/api/admin/world-search/collect').json()
+    assert first['job_id']==second['job_id']
+    state=client.get('/api/admin/world-search/collection').json()
+    assert state['job']['id']==first['job_id'] and state['job']['status']=='queued'
+    assert 'payload' not in state['job']
+    assert 'manual_key' in __import__('json').loads(queue.get(first['job_id'])['payload'])
+
+
+def test_admin_news_sources_have_no_keys_and_can_be_configured(client):
+    response=client.get('/api/admin/world-search/news-sources')
+    assert response.status_code==200 and len(response.json()['settings']['sources'])>=6
+    saved=client.put('/api/admin/world-search/news-sources',json={'gdelt_enabled':False,'sources':[
+        {'id':'custom','name':'Example science','field':'science','url':'https://example.org/rss','enabled':True}]})
+    assert saved.status_code==200
+    assert client.get('/api/admin/world-search/news-sources').json()['settings']['sources'][0]['name']=='Example science'
+    assert client.put('/api/admin/world-search/news-sources',json={'sources':[{'id':'local','name':'Local','field':'science','url':'https://127.0.0.1/rss'}]}).status_code==400

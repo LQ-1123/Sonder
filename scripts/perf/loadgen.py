@@ -418,7 +418,10 @@ async def schedule_arrivals(action, metrics: Metrics, *, duration: float, rate: 
 
     for index in range(count):
         target = start if burst else start + index / rate
-        await asyncio.sleep(max(0, target - time.perf_counter()))
+        # A burst is offered in one event-loop turn. Yielding once per arrival
+        # lets short requests finish while the burst is still being admitted.
+        if not burst:
+            await asyncio.sleep(max(0, target - time.perf_counter()))
         metrics.add("arrivals.offered")
         metrics.observe("arrival_lag", max(0, time.perf_counter() - target))
         active = {task for task in active if not task.done()}

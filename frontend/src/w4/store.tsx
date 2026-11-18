@@ -78,7 +78,7 @@ interface Store {
   messagesOf: (friendId: string) => Message[];
   friendById: (id: string) => Friend | undefined;
   sendText: (friendId: string, text: string) => void;
-  /** 重发一条发送失败的文字消息：复用原 clientId，服务端幂等不会重复落库 */
+  /** 重发失败的文字或语音：复用原 clientId，服务端幂等不会重复落库 */
   retryMessage: (messageId: string) => void;
   retryAudio: (messageId: string) => void;
   requestSuggestion: (messageId: string) => Promise<void>;
@@ -337,7 +337,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   /* 正在 POST 的 clientId：防止同一 clientId 被并发重复提交 */
-  const inFlightSends = useRef(new Set<string>());
+  const inFlightSends = useRef(new Map<string,string>());
+  const voiceDrafts = useRef(new Map<string, {
+    blob: Blob;
+    durationMs: number;
+    openTranscript: boolean;
+    url: string;
+    failed: boolean;
+  }>());
+  const voiceUrls = useRef(new Set<string>());
+  const voiceMounted = useRef(true);
+  useEffect(() => {
+    voiceMounted.current = true;
+    return () => {
+      voiceMounted.current = false;
+      voiceDrafts.current.clear();
+      voiceUrls.current.forEach((url) => URL.revokeObjectURL(url));
+      voiceUrls.current.clear();
+    };
+  }, []);
+  useEffect(() => {
+    /* 上传已落库但回复失败时，线程刷新不能抹掉用户的重试入口。 */
+    if (messages.some((message) => message.clientId && voiceDrafts.current.get(message.clientId)?.failed && !message.failed)) {
+      setMessages((list) => list.map((message) =>
+        message.clientId && voiceDrafts.current.get(message.clientId)?.failed
+          ? { ...message, failed: true }
+          : message,
+      ));
+    }
+    /* 成功后先让界面换成服务端音频，再释放本地 URL。 */
+    for (const url of voiceUrls.current) {
+      const retained = Array.from(voiceDrafts.current.values()).some((draft) => draft.url === url);
+      if (!retained && !messages.some((message) => message.audio === url)) {
+        URL.revokeObjectURL(url);
+        voiceUrls.current.delete(url);
+      }
+    }
+  }, [messages]);
   /* 同一好友 600ms 内重复提交同一句（双击/回车连发）直接忽略 */
   const lastSend = useRef<Record<string, { text: string; at: number }>>({});
 
@@ -351,22 +387,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const postText = useCallback(
     async (friendId: string, text: string, clientId: string, tempId: string) => {
       if (inFlightSends.current.has(clientId)) return;
-      inFlightSends.current.add(clientId);
+      inFlightSends.current.set(clientId,friendId);
       setTyping((state) => ({ ...state, [friendId]: true }));
-      const fresh = await apiSendText(friendId, text, clientId);
-      inFlightSends.current.delete(clientId);
-      setTyping((state) => ({ ...state, [friendId]: false }));
-      if (!fresh) {
+      try {
+        const fresh = await apiSendText(friendId, text, clientId);
+        if (!fresh) throw new Error("send_failed");
+        setMessages((list) => mergeMessages(list, fresh, [tempId]));
+        scheduleAudioRefresh(friendId, fresh);
+        const active=useNavigation.getState().route;
+        if (active.name==='chat' && active.friendId===friendId) {
+          setFriends((list) => list.map((friend) => friend.id === friendId ? { ...friend, unread: 0 } : friend));
+        }
+      } catch {
         /* 失败不再无限「发送中」：保留气泡并标 failed，点重试复用同一 clientId */
         setMessages((list) =>
           list.map((m) => (m.clientId === clientId ? { ...m, failed: true } : m)),
         );
         showToast("消息发送失败，点气泡旁的「重试」", "error");
-        return;
+      } finally {
+        inFlightSends.current.delete(clientId);
+        const pending=Array.from(inFlightSends.current.values()).includes(friendId);
+        setTyping((state) => ({ ...state, [friendId]: pending }));
       }
-      setMessages((list) => mergeMessages(list, fresh, [tempId]));
-      scheduleAudioRefresh(friendId, fresh);
-      setFriends((list) => list.map((friend) => friend.id === friendId ? { ...friend, unread: 0 } : friend));
     },
     [showToast, scheduleAudioRefresh],
   );
@@ -397,14 +439,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ]);
     void postText(friendId, trimmed, clientId, tempId);
   }, [postText]);
-
-  const retryMessage = useCallback((messageId: string) => {
-    const target = messages.find((m) => m.id === messageId);
-    if (!target || target.from !== "me" || !target.clientId || !target.failed) return;
-    setMessages((list) => list.map((m) => (m.id === messageId ? { ...m, failed: false } : m)));
-    lastSend.current[target.friendId] = { text: target.text, at: Date.now() };
-    void postText(target.friendId, target.text, target.clientId, target.id);
-  }, [messages, postText]);
 
   const retryingAudio = useRef(new Set<string>());
   const requestingSuggestions = useRef(new Set<string>());
@@ -441,6 +475,57 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })();
   }, [messages, scheduleAudioRefresh, showToast]);
 
+  const postVoice = useCallback(async (friendId: string, clientId: string, tempId: string) => {
+    const draft = voiceDrafts.current.get(clientId);
+    if (!draft || inFlightSends.current.has(clientId)) return;
+    draft.failed = false;
+    inFlightSends.current.set(clientId, friendId);
+    setTyping((state) => ({ ...state, [friendId]: true }));
+    try {
+      const fresh = await apiSendVoiceBlob(friendId, draft.blob, draft.durationMs, clientId);
+      if (!voiceMounted.current) return;
+      if (!fresh) throw new Error("send_failed");
+      const merged = fresh.map((message) => message.from === "me" && message.clientId === clientId
+        ? { ...message, audio: message.audio || draft.url, shownText: draft.openTranscript }
+        : message);
+      voiceDrafts.current.delete(clientId);
+      setMessages((list) => mergeMessages(list, merged, [tempId]));
+      scheduleAudioRefresh(friendId, merged);
+    } catch (error) {
+      if (!voiceMounted.current) return;
+      draft.failed = true;
+      setMessages((list) => list.map((message) => message.clientId === clientId
+        ? { ...message, failed: true, text: message.text === "（正在识别…）" ? "" : message.text }
+        : message));
+      showToast(error instanceof Error && !(error instanceof TypeError) && error.message !== "send_failed"
+        ? error.message
+        : "语音发送未完成，录音已保留，点气泡旁的「重试」", "error");
+    } finally {
+      inFlightSends.current.delete(clientId);
+      if (voiceMounted.current) {
+        const pending = Array.from(inFlightSends.current.values()).includes(friendId);
+        setTyping((state) => ({ ...state, [friendId]: pending }));
+      }
+    }
+  }, [showToast, scheduleAudioRefresh]);
+
+  const retryMessage = useCallback((messageId: string) => {
+    const target = messages.find((m) => m.id === messageId);
+    if (!target || target.from !== "me" || !target.clientId || !target.failed || inFlightSends.current.has(target.clientId)) return;
+    if (target.kind === "voice" && !voiceDrafts.current.has(target.clientId)) {
+      showToast("录音已不在当前页面，请重新录制", "error");
+      return;
+    }
+    setMessages((list) => list.map((m) => (m.id === messageId ? { ...m, failed: false } : m)));
+    if (target.kind === "voice") {
+      voiceDrafts.current.get(target.clientId)!.openTranscript = Boolean(target.shownText);
+      void postVoice(target.friendId, target.clientId, target.id);
+      return;
+    }
+    lastSend.current[target.friendId] = { text: target.text, at: Date.now() };
+    void postText(target.friendId, target.text, target.clientId, target.id);
+  }, [messages, postText, postVoice, showToast]);
+
   const sendVoiceBlob = useCallback(
     async (
       friendId: string,
@@ -448,50 +533,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
       durationMs: number,
       opts?: { openTranscript?: boolean },
     ) => {
-      const tempId = nextId("u");
+      const clientId = createClientId();
+      const tempId = nextId("pending");
+      const url = URL.createObjectURL(blob);
+      voiceUrls.current.add(url);
+      voiceDrafts.current.set(clientId, { blob, durationMs, openTranscript: Boolean(opts?.openTranscript), url, failed: false });
       setMessages((list) => [
         ...list,
         {
           id: tempId,
+          clientId,
           friendId,
           from: "me",
           kind: "voice",
           text: "（正在识别…）",
           durationMs,
+          audio: url,
           time: new Date().toISOString(),
           read: false,
           shownText: Boolean(opts?.openTranscript),
         },
       ]);
-      setTyping((t) => ({ ...t, [friendId]: true }));
-
-      const fresh = await apiSendVoiceBlob(friendId, blob, durationMs);
-      setTyping((t) => ({ ...t, [friendId]: false }));
-
-      if (!fresh) {
-        setMessages((list) => list.filter((m) => m.id !== tempId));
-        showToast("这条没发出去，再试一次", "error");
-        return;
-      }
-      /* 后端返回的是该好友的完整消息列表：用它替换这一栏 */
-      let merged = fresh;
-      if (opts?.openTranscript) {
-        const idx = fresh.reduce(
-          (acc: number, m: Message, i: number) =>
-            m.from === "me" && m.kind === "voice" ? i : acc,
-          -1,
-        );
-        if (idx >= 0) {
-          merged = fresh.map((m: Message, i: number) =>
-            i === idx ? { ...m, shownText: true } : m,
-          );
-        }
-      }
-      setMessages((list) => mergeMessages(list, merged, [tempId]));
-      scheduleAudioRefresh(friendId, merged);
-
+      await postVoice(friendId, clientId, tempId);
     },
-    [showToast, scheduleAudioRefresh],
+    [postVoice],
   );
 
   const sendImage = useCallback(
@@ -682,7 +747,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const fresh = await queryClient.fetchQuery({ queryKey: ["thread", friendId], queryFn: () => apiFetchMessages(friendId), staleTime: 10_000 });
     if (!fresh) { showToast("Could not load conversation", "error"); return; }
     /* 退出再进入时把本地乐观消息与服务端消息对齐：有同 clientId 的合并，没落库的标失败可重试 */
-    setMessages((list) => reconcileThread(list, fresh, friendId));
+    setMessages((list) => reconcileThread(list, fresh, friendId,new Set(inFlightSends.current.keys())));
     setThreadHasMore((state) => ({ ...state, [friendId]: fresh.length >= 30 }));
     scheduleAudioRefresh(friendId, fresh);
   }, [showToast, scheduleAudioRefresh]);

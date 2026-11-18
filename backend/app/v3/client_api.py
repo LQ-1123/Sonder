@@ -99,6 +99,7 @@ def bootstrap_data(db, user):
           ORDER BY x.created_at DESC,x.rowid DESC LIMIT 1) WHERE f.owner_user_id=?""", (user,)).fetchall()
         counts = db.conn.execute("SELECT m.friend_id,COUNT(*) n FROM messages m JOIN friends f ON f.id=m.friend_id WHERE f.owner_user_id=? AND m.sender='friend' AND m.is_read=0 GROUP BY m.friend_id", (user,)).fetchall()
         unread_events = db.conn.execute("SELECT COUNT(*) FROM social_events WHERE user_id=? AND is_read=0 AND status<>'declined' AND scheduled_at<=?", (user, datetime.now(timezone.utc).isoformat())).fetchone()[0]
+        unread_events += db.conn.execute("SELECT COUNT(*) FROM client_events WHERE user_id=? AND is_read=0 AND type NOT IN ('message','social','friend_request')",(user,)).fetchone()[0]
         # Profile is per-user in v3; retain the v2 serialization consumed by the UI.
         profile = db.get_profile(user_id=user)
         last_by_id = {r['friend_id']: db._row_to_dict(r, 'messages') for r in latest}
@@ -115,13 +116,45 @@ def bootstrap_data(db, user):
                           greeting_audio=(last or {}).get('audio_url'))
             if friend['status'] == 'active':
                 active.append(friend)
-                conversations.append({'friend_id': friend['id'], 'last_message': last, 'unread': friend['unread']})
+                if last:
+                    conversations.append({'friend_id': friend['id'], 'last_message': last, 'unread': friend['unread']})
             else:
                 pending.append(friend)
         expressions = [_expression_public(e) for e in db.list_expressions()]
     return {'profile': profile, 'friends': active, 'requests': pending,
             'conversations': conversations, 'expressions': expressions, 'unread_events': unread_events,
-            'capabilities': {'call_protocol': 1, 'event_protocol': 1, 'min_client_version': '4.0.0'}}
+            'capabilities': {'call_protocol': 1, 'event_protocol': 1, 'chat_protocol': 'sleep-v1', 'min_client_version': '4.0.0'}}
+
+
+@router.get('/notifications')
+async def notifications(request: Request):
+    user=await require_user(request)
+    db=request.app.state.v2.db
+    def read():
+        with db._lock:
+            rows=db.conn.execute("SELECT id,type,payload,is_read,created_at FROM client_events WHERE user_id=? AND type NOT IN ('message','social','friend_request') ORDER BY sequence DESC LIMIT 100",(user,)).fetchall()
+            unread=db.conn.execute("SELECT COUNT(*) FROM client_events WHERE user_id=? AND is_read=0 AND type NOT IN ('message','social','friend_request')",(user,)).fetchone()[0]
+        return {'items':[{**dict(row),'payload':json.loads(row['payload'])} for row in rows],'unread':unread}
+    return await asyncio.to_thread(read)
+
+
+@router.get('/notification-count')
+async def notification_count(request: Request):
+    user=await require_user(request)
+    db=request.app.state.v2.db
+    with db._lock:
+        social=db.conn.execute("SELECT COUNT(*) FROM social_events WHERE user_id=? AND is_read=0 AND status<>'declined' AND scheduled_at<=?",(user,datetime.now(timezone.utc).isoformat())).fetchone()[0]
+        system=db.conn.execute("SELECT COUNT(*) FROM client_events WHERE user_id=? AND is_read=0 AND type NOT IN ('message','social','friend_request')",(user,)).fetchone()[0]
+    return {'unread':social+system}
+
+
+@router.post('/notifications/read')
+async def notifications_read(request: Request):
+    user=await require_user(request)
+    db=request.app.state.v2.db
+    with db._lock,db.conn:
+        db.conn.execute("UPDATE client_events SET is_read=1,push_status='suppressed' WHERE user_id=? AND type NOT IN ('message','social','friend_request')",(user,))
+    return {'ok':True}
 
 
 @router.get('/bootstrap')

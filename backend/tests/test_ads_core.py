@@ -81,6 +81,27 @@ def _friend(db, uid: str = "local", name: str = "Mia") -> dict:
     return db.create_friend({"name": name, "owner_user_id": uid})
 
 
+@pytest.mark.parametrize('period,bucket',[('day','2027-01-01'),('week','2026-12-28'),('month','2027-01'),('year','2027')])
+def test_outbound_click_metrics_dedupe_and_use_shanghai_exposure_boundaries(db,period,bucket):
+    uid=_adult(db);campaign=_campaign(db)
+    moment=datetime(2026,12,31,16,0,tzinfo=timezone.utc)
+    result=ads.try_feed_ad(db,user_id=uid,page_offset=0,items_in_page=8,now=moment)
+    assert result
+    for _ in range(2):
+        ads.record_event(db,user_id=uid,delivery_id=result['delivery_id'],event_type='impression',now=moment)
+        ads.record_event(db,user_id=uid,delivery_id=result['delivery_id'],event_type='click',now=moment+timedelta(days=10))
+    metric=ads.campaign_stats(db,campaign['id'],period=period,start='2027-01-01',end='2027-01-01')['items'][0]
+    assert metric['bucket']==bucket and metric['impressions']==1 and metric['clicks']==1 and metric['ctr']==1
+    assert db.conn.execute('SELECT COUNT(*) FROM ads_events WHERE delivery_id=?',(result['delivery_id'],)).fetchone()[0]==2
+
+
+def test_product_revision_cannot_reuse_approval_from_old_creative_version(db):
+    campaign=_campaign(db)
+    changed=ads.update_campaign(db,campaign['id'],facts=['New product facts'])
+    assert changed['version']==2
+    assert ads.preview(db,campaign['id'])['creative_approved'] is False
+
+
 # --------------------------------------------------------------------------- #
 # 状态机 / 版本 / 素材审核
 # --------------------------------------------------------------------------- #

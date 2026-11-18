@@ -25,6 +25,16 @@ def event():
             "location": "纽约", "minimum_score": 40}
 
 
+def test_six_facts_survive_edit_and_fact_changes_retag_without_stale_topic(db):
+    saved = world_events.save_event(db, dict(event(), facts={'subjects':['BLG'], 'cause':'qualification', 'process':'final match', 'result':None}))
+    assert saved['facts']['cause'] == 'qualification'
+    assert saved['facts']['process'] == 'final match'
+    edited = world_events.save_event(db, {'title':'科学进展', 'description':'astronomy science discovery', 'facts':{'subjects':['researchers'],'cause':'new observations','process':'telescope analysis','result':'confirmed'}}, event_id=saved['id'])
+    assert 'science' in edited['tags']
+    assert not set(edited['tags']) & {'英雄联盟','电竞','league_of_legends'}
+    assert edited['revision'] == 2
+
+
 def test_world_event_normalizes_timezone_and_requires_end_time(db):
     saved = world_events.save_event(db, event())
     assert saved["starts_at"] == "2026-11-14T19:00:00+00:00"

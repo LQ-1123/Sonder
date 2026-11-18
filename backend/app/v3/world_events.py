@@ -77,6 +77,8 @@ def _item(row):
     data["starts_at"] = data["starts_at"] or None
     data["ends_at"] = data["ends_at"] or None
     data["search_enabled"] = bool(data["search_enabled"])
+    data['source_images']=data['snapshot'].get('source_images',[])
+    data['processing_state']=data['snapshot'].get('processing_state','')
     return data
 
 
@@ -88,7 +90,7 @@ def get_event(db, event_id):
 
 def list_events(db):
     ensure(db)
-    with db._lock: rows = db.conn.execute("SELECT * FROM world_events ORDER BY starts_at DESC LIMIT 200").fetchall()
+    with db._lock: rows = db.conn.execute("SELECT * FROM world_events ORDER BY COALESCE(NULLIF(starts_at,''),NULLIF(collected_at,''),created_at) DESC,created_at DESC,id DESC LIMIT 200").fetchall()
     return [_item(row) for row in rows]
 
 
@@ -109,6 +111,9 @@ def save_event(db, payload, *, event_id=None, commit=True):
     ensure(db)
     if not isinstance(payload, dict): raise ValueError("事件必须是对象")
     old = get_event(db, event_id) if event_id else None
+    if old:
+        from app.v3 import publisher
+        publisher.ensure(db)
     if event_id and old is None: raise ValueError("世界事件不存在")
     data = {**(old or {}), **payload}
     title, description = str(data.get("title") or "").strip(), str(data.get("description") or "").strip()
@@ -129,6 +134,14 @@ def save_event(db, payload, *, event_id=None, commit=True):
     if not isinstance(tags, list) or len(tags) > 24 or any(not isinstance(x, str) or len(x) > 60 for x in tags):
         raise ValueError("标签必须是最多24项的文字数组")
     tags = list(dict.fromkeys(x.strip() for x in tags if x.strip()))
+    if not old or any(key in payload for key in ('title','description','facts')):
+        factual_text = _text([title, description, data.get('facts') or {}])
+        inferred = sorted(topics(factual_text))
+        # An edited subject must not inherit a previous subject's auto tags.
+        if old and ('tags' not in payload or tags == old['tags']):
+            previous = topics(_text([old['title'],old['description'],old.get('facts') or {}]))
+            tags = [tag for tag in tags if not (topics(_text(tag)) & previous)]
+        tags = list(dict.fromkeys([*tags,*inferred]))[:24]
     status = data.get("status", "active")
     if status not in {"active", "paused", "cancelled"}: raise ValueError("状态必须为 active、paused 或 cancelled")
     minimum = data.get("minimum_score", 40)
@@ -142,7 +155,7 @@ def save_event(db, payload, *, event_id=None, commit=True):
     with db._lock, (db.conn if commit else nullcontext()):
         db.conn.execute("INSERT OR REPLACE INTO world_events(id,title,description,tags,starts_at,ends_at,timezone,location,status,minimum_score,search_enabled,revision,snapshot,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", values)
         facts=data.get("facts") if isinstance(data.get("facts"),dict) else {}
-        facts={key:facts.get(key) for key in ("subjects","organizations","location","start_at","end_at","result","developments")}
+        facts={key:facts.get(key) for key in ("subjects","organizations","location","start_at","end_at","cause","process","result","developments")}
         sources=data.get("sources") if isinstance(data.get("sources"),list) else []
         from app.websearch.service import public_url
         sources=[source for source in sources if isinstance(source,dict) and public_url(source.get("url"))]
@@ -153,6 +166,8 @@ def save_event(db, payload, *, event_id=None, commit=True):
             (json.dumps(facts,ensure_ascii=False),json.dumps(sources,ensure_ascii=False),data.get("canonical_key"),risk,data.get("collected_at"),json.dumps(media),values[0]))
         record = get_event(db, values[0])
         db.conn.execute("INSERT INTO world_event_versions VALUES(?,?,?)", (values[0], revision, json.dumps(record, ensure_ascii=False)))
+        if old and db.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='post_queue'").fetchone():
+            db.conn.execute("UPDATE post_queue SET status='cancelled',reason='source_revised',updated_at=? WHERE status IN ('queued','review','waiting_media','failed') AND (source_type='world' AND source_event_id=? OR json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END,'$.world_event_id')=?)", (now,values[0],values[0]))
     refresh_matches(db, values[0],commit=commit)
     return get_event(db, values[0])
 
@@ -170,7 +185,7 @@ def _hit(term, text):
 
 
 def topics(text):
-    return {key for key, terms in ALIASES.items() if any(_hit(t, text) for t in terms)}
+    return {key for key, terms in ALIASES.items() if any(_hit(t, text) for t in (key,*terms))}
 
 
 def match(event, persona):
@@ -283,11 +298,17 @@ def evidence_context(event, *, now=None):
 
 async def refresh_evidence(db, llm, event, *, now=None):
     from app.websearch import service
+    from app.jobs import check_job_cancelled
     moment = utc(now)
+    if (event.get('snapshot') or {}).get('provider')=='free_news':
+        snapshot=event['snapshot']
+        if snapshot.get('sources') and utc(snapshot['fetched_at'])>=moment-timedelta(days=7):return event
+        return dict(event,snapshot=dict(snapshot,status='stale'))
     if event["status"] != "active" or not event["search_enabled"]: return event
     query = (event["title"]+" "+event["description"]+" latest updates")[:300]
     snapshot = await service.search(db, llm, query, scope=f"world:{event['id']}:{event['revision']}", now=moment,
                                     starts_at=event["starts_at"])
+    check_job_cancelled()
     if snapshot.get("sources"):
         with db._lock, db.conn:
             db.conn.execute("UPDATE world_events SET snapshot=?,risk_state=CASE WHEN risk_state='source_missing' THEN 'normal' ELSE risk_state END WHERE id=? AND revision=? AND status='active'",
@@ -298,19 +319,24 @@ async def refresh_evidence(db, llm, event, *, now=None):
     return dict(event, snapshot=snapshot)
 
 
-async def run_cycle(db, llm, *, now=None, max_posts=2, rng=None, event_ids=None, persona_ids=None, force=False):
+async def run_cycle(db, llm, *, now=None, max_posts=2, rng=None, event_ids=None, persona_ids=None, force=False, media_dir=None):
     """Generate grounded drafts; the local publisher owns all delivery and pacing."""
     from app.v3 import social_writing as writing, publisher, content_budget
     from app.websearch import config, transports
-    from app.jobs import wait_for_background_capacity
+    from app.jobs import wait_for_background_capacity, check_job_cancelled, JobCancelled
     ensure(db); publisher.ensure(db)
     moment, randomizer = utc(now), rng or random.Random()
-    stats={"events":0,"posts":0,"drafts":0,"paused":False}
+    stats={"events":0,"posts":0,"drafts":0,"paused":False,"items":[]}
+    def outcome(pid,status,reason='',event_id=''):
+        stats['items'].append({'persona_id':pid,'event_id':event_id,'status':status,'reason':reason})
     settings=await asyncio.to_thread(config.load,db)
-    if llm is None or getattr(llm,"uses_mock",False) or not settings["enabled"]: return stats
-    if not settings["has_fallback_key"] and not transports.has_native(llm,settings): return stats
+    if llm is None or getattr(llm,"uses_mock",False):
+        for pid in persona_ids or []:outcome(pid,'skipped','model_or_search_unavailable')
+        return stats
+    search_available=settings['enabled'] and (settings['has_fallback_key'] or transports.has_native(llm,settings) or transports.search_pool(llm))
     selected=set(event_ids or [])
     candidates=[event for event in list_events(db) if event['status']=='active'
+        and (search_available or (event.get('snapshot') or {}).get('provider')=='free_news')
         and (not event.get('starts_at') or utc(event['starts_at'])<=moment)
         and (not event.get('ends_at') or utc(event['ends_at'])>=moment-timedelta(days=7))
         and (not selected or event['id'] in selected)]
@@ -327,15 +353,28 @@ async def run_cycle(db, llm, *, now=None, max_posts=2, rng=None, event_ids=None,
                 with db._lock,db.conn:db.conn.execute("INSERT INTO world_event_scan_cursor VALUES('publication',?) ON CONFLICT(name) DO UPDATE SET event_id=excluded.event_id",(original['id'],))
             await wait_for_background_capacity()
             await asyncio.to_thread(refresh_matches,db,original["id"])
+            check_job_cancelled()
             with db._lock:
                 people=[dict(r) for r in db.conn.execute("SELECT p.*,a.score FROM world_event_awareness a JOIN personas p ON p.id=a.persona_id WHERE a.event_id=? AND a.state='aware' AND a.revision=? AND p.status='active' ORDER BY a.score DESC LIMIT 40",(original["id"],original["revision"]))]
             if persona_ids: people=[p for p in people if p["id"] in persona_ids]
-            if not people: continue
+            if not people:
+                for pid in persona_ids or []:outcome(pid,'skipped','no_interest_match',original['id'])
+                continue
             try: event=await refresh_evidence(db,llm,original,now=moment)
             except content_budget.BudgetExhausted: stats["paused"]=True; break
             stats["events"]+=1
+            check_job_cancelled()
             snapshot=event.get("snapshot") or {}
-            if snapshot.get("status")!="ok" or not snapshot.get("sources"): continue
+            if snapshot.get("status")!="ok" or not snapshot.get("sources"):
+                for person in people:outcome(person['id'],'skipped','source_unavailable',event['id'])
+                continue
+            if media_dir and not event.get('media') and __import__('os').getenv('SE_MEDIA_ENABLED','1').strip().lower() not in ('0','false','no','off'):
+                from app.v3.media import resolve_world_media
+                try:
+                    async with asyncio.timeout(30):
+                        event['media'] = await resolve_world_media(db,llm,event,media_dir)
+                except TimeoutError:event['media']=[]
+                check_job_cancelled()
             digest=evidence_digest(snapshot)
             evidence_key=f"{event['revision']}:{digest}"
             for person in people:
@@ -345,9 +384,9 @@ async def run_cycle(db, llm, *, now=None, max_posts=2, rng=None, event_ids=None,
                 with db._lock:
                     queued=db.conn.execute("SELECT id FROM post_queue WHERE persona_id=? AND source_event_id=?",(pid,ref)).fetchone()
                     record=db.conn.execute("SELECT * FROM world_event_publications WHERE event_id=? AND persona_id=? AND evidence_key=?",(event["id"],pid,evidence_key)).fetchone()
-                if queued: continue
-                if record and (record["status"] not in {"unavailable","processing"} or record["attempts"]>=3): continue
-                if record and utc(record["updated_at"])>moment-timedelta(minutes=5): continue
+                if queued:outcome(pid,'skipped','already_generated',event['id']);continue
+                if record and (record["status"] not in {"unavailable","processing"} or record["attempts"]>=3):outcome(pid,'skipped','retry_limited',event['id']);continue
+                if record and utc(record["updated_at"])>moment-timedelta(minutes=5):outcome(pid,'skipped','retry_cooldown',event['id']);continue
                 attempt=record["attempts"]+1 if record else 1
                 try:
                     from app.v3.event_posts import dna_traits_for
@@ -358,21 +397,29 @@ async def run_cycle(db, llm, *, now=None, max_posts=2, rng=None, event_ids=None,
                         await wait_for_background_capacity()
                         trigger={"kind":"world_event","id":ref,**evidence_context(event,now=moment)}
                         result=await writing.generate_public(db,llm,person,trigger=trigger,extra={"external_information":snapshot},allow_new_details=False)
+                        check_job_cancelled()
                         status,reason,post_id=result.status,result.reason,""
                         if result.status=="accepted":
                             draft=publisher.enqueue(db,persona_id=pid,content=result.text,media=event.get("media") or [],source_type="world",source_event_id=ref,source_version=str(event["revision"]),
                                 payload={"world_event_id":event["id"],"world_evidence_key":evidence_key,"revision":event["revision"],"evidence":snapshot},generation=result,
                                 review=event.get("risk_state") not in (None,"normal"),now=moment)
-                            delivery=publisher.publish_one(db,draft["id"],now=moment)
+                            delivery=publisher.publish_one(db,draft["id"],now=moment) if not force else {'published':False}
                             status=publisher.get(db,draft["id"])["status"];reason=publisher.get(db,draft["id"])["reason"] or ""
                             post_id=delivery.get("post_id","");stats["drafts"]+=1
                             if delivery.get("published"):stats["posts"]+=1
                 except content_budget.BudgetExhausted:
                     stats["paused"]=True
                     return stats
-                except asyncio.CancelledError: raise
+                except (asyncio.CancelledError,JobCancelled): raise
                 except Exception:
                     status,reason,post_id="unavailable","generation_failed",""
                 with db._lock,db.conn:
                     db.conn.execute("INSERT INTO world_event_publications VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(event_id,persona_id,evidence_key) DO UPDATE SET status=excluded.status,post_id=excluded.post_id,reason=excluded.reason,attempts=excluded.attempts,updated_at=excluded.updated_at",(event["id"],pid,evidence_key,status,post_id,reason,attempt,iso(moment)))
+                outcome(pid,'skipped' if status=='declined' else 'error' if status in {'unavailable','invalid'} else status,reason,event['id'])
+    if not stats['items']:
+        for pid in persona_ids or []:outcome(pid,'skipped','no_eligible_event')
+    else:
+        covered={item['persona_id'] for item in stats['items']}
+        for pid in persona_ids or []:
+            if pid not in covered:outcome(pid,'skipped','no_interest_match')
     return stats

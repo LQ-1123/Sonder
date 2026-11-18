@@ -1066,6 +1066,11 @@ class MemoryManager:
 
             result.update(await run_db_thread(
                 self._merge_memory_delta, friend, fact_delta, episodes_added, loops_added))
+            # Only the fresh extraction with its own friend-turn provenance may
+            # produce admin labels; never project the merged account fact sheet.
+            from app.v3.memory_projection import capture
+            await run_db_thread(capture, self.db, _as_str(friend.get('id')),
+                                fact_delta, episodes_added, loops_added, recent)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 后台任务绝不能炸

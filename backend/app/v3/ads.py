@@ -526,6 +526,18 @@ def get_creative(db: Any, creative_id: str) -> dict | None:
     return data
 
 
+def update_creative(db, creative_id, *, body_template, title=None, facts=None):
+    creative=get_creative(db,creative_id)
+    if creative is None:raise ValueError('素材不存在')
+    campaign=get_campaign(db,creative['campaign_id'])
+    body=str(body_template or '').strip()
+    if not body or len(body)>600:raise ValueError('素材文案须为1至600字')
+    with db._lock,db.conn:
+        db.conn.execute("UPDATE ads_creatives SET body_template=?,title=?,facts=?,campaign_version=?,status='draft',reviewed_by='',reviewed_at='' WHERE id=?",
+            (body,str(title if title is not None else creative['title'])[:120],_dumps(facts if facts is not None else creative['facts']),campaign['version'],creative_id))
+    return get_creative(db,creative_id)
+
+
 def review_creative(db: Any, creative_id: str, *, approved: bool, reviewer: str = "", note: str = "") -> dict:
     creative = get_creative(db, creative_id)
     if creative is None:
@@ -574,6 +586,32 @@ def list_creatives(db: Any, campaign_id: str = "", *, channel: str = "", approve
 # --------------------------------------------------------------------------- #
 # 角色分配（系统建议 + 运营确认）
 # --------------------------------------------------------------------------- #
+def product_tags(description):
+    text=str(description or '').casefold()
+    found=[]
+    for alias,tag in taxonomy.ALIASES.items():
+        if alias and (re.search(r'(?<![a-z0-9])'+re.escape(alias)+r'(?![a-z0-9])',text) if alias.isascii() else alias in text):
+            found.append(tag)
+    return list(dict.fromkeys(found))[:12]
+
+
+def product_personas(db, tags, limit=10):
+    wanted=set(taxonomy.canonical_tags(tags,limit=12))
+    with db._lock:
+        people=[dict(row) for row in db.conn.execute("SELECT id,nickname,interests,occupation,language FROM personas WHERE status IN ('active','waiting_voice')")]
+    output=[]
+    for person in people:
+        interest=set(taxonomy.canonical_tags(_loads(person['interests'],[]),limit=24))
+        occupation=set(product_tags(person['occupation']))
+        common=wanted & interest; job=wanted & occupation
+        reasons=[]
+        if common:reasons.append('兴趣相关：'+'、'.join(taxonomy.label(tag) for tag in sorted(common)))
+        if job:reasons.append('职业相关：'+'、'.join(taxonomy.label(tag) for tag in sorted(job)))
+        score=2*len(common)+.5*len(job)
+        if score:output.append({'persona_id':person['id'],'nickname':person['nickname'],'language':person['language'],'score':score,'reasons':reasons})
+    return sorted(output,key=lambda row:(-row['score'],row['persona_id']))[:limit]
+
+
 def suggest_persona_assignments(db: Any, campaign_id: str, *, limit: int = 10) -> list[dict]:
     """按兴趣标签/职业/语言给建议，不用性别硬匹配。"""
     campaign = get_campaign(db, campaign_id)
@@ -897,7 +935,10 @@ def _candidate_campaigns(db: Any, *, channel: str, persona_id: str = "") -> list
 
 
 def _pick_creative(db: Any, campaign_id: str, channel: str) -> dict | None:
+    campaign=get_campaign(db,campaign_id)
+    if not campaign:return None
     items = list_creatives(db, campaign_id, channel=channel, approved_only=True)
+    items=[item for item in items if int(item['campaign_version'])==int(campaign['version'])]
     return items[0] if items else None
 
 

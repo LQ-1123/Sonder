@@ -35,6 +35,7 @@ import {
   type PersonaRelationBrief,
 } from "./api";
 import { FeedCard } from "./FeedView";
+import { ScheduleTimeline } from './ScheduleTimeline';
 
 /**
  * 把「TA 身边的人」翻译成一句自然中文。
@@ -116,6 +117,15 @@ export function PersonaProfileView({
     void load();
     return subscribeSocialChanges(() => { void load(); });
   }, [load]);
+
+  useEffect(() => {
+    const refresh=() => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange",refresh);
+    window.addEventListener("focus",refresh);
+    const next=profile?.schedule?.entries.map(e => new Date(e.end_at).getTime()).filter(t => t>Date.now()).sort((a,b)=>a-b)[0];
+    const timer=next ? setTimeout(refresh,Math.min(2_147_483_647,next-Date.now()+100)) : undefined;
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange",refresh); window.removeEventListener("focus",refresh); };
+  },[load,profile?.schedule]);
 
   const friendship = profile?.friendship;
   const isFriend = friendship?.status === "accepted";
@@ -356,22 +366,7 @@ export function PersonaProfileView({
                 </section>
               ) : null}
 
-              {profile.schedule ? <section className="disc-about" aria-label="TA 的每日安排">
-                <div className="disc-section-head"><h2 className="disc-section-title">TA 的一天</h2></div>
-                <p className="disc-about-label">{profile.schedule.local_date} · {profile.schedule.timezone}</p>
-                {profile.schedule.entries.length ? <>
-                  <p className="disc-about-value">{profile.schedule.current ? `正在${profile.schedule.current.title}` : "安排之间，稍作休息"}</p>
-                  {(["current", "planned", "completed"] as const).map(status => {
-                    const entries = profile.schedule!.entries.filter(entry => entry.status === status);
-                    return entries.length ? <div className="disc-about-row" key={status}>
-                      <span className="disc-about-label">{{ current: "正在进行", planned: "接下来", completed: "已完成" }[status]}</span>
-                      <div className="disc-about-value">{entries.map(entry => <p key={entry.start_at} style={{ margin: "0 0 8px" }}>
-                        <time dateTime={entry.start_at}>{new Intl.DateTimeFormat("zh-CN", { timeZone: profile.schedule!.timezone, hour: "2-digit", minute: "2-digit" }).format(new Date(entry.start_at))}</time> · {entry.title}
-                      </p>)}</div>
-                    </div> : null;
-                  })}
-                </> : <p className="disc-about-value">今天的安排正在准备中</p>}
-              </section> : null}
+              {profile.schedule ? <ScheduleTimeline schedule={profile.schedule} city={profile.city} /> : null}
 
               <section className="disc-profile-posts" aria-label="TA 的动态">
                 <div className="disc-section-head">

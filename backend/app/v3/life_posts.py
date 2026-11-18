@@ -82,7 +82,11 @@ async def _pick_image(
 ) -> MediaItem | None:
     for query in queries_for(persona):
         for adapter in adapters:
-            results = await adapter.search(client, query, limit=8)
+            try:
+                results = await adapter.search(client, query, limit=8)
+            except (__import__('app.v3.content_budget',fromlist=['BudgetExhausted']).BudgetExhausted,__import__('app.jobs',fromlist=['JobCancelled']).JobCancelled): raise
+            except Exception:
+                continue
             for item in results:
                 if item.external_id in used:
                     continue
@@ -170,7 +174,8 @@ async def generate_life_posts(
     media_enabled = os.getenv("SE_MEDIA_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
     if llm is None or getattr(llm, "uses_mock", False):
         return {"image_posts": 0, "text_posts": 0, "skipped_images": len(personas) if media_enabled else 0}
-    adapters = [WikimediaAdapter(), OpenverseAdapter()] if media_enabled else []
+    from app.v3.media import WebSearchImageAdapter
+    adapters = [WebSearchImageAdapter(db,llm), WikimediaAdapter(), OpenverseAdapter()] if media_enabled else []
     used: set[str] = set()
     images = texts = skipped = 0
     async with httpx.AsyncClient(timeout=35.0, follow_redirects=True) as client:
@@ -235,7 +240,7 @@ async def generate_life_posts(
 __all__ = ["generate_life_posts"]
 
 
-async def run_morning(db, llm, *, now=None, persona_ids=None, limit=3, force=False):
+async def run_morning(db, llm, *, now=None, persona_ids=None, limit=3, force=False, media_dir=None):
     """Draft once per current local morning using that day's persisted public plan.
 
     A plan is a plan. Future blocks never become completed personal memories.
@@ -244,33 +249,38 @@ async def run_morning(db, llm, *, now=None, persona_ids=None, limit=3, force=Fal
     from datetime import datetime, timezone
     from zoneinfo import ZoneInfo
     from app.v3 import daily_schedules, publisher, content_budget
-    from app.jobs import wait_for_background_capacity
+    from app.jobs import wait_for_background_capacity, check_job_cancelled, JobCancelled
     moment=publisher.utc(now)
     daily_schedules.ensure_schema(db);publisher.ensure(db)
     with db._lock,db.conn:
         db.conn.execute("CREATE TABLE IF NOT EXISTS morning_life_runs(persona_id TEXT NOT NULL,local_date TEXT NOT NULL,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,queue_id TEXT,reason TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(persona_id,local_date))")
         people=[dict(r) for r in db.conn.execute("SELECT * FROM personas WHERE status='active' ORDER BY id")]
-    stats={'drafts':0,'posts':0,'paused':False}
-    if llm is None or getattr(llm,'uses_mock',False):return stats
+    stats={'drafts':0,'posts':0,'paused':False,'items':[]}
+    def outcome(pid,status,reason=''):
+        stats['items'].append({'persona_id':pid,'status':status,'reason':reason})
+    if llm is None or getattr(llm,'uses_mock',False):
+        for pid in persona_ids or []:outcome(pid,'skipped','model_unavailable')
+        return stats
     selected=set(persona_ids or [])
     with content_budget.scope(db):
         for person in people:
             if stats['drafts']>=limit:break
             pid=person['id']
             if selected and pid not in selected:continue
+            check_job_cancelled()
             local=moment.astimezone(ZoneInfo(daily_schedules._zone(person)))
             day=local.date().isoformat()
-            if not force and not 7<=local.hour<12:continue
+            if not force and not 7<=local.hour<12:outcome(pid,'skipped','outside_morning');continue
             with db._lock,db.conn:
                 prior=db.conn.execute('SELECT * FROM morning_life_runs WHERE persona_id=? AND local_date=?',(pid,day)).fetchone()
-                if prior and prior['status']=='done':continue
-                if prior and not force and (prior['attempts']>=3 or publisher.utc(prior['updated_at'])>moment-__import__('datetime').timedelta(minutes=5)):continue
+                if prior and prior['status']=='done':outcome(pid,'skipped','already_generated');continue
+                if prior and not force and (prior['attempts']>=3 or publisher.utc(prior['updated_at'])>moment-__import__('datetime').timedelta(minutes=5)):outcome(pid,'skipped','retry_limited');continue
                 plan=db.conn.execute('SELECT entries FROM role_daily_schedules WHERE persona_id=? AND local_date=?',(pid,day)).fetchone()
-                if not plan:continue
+                if not plan:outcome(pid,'skipped','schedule_unavailable');continue
                 entries=json.loads(plan[0])
                 entry=next((e for e in entries if e['kind']!='sleep' and publisher.utc(e['start_at'])<=moment<publisher.utc(e['end_at'])),None)
                 if not entry:entry=next((e for e in entries if e['kind']!='sleep' and publisher.utc(e['start_at'])>moment),None)
-                if not entry:continue
+                if not entry:outcome(pid,'skipped','no_public_activity');continue
                 db.conn.execute("INSERT INTO morning_life_runs VALUES(?,?,'pending',1,NULL,'',?) ON CONFLICT(persona_id,local_date) DO UPDATE SET attempts=attempts+1,updated_at=excluded.updated_at",(pid,day,publisher.iso(moment)))
             trigger={'kind':'public_daily_plan','id':f'morning:{pid}:{day}','title':entry['title'],
                      'schedule':entry,'local_date':day,'now':publisher.iso(moment),
@@ -278,21 +288,38 @@ async def run_morning(db, llm, *, now=None, persona_ids=None, limit=3, force=Fal
             try:
                 await wait_for_background_capacity()
                 result=await writing.generate_public(db,llm,person,trigger=trigger,allow_new_details=False)
+                check_job_cancelled()
                 if result.status in ('accepted','declined'):
                     queue_id=''
                     if result.status=='accepted':
-                        row=publisher.enqueue(db,persona_id=pid,content=result.text,source_type='life',source_event_id=trigger['id'],source_version=day,
-                            payload={'local_date':day,'schedule_entry':entry,'post_kind':'life_text'},generation=result,
+                        media=[];source_ref={}
+                        if media_dir and __import__('os').getenv('SE_MEDIA_ENABLED','1').strip().lower() not in ('0','false','no','off'):
+                            from app.v3.media import resolve_life_media
+                            try:
+                                async with __import__('asyncio').timeout(30):
+                                    media,source_ref=await resolve_life_media(db,llm,person,media_dir)
+                            except (content_budget.BudgetExhausted,JobCancelled):raise
+                            except Exception:pass
+                        check_job_cancelled()
+                        row=publisher.enqueue(db,persona_id=pid,content=result.text,media=media,source_type='life',source_event_id=trigger['id'],source_version=day,
+                            payload={'local_date':day,'schedule_entry':entry,'post_kind':'life_photo' if media else 'life_text','source_ref':source_ref},generation=result,
                             publish_at=max(moment,publisher.utc(entry['start_at'])),now=moment)
                         queue_id=row['id'];stats['drafts']+=1
-                        if publisher.publish_one(db,queue_id,now=moment).get('published'):stats['posts']+=1
+                        if not force and publisher.publish_one(db,queue_id,now=moment).get('published'):stats['posts']+=1
+                        outcome(pid,publisher.get(db,queue_id)['status'])
+                    else:outcome(pid,'skipped',result.reason or 'chooses_not_to_share')
                     with db._lock,db.conn:db.conn.execute("UPDATE morning_life_runs SET status='done',queue_id=?,reason=?,updated_at=? WHERE persona_id=? AND local_date=?",(queue_id,result.reason,publisher.iso(moment),pid,day))
                 else:
+                    outcome(pid,'error',result.reason or result.status)
                     with db._lock,db.conn:db.conn.execute('UPDATE morning_life_runs SET reason=? WHERE persona_id=? AND local_date=?',(result.reason or result.status,pid,day))
             except content_budget.BudgetExhausted:
                 with db._lock,db.conn:db.conn.execute("UPDATE morning_life_runs SET reason='budget_exhausted',attempts=MAX(0,attempts-1) WHERE persona_id=? AND local_date=?",(pid,day))
                 stats['paused']=True;break
-            except __import__('asyncio').CancelledError:raise
+            except (__import__('asyncio').CancelledError,JobCancelled):raise
             except Exception:
+                outcome(pid,'error','generation_failed')
                 with db._lock,db.conn:db.conn.execute("UPDATE morning_life_runs SET reason='generation_failed' WHERE persona_id=? AND local_date=?",(pid,day))
+    covered={item['persona_id'] for item in stats['items']}
+    for pid in persona_ids or []:
+        if pid not in covered:outcome(pid,'skipped','budget_exhausted' if stats['paused'] else 'role_unavailable')
     return stats

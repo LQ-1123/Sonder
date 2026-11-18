@@ -615,7 +615,9 @@ def _catalog_output(response: httpx.Response) -> list[dict]:
         return [{"id": str(row.get("_id") or row.get("id") or ""),
                  "title": str(row.get("title") or row.get("name") or ""),
                  "description": str(row.get("description") or "")[:140],
-                 "languages": row.get("languages") or [], "tags": (row.get("tags") or [])[:6],
+                 "languages": [value.strip()[:80] for value in (row.get("languages") or []) if isinstance(value,str)][:50],
+                 "tags": [value.strip()[:80] for value in (row.get("tags") or []) if isinstance(value,str)][:50],
+                 **({"gender":str(row.get("gender")).lower()} if str(row.get("gender") or '').lower() in {'male','female'} else {}),
                  "cover": str(row.get("cover_image") or ""), "total": int(payload.get("total") or 0)}
                 for row in payload.get("items") or [] if isinstance(row, dict)]
     except (ValueError, AttributeError, TypeError) as exc:
