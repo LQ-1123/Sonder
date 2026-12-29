@@ -147,9 +147,9 @@ export function buildPanoramicRoom(
   const group = new THREE.Group();
   group.name = "sv2-panoramic-room";
 
-  // Anchor proportions cleanly to character height (desktop standing/seated portrait at origin)
-  const deskY = headHeight - 0.58;
-  const floorY = headHeight - 1.48;
+  // Anchor proportions cleanly to full standing character height (head to shoes)
+  const floorY = Math.max(0, headHeight - 1.52);
+  const deskY = floorY + 0.74;
 
   // 1. 360-degree Atmospheric Shader Sky Dome
   const skyUniforms = {
@@ -246,11 +246,11 @@ export function buildPanoramicRoom(
     side: THREE.DoubleSide,
   });
 
-  const wallZ = -1.68;
-  const winLeft = -1.15;
-  const winRight = 1.65;
-  const winBottom = deskY + 0.02;
-  const winTop = headHeight + 0.86;
+  const wallZ = -1.78;
+  const winLeft = -1.25;
+  const winRight = 1.95;
+  const winBottom = floorY + 0.62;
+  const winTop = headHeight + 0.92;
 
   // Back wall surround pieces leaving [winLeft..winRight, winBottom..winTop] open to the sky!
   const addWallBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat = wallMat) => {
@@ -261,18 +261,47 @@ export function buildPanoramicRoom(
   };
 
   // Left back wall pillar
-  addWallBox(2.4, 3.8, 0.14, winLeft - 1.2, floorY + 1.9, wallZ);
+  addWallBox(2.8, 4.2, 0.14, winLeft - 1.4, floorY + 2.1, wallZ);
   // Right back wall pillar
-  addWallBox(2.6, 3.8, 0.14, winRight + 1.3, floorY + 1.9, wallZ);
+  addWallBox(3.4, 4.2, 0.14, winRight + 1.7, floorY + 2.1, wallZ);
   // Lower wall beneath window sill
-  addWallBox(winRight - winLeft + 0.2, Math.max(0.4, winBottom - floorY), 0.14, (winLeft + winRight) * 0.5, floorY + (winBottom - floorY) * 0.5, wallZ);
+  addWallBox(
+    winRight - winLeft + 0.2,
+    Math.max(0.4, winBottom - floorY),
+    0.14,
+    (winLeft + winRight) * 0.5,
+    floorY + (winBottom - floorY) * 0.5,
+    wallZ,
+  );
   // Upper header above window
-  addWallBox(winRight - winLeft + 0.2, 1.4, 0.14, (winLeft + winRight) * 0.5, winTop + 0.7, wallZ);
-  // Warm side return wall on far left (gives true 3D room corner parallax when orbiting!)
-  addWallBox(0.14, 3.8, 4.6, -2.35, floorY + 1.9, 0.55);
-  // Subtle ceiling & floor planes
-  addWallBox(7.2, 0.12, 5.4, 0.4, winTop + 0.55, 0.4);
-  addWallBox(7.2, 0.12, 5.4, 0.4, floorY - 0.06, 0.4, darkWoodMat);
+  addWallBox(winRight - winLeft + 0.2, 1.6, 0.14, (winLeft + winRight) * 0.5, winTop + 0.8, wallZ);
+  // Warm side return wall on far left (extended forward to z = +4.8 for full-body camera!)
+  addWallBox(0.14, 4.2, 7.6, -2.55, floorY + 2.1, 1.8);
+  // Subtle right far return wall so orbiting right never exposes an empty edge
+  addWallBox(0.14, 4.2, 7.6, 3.65, floorY + 2.1, 1.8);
+  // Timber baseboard along back & left walls
+  addWallBox(6.4, 0.11, 0.04, 0.5, floorY + 0.055, wallZ + 0.08, darkWoodMat);
+  addWallBox(0.04, 0.11, 7.2, -2.47, floorY + 0.055, 1.7, darkWoodMat);
+  // Ceiling & warm hardwood floor extended well past full-body camera
+  addWallBox(8.6, 0.12, 8.2, 0.5, winTop + 0.65, 1.8);
+  addWallBox(8.6, 0.12, 8.2, 0.5, floorY - 0.06, 1.8, darkWoodMat);
+
+  // Warm woven area rug directly under the standing penpal's feet
+  const rugOuterMat = new THREE.MeshStandardMaterial({
+    color: 0xb86a4b,
+    roughness: 0.96,
+    metalness: 0.0,
+  });
+  const rugInnerMat = new THREE.MeshStandardMaterial({
+    color: 0xe9e1d4,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+  const rugOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.96, 0.98, 0.012, 36), rugOuterMat);
+  rugOuter.position.set(0, floorY + 0.006, 0.05);
+  const rugInner = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.85, 0.014, 36), rugInnerMat);
+  rugInner.position.set(0, floorY + 0.007, 0.05);
+  group.add(rugOuter, rugInner);
 
   // Window timber frame, sill, and thin mullions
   const winW = winRight - winLeft;
@@ -337,16 +366,34 @@ export function buildPanoramicRoom(
     group.add(leaf);
   });
 
-  // 5. Foreground Wooden Desk + Steaming Ceramic Coffee Mug + Open Notebook + Warm Brass Desk Lamp
-  const deskTop = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.055, 0.78), woodMat);
-  deskTop.position.set(0.15, deskY, 0.44);
-  group.add(deskTop);
+  // 5. Cozy Side Wooden Desk (placed left-rear beside window so full standing penpal is 100% unobstructed!)
+  const deskGroup = new THREE.Group();
+  deskGroup.position.set(-1.18, floorY, -0.78);
+  deskGroup.rotation.y = 0.28;
+  const deskH = deskY - floorY;
 
-  // Ceramic mug
+  const deskTop = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.048, 0.62), woodMat);
+  deskTop.position.set(0, deskH, 0);
+  deskGroup.add(deskTop);
+
+  // 4 tapered dark-wood desk legs resting cleanly on the floor
+  const legGeo = new THREE.CylinderGeometry(0.022, 0.016, deskH - 0.02, 10);
+  for (const [lx, lz] of [
+    [-0.5, -0.24],
+    [0.5, -0.24],
+    [-0.5, 0.24],
+    [0.5, 0.24],
+  ]) {
+    const leg = new THREE.Mesh(legGeo, darkWoodMat);
+    leg.position.set(lx, (deskH - 0.02) * 0.5, lz);
+    deskGroup.add(leg);
+  }
+
+  // Ceramic mug on desk
   const mugMat = new THREE.MeshStandardMaterial({ color: 0xf3eee6, roughness: 0.35, metalness: 0.05 });
   const coffeeMat = new THREE.MeshStandardMaterial({ color: 0x3b2417, roughness: 0.22 });
   const mugGroup = new THREE.Group();
-  mugGroup.position.set(0.36, deskY + 0.028, 0.32);
+  mugGroup.position.set(0.32, deskH + 0.024, 0.1);
   const mugBody = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.038, 0.092, 18), mugMat);
   mugBody.position.y = 0.046;
   const coffeeDisc = new THREE.Mesh(new THREE.CircleGeometry(0.036, 16), coffeeMat);
@@ -372,24 +419,24 @@ export function buildPanoramicRoom(
     mugGroup.add(wisp);
     steamWisps.push(wisp);
   }
-  group.add(mugGroup);
+  deskGroup.add(mugGroup);
 
-  // Open notebook & pen
+  // Open notebook
   const paperMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.9 });
   const coverMat = new THREE.MeshStandardMaterial({ color: 0x45586b, roughness: 0.75 });
   const notebook = new THREE.Group();
-  notebook.position.set(-0.34, deskY + 0.032, 0.34);
-  notebook.rotation.y = 0.22;
+  notebook.position.set(0.04, deskH + 0.028, 0.12);
+  notebook.rotation.y = 0.18;
   const cover = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.008, 0.17), coverMat);
   const pages = new THREE.Mesh(new THREE.BoxGeometry(0.228, 0.011, 0.16), paperMat);
   pages.position.y = 0.005;
   notebook.add(cover, pages);
-  group.add(notebook);
+  deskGroup.add(notebook);
 
   // Sleek 3D Desk Smartphone resting face-up beside the notebook (hidden when penpal picks it up!)
   const deskPhoneGroup = new THREE.Group();
-  deskPhoneGroup.position.set(-0.06, deskY + 0.032, 0.36);
-  deskPhoneGroup.rotation.y = -0.24;
+  deskPhoneGroup.position.set(0.26, deskH + 0.028, -0.06);
+  deskPhoneGroup.rotation.y = -0.32;
   const deskPhoneBodyMat = new THREE.MeshStandardMaterial({
     color: 0xd4cdc0,
     metalness: 0.52,
@@ -413,9 +460,9 @@ export function buildPanoramicRoom(
   deskPhoneScreen.rotation.x = -Math.PI / 2;
   deskPhoneScreen.position.y = 0.0046;
   deskPhoneGroup.add(deskPhoneBody, deskPhoneScreen);
-  group.add(deskPhoneGroup);
+  deskGroup.add(deskPhoneGroup);
 
-  // Warm Brass Desk Lamp (on left side of desk / sill) with real dynamic PointLight!
+  // Warm Brass Desk Lamp on left corner of desk with real dynamic PointLight!
   const brassMat = new THREE.MeshStandardMaterial({
     color: 0xc9a063,
     metalness: 0.68,
@@ -429,19 +476,21 @@ export function buildPanoramicRoom(
     side: THREE.DoubleSide,
   });
   const lampGroup = new THREE.Group();
-  lampGroup.position.set(-0.62, deskY + 0.028, 0.14);
-  const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.075, 0.022, 18), brassMat);
-  lampBase.position.y = 0.011;
-  const lampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.26, 12), brassMat);
-  lampStem.position.y = 0.14;
-  const lampShade = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.115, 0.13, 20, 1, true), lampShadeMat);
-  lampShade.position.y = 0.28;
+  lampGroup.position.set(-0.34, deskH + 0.024, -0.1);
+  const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.08, 0.024, 18), brassMat);
+  lampBase.position.y = 0.012;
+  const lampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.3, 12), brassMat);
+  lampStem.position.y = 0.16;
+  const lampShade = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.128, 0.145, 20, 1, true), lampShadeMat);
+  lampShade.position.y = 0.32;
   lampGroup.add(lampBase, lampStem, lampShade);
 
-  const lampLight = new THREE.PointLight(0xffc98b, 0.3, 4.2, 1.6);
-  lampLight.position.set(0, 0.24, 0.06);
+  const lampLight = new THREE.PointLight(0xffc98b, 0.35, 5.2, 1.5);
+  lampLight.position.set(0, 0.28, 0.08);
   lampGroup.add(lampLight);
-  group.add(lampGroup);
+  deskGroup.add(lampGroup);
+
+  group.add(deskGroup);
 
   // 6. Subtle Window Sunbeam & Floating Dust Motes (adds unmistakable 3D depth)
   const sunbeamMat = new THREE.MeshBasicMaterial({

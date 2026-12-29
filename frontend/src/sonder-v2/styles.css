@@ -824,7 +824,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 7px;
-  max-width: calc(100vw - min(590px, 49vw));
+  max-width: calc(100vw - clamp(404px, 33vw, 456px));
   pointer-events: auto;
 }
 
@@ -914,20 +914,20 @@
 .sv2-chat-float {
   position: relative;
   z-index: 16;
-  width: clamp(394px, 34vw, 444px);
+  width: clamp(378px, 31vw, 424px);
   height: min(812px, calc(100dvh - 28px));
-  margin: auto 24px auto auto;
-  padding: 9px;
+  margin: auto 22px auto auto;
+  padding: 8px;
   border-radius: 46px;
   display: flex;
   flex-direction: column;
   /* Brushed warm titanium ceramic chassis */
-  background: linear-gradient(155deg, #eeeae1 0%, #d4cdc1 48%, #bbb3a5 100%);
+  background: linear-gradient(155deg, #f0ece3 0%, #d3ccc0 48%, #b7afa2 100%);
   box-shadow:
-    0 28px 64px rgba(14, 13, 18, 0.34),
-    0 5px 16px rgba(14, 13, 18, 0.16),
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.8),
-    inset 0 -1.5px 2px rgba(45, 40, 34, 0.24);
+    0 28px 64px rgba(14, 13, 18, 0.38),
+    0 6px 18px rgba(14, 13, 18, 0.18),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.85),
+    inset 0 -1.5px 2px rgba(45, 40, 34, 0.28);
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
 }
 
@@ -985,22 +985,24 @@
   pointer-events: none;
 }
 
-/* Inner Smartphone Glass Display */
+/* Inner Smartphone Glass Display with authentic dark OLED bezel rim */
 .sv2-chat-float > .sv2-chat {
-  border-radius: 37px;
+  border-radius: 38px;
+  border: 4px solid #161514;
   overflow: hidden;
-  background: rgba(251, 249, 245, 0.91);
+  background: rgba(251, 249, 245, 0.93);
   backdrop-filter: blur(22px) saturate(1.25);
   box-shadow:
-    inset 0 0 0 1px rgba(28, 26, 23, 0.14),
-    inset 0 2px 6px rgba(255, 255, 255, 0.65);
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 0 0 1px rgba(255, 255, 255, 0.32);
 }
 
 :root[data-theme="dark"] .sv2-chat-float > .sv2-chat {
-  background: rgba(21, 20, 18, 0.89);
+  border-color: #0d0c0b;
+  background: rgba(21, 20, 18, 0.91);
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
-    inset 0 1px 4px rgba(255, 255, 255, 0.05);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 1px rgba(255, 255, 255, 0.1);
 }
 
 /* Smartphone Top Status Bar & Interactive Dynamic Island */
@@ -2934,7 +2936,96 @@
   display: none;
 }
 
-@media (max-width: 1023px) {
+/* Medium desktop & IDE side-pane (660px - 1023px): keep Full-Body 3D on left + real Titanium Smartphone on right! */
+@media (min-width: 660px) and (max-width: 1023px) {
+  .sv2-studio-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+
+  .sv2-passport {
+    position: static;
+  }
+
+  .sv2-hud-top {
+    top: 14px;
+    left: 16px;
+    max-width: 240px;
+  }
+
+  .sv2-hud-top .sv2-window-name {
+    font-size: 18px;
+  }
+
+  .sv2-hud-top .sv2-window-clock {
+    font-size: 23px;
+  }
+
+  .sv2-hud-dock {
+    left: 14px;
+    bottom: 14px;
+    gap: 5px;
+    max-width: calc(100vw - clamp(336px, 44vw, 396px));
+  }
+
+  .sv2-glass-dock-btn {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  .sv2-chat-float {
+    width: clamp(312px, 42vw, 372px);
+    height: min(760px, calc(100dvh - 24px));
+    margin: auto 14px auto auto;
+    padding: 7px;
+    border-radius: 40px;
+  }
+
+  .sv2-chat-float > .sv2-chat {
+    border-radius: 33px;
+    border-width: 3.5px;
+  }
+
+  .sv2-phone-statusbar {
+    height: 32px;
+    padding: 6px 16px 2px;
+  }
+
+  .sv2-chat-header {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .sv2-chat-header .sv2-header-lang-pill {
+    display: none;
+  }
+
+  .sv2-chat-header-actions {
+    gap: 4px;
+  }
+
+  .sv2-chat-header-actions .sv2-btn-sm {
+    padding: 0 8px;
+  }
+
+  .sv2-chat-stream {
+    padding: 14px 12px 20px;
+  }
+
+  .sv2-composer-wrap {
+    padding: 8px 10px;
+  }
+
+  .sv2-voice-trigger {
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+}
+
+/* True narrow mobile phones (< 660px) */
+@media (max-width: 659px) {
   .sv2-studio-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
@@ -2988,13 +3079,17 @@
     bottom: calc(60px + env(safe-area-inset-bottom, 0px));
     width: auto;
     margin: 0;
-    padding: 0;
-    border-radius: 24px;
-    background: transparent;
-    box-shadow: 0 14px 36px rgba(14, 13, 18, 0.24);
-    height: 52dvh;
+    padding: 4px;
+    border-radius: 28px;
+    background: linear-gradient(155deg, #ebe6dc 0%, #cfc8bc 100%);
+    box-shadow: 0 14px 36px rgba(14, 13, 18, 0.28);
+    height: 44dvh;
     z-index: 20;
     transition: height 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  :root[data-theme="dark"] .sv2-chat-float {
+    background: linear-gradient(155deg, #3c3833 0%, #201e1c 100%);
   }
 
   .sv2-chat-float::before,
@@ -3004,6 +3099,7 @@
 
   .sv2-chat-float > .sv2-chat {
     border-radius: 24px;
+    border-width: 2.5px;
   }
 
   .sv2-chat-float.is-mobile-expanded {
@@ -3111,6 +3207,19 @@
 
   .sv2-chat-header {
     padding: 0 12px;
+    gap: 8px;
+  }
+
+  .sv2-chat-header .sv2-header-lang-pill {
+    display: none;
+  }
+
+  .sv2-chat-header-actions {
+    gap: 4px;
+  }
+
+  .sv2-chat-header-actions .sv2-btn-sm {
+    padding: 0 8px;
   }
 
   .sv2-chat-stream {

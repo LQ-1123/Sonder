@@ -327,7 +327,7 @@ export function VrmCanvas({
         container.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(28, viewW / viewH, 0.1, 32);
+        const camera = new THREE.PerspectiveCamera(34, viewW / viewH, 0.1, 42);
 
         // 3-point atmospheric lighting
         const hemi = new THREE.HemisphereLight(0xf9f6f0, 0x9c8f80, 1.1);
@@ -804,10 +804,27 @@ export function VrmCanvas({
           }
         };
 
-        // Smooth camera & expression state
+        // Compute full-body vertical span (feet to top of hair crown) so camera frames head-to-shoes cleanly!
+        const rawLeftFoot = humanoid?.getRawBoneNode("leftFoot") ?? null;
+        const rawRightFoot = humanoid?.getRawBoneNode("rightFoot") ?? null;
+        let footY = 0;
+        if (rawLeftFoot && rawRightFoot) {
+          const lf = new THREE.Vector3();
+          const rf = new THREE.Vector3();
+          rawLeftFoot.getWorldPosition(lf);
+          rawRightFoot.getWorldPosition(rf);
+          footY = Math.max(0, Math.min(lf.y, rf.y) - 0.07);
+        }
+        const crownY = headWorld.y + 0.18;
+        const bodyHeight = Math.max(1.45, crownY - footY);
+        const bodyMidY = footY + bodyHeight * 0.5;
+
+        // Smooth camera choreography: FULL STANDING BODY centered in open left area (zero overlap with right phone!)
         const computeDesiredCamera = () => {
           const mode = stageModeRef.current;
-          const isDesktop = viewW >= 1024;
+          const isSideBySide = viewW >= 660;
+          const aspect = Math.max(0.45, viewW / Math.max(200, viewH));
+
           if (mode === "call") {
             return {
               offsetX: 0,
@@ -816,36 +833,54 @@ export function VrmCanvas({
               fov: 26,
             };
           }
-          if (mode === "panorama") {
-            return {
-              offsetX: 0,
-              targetY: headWorld.y - 0.14,
-              dist: isDesktop ? 1.88 : 1.72,
-              fov: 32,
-            };
-          }
           if (mode === "studio") {
             return {
               offsetX: 0,
-              targetY: headWorld.y - 0.08,
-              dist: 1.56,
-              fov: 28,
-            };
-          }
-          // "desk" mode: offset penpal gracefully into left ~58% on desktop (beside sleek phone!), upper half on mobile!
-          if (isDesktop) {
-            return {
-              offsetX: 0.24,
-              targetY: headWorld.y - 0.14,
-              dist: 1.78,
+              targetY: headWorld.y - 0.28,
+              dist: 2.05,
               fov: 30,
             };
           }
+
+          const fullFov = 34;
+          const halfTan = Math.tan(THREE.MathUtils.degToRad(fullFov * 0.5));
+          const fullBodyDist = Math.max(
+            2.65,
+            Math.min(3.55, bodyHeight / 0.78 / (2 * halfTan)),
+          );
+
+          if (mode === "panorama") {
+            return {
+              offsetX: 0,
+              targetY: bodyMidY,
+              dist: Math.max(2.75, fullBodyDist * 0.96),
+              fov: 35,
+            };
+          }
+
+          // "desk" mode on >= 660px (covers BOTH ~800px IDE side-pane AND 1280px+ desktop!)
+          if (isSideBySide) {
+            const phoneReservePx =
+              viewW >= 1024
+                ? Math.min(424, Math.max(378, viewW * 0.31)) + 30
+                : Math.min(372, Math.max(312, viewW * 0.42)) + 20;
+            const visibleW = 2 * fullBodyDist * halfTan * aspect;
+            const openCenterFrac = (viewW - phoneReservePx) / (2 * viewW);
+            const offsetX = Math.max(0.18, (0.5 - openCenterFrac) * visibleW);
+            return {
+              offsetX,
+              targetY: bodyMidY - 0.02,
+              dist: fullBodyDist,
+              fov: fullFov,
+            };
+          }
+
+          // Narrow mobile (< 660px): frame penpal cleanly above lower 44% phone card
           return {
             offsetX: 0,
-            targetY: headWorld.y - 0.22,
-            dist: 1.9,
-            fov: 31,
+            targetY: bodyMidY - 0.3,
+            dist: Math.max(2.55, fullBodyDist * 0.88),
+            fov: 35,
           };
         };
 
@@ -1129,7 +1164,7 @@ export function VrmCanvas({
           // 6. Smooth panoramic camera choreography + drag orbit + gentle parallax
           const desired = computeDesiredCamera();
           const orbit = orbitTargetRef.current;
-          const targetDist = Math.max(1.12, Math.min(2.2, desired.dist + orbit.zoom));
+          const targetDist = Math.max(1.12, Math.min(4.4, desired.dist + orbit.zoom));
 
           curCam.offsetX = damp(curCam.offsetX, desired.offsetX, 4.5, dt);
           curCam.targetY = damp(curCam.targetY, desired.targetY, 4.5, dt);
