@@ -139,6 +139,7 @@ export function ChatPane({
 }) {
   const loadOlderThread = useApp((state) => state.loadOlderThread);
   const hasOlder = useApp((state) => state.threadHasMore[friendId]);
+  const singlePenpalMode = useApp((state) => state.penpal?.singlePenpalMode !== false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const { friendById,
     loadThread,
@@ -716,15 +717,20 @@ export function ChatPane({
     <div className="w4-main">
       {/* 顶部 */}
       <div className="w4-head se-chat-head">
-        <button className="w4-icon-btn w4-only-mobile" onClick={onBack} aria-label="返回">
-          <Icon strokeWidth={2}>
-            <path d="M15 5l-7 7 7 7" />
-          </Icon>
-        </button>
+        {!singlePenpalMode ? (
+          <button className="w4-icon-btn w4-only-mobile" onClick={onBack} aria-label="返回">
+            <Icon strokeWidth={2}>
+              <path d="M15 5l-7 7 7 7" />
+            </Icon>
+          </button>
+        ) : null}
         <button className="w4-head-person" onClick={openInfo}>
           <Avatar friend={friend} size={40} round online={friend.online} />
           <span className="w4-head-main">
-            <span className="w4-head-title">{friend.name}</span>
+            <span className="w4-head-title" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              {friend.name}
+              <span className="w4-ai-badge">AI</span>
+            </span>
             <span className="w4-head-sub">
               {isTyping
                 ? "正在说话…"
@@ -1133,14 +1139,16 @@ export function ChatPane({
             <div className="w4-info-scroll">
               <FriendInfo friend={friend} />
               <div className="w4-info-actions">
-                <button
-                  className="w4-info-btn"
-                  onClick={() => {
-                    navigate({ name: "contact", friendId: friend.id });
-                  }}
-                >
-                  查看完整资料
-                </button>
+                {!singlePenpalMode ? (
+                  <button
+                    className="w4-info-btn"
+                    onClick={() => {
+                      navigate({ name: "contact", friendId: friend.id });
+                    }}
+                  >
+                    查看完整资料
+                  </button>
+                ) : null}
                 <button className="w4-info-btn" onClick={startCall}>
                   <Phone size={13} />
                   打电话
@@ -1154,19 +1162,21 @@ export function ChatPane({
                   </span>
                   <span className="se-voice-main">
                     <span className="se-voice-name">{friend.voiceLabel}</span>
-                    <span className="se-voice-note">每个角色一个声音 · 系统自动分配</span>
+                    <span className="se-voice-note">点击文字消息可按需朗读</span>
                   </span>
                 </div>
               </div>
-              <div className="w4-info-section">
-                <button
-                  className="w4-info-btn is-danger is-block"
-                  onClick={() => setConfirmDelete(true)}
-                >
-                  <Trash2 size={13} />
-                  删除好友
-                </button>
-              </div>
+              {!singlePenpalMode ? (
+                <div className="w4-info-section">
+                  <button
+                    className="w4-info-btn is-danger is-block"
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    <Trash2 size={13} />
+                    删除好友
+                  </button>
+                </div>
+              ) : null}
             </div>
           </aside>
         ) : null}

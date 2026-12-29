@@ -22,7 +22,7 @@ export function ContactDetailPane({
   onBack: () => void;
   navigate: (r: Route) => void;
 }) {
-  const { friendById, messagesOf, deleteFriend, expressions } = useApp(useShallow((state) => ({ friendById: state.friendById, messagesOf: state.messagesOf, deleteFriend: state.deleteFriend, expressions: state.expressions })));
+  const { friendById, messagesOf, deleteFriend, expressions, singlePenpalMode } = useApp(useShallow((state) => ({ friendById: state.friendById, messagesOf: state.messagesOf, deleteFriend: state.deleteFriend, expressions: state.expressions, singlePenpalMode: state.penpal?.singlePenpalMode !== false })));
   const friend = friendById(friendId);
   const [confirm, setConfirm] = useState(false);
   const [posts, setPosts] = useState<FriendPostItem[]>([]);
@@ -91,7 +91,8 @@ export function ContactDetailPane({
               <Avatar friend={friend} size={72} round online={friend.online} />
               <div className="se-detail-identity">
                 <div className="se-detail-name">
-                  {friend.name} <span className="se-info-flag">{friend.flag}</span>
+                  {friend.name} <span className="se-info-flag">{friend.flag}</span>{" "}
+                  <span className="w4-ai-badge">AI 外国笔友</span>
                 </div>
                 <div className="se-detail-meta">
                   {friend.age} 岁 · {friend.city} · {friend.occupation}
@@ -105,6 +106,11 @@ export function ContactDetailPane({
             </div>
 
             <p className="se-detail-bio">{friend.bio || "这个人还没写简介。"}</p>
+            {singlePenpalMode ? (
+              <div className="w4-locked-note" role="note">
+                这是你亲手创建的 AI 外国笔友 · 已锁定不可更换
+              </div>
+            ) : null}
 
             <div className="se-detail-rows">
               <div className="se-detail-row">
@@ -196,10 +202,12 @@ export function ContactDetailPane({
                 <Mic size={15} />
                 按住说话
               </button>
-              <button className="w4-btn is-danger" onClick={() => setConfirm(true)}>
-                <Trash2 size={15} />
-                删除
-              </button>
+              {!singlePenpalMode ? (
+                <button className="w4-btn is-danger" onClick={() => setConfirm(true)}>
+                  <Trash2 size={15} />
+                  删除
+                </button>
+              ) : null}
             </div>
           </div>
         </div>

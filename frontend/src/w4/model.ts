@@ -25,6 +25,14 @@ export type Route =
   | { name: "settings"; section?: string }
   | { name: "requests" };
 
+export interface PenpalState {
+  singlePenpalMode: boolean;
+  locked: boolean;
+  friendId: string | null;
+  personaId: string | null;
+  lockedAt: string | null;
+}
+
 export interface Friend {
   id: string;
   personaId?: string;

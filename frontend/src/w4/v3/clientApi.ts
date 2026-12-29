@@ -11,6 +11,72 @@ export interface ClientBootstrap {
   expressions: Record<string, unknown>[];
   capabilities: Record<string, unknown>;
   unread_events: number;
+  penpal?: {
+    single_penpal_mode?: boolean;
+    locked?: boolean;
+    friend_id?: string | null;
+    persona_id?: string | null;
+    locked_at?: string | null;
+  };
+}
+
+export interface PenpalOptionsResponse {
+  single_penpal_mode: boolean;
+  languages: Array<{ code: string; label: string; native: string; flag: string }>;
+  preset_locations: Array<{ city: string; country: string; label: string; language: string; timezone: string }>;
+  timezones: Array<{ value: string; label: string }>;
+  preset_personalities: string[];
+  preset_occupations: string[];
+  preset_interests: string[];
+  voices: Array<{ voice_id: string; label: string; language: string; gender: string }>;
+}
+
+export interface PenpalDraftPayload {
+  nickname: string;
+  country: string;
+  city: string;
+  timezone?: string;
+  language: string;
+  personality: string;
+  occupation: string;
+  age?: number;
+  gender?: string;
+  interests?: string[];
+  bio?: string;
+  voice_preference?: string;
+  request_id?: string;
+}
+
+export interface PenpalPreviewResponse {
+  valid: boolean;
+  preview: {
+    nickname: string;
+    country: string;
+    city: string;
+    timezone: string;
+    timezone_inferred: boolean;
+    language: string;
+    personality: string;
+    occupation: string;
+    age: number;
+    gender: string;
+    interests: string[];
+    bio: string;
+    voice_preference: string;
+    avatar_seed: string;
+    avatar_style: string;
+    local_time: string;
+    local_period: string;
+    local_activity: string;
+    sample_opening: string;
+    is_ai: boolean;
+  };
+}
+
+export interface PenpalApiError extends Error {
+  status?: number;
+  field?: string;
+  code?: string;
 }
 
 export interface CallTicket {
@@ -114,6 +180,77 @@ export const clientApi = {
     };
   },
   bootstrap: () => request<ClientBootstrap>("/api/v3/client/bootstrap"),
+  penpalOptions: () => request<PenpalOptionsResponse>("/api/v3/penpal/options"),
+  getPenpal: () =>
+    request<{ single_penpal_mode: boolean; locked: boolean; penpal: Record<string, unknown> | null }>("/api/v3/penpal"),
+  previewPenpal: async (draft: PenpalDraftPayload): Promise<PenpalPreviewResponse> => {
+    let response: Response;
+    try {
+      response = await fetch(`${API_ORIGIN}/api/v3/penpal/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...sleepHeaders },
+        body: JSON.stringify(draft),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new Error("连接未完成，请检查网络后重试。");
+    }
+    if (!response.ok) {
+      const err: PenpalApiError = new Error("请检查填写内容后再试。");
+      err.status = response.status;
+      try {
+        const body = (await response.json()) as { detail?: string; field?: string; code?: string };
+        if (body.detail) err.message = body.detail;
+        if (body.field) err.field = body.field;
+        if (body.code) err.code = body.code;
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+    return (await response.json()) as PenpalPreviewResponse;
+  },
+  createPenpal: async (draft: PenpalDraftPayload): Promise<{
+    created: boolean;
+    idempotent: boolean;
+    locked: boolean;
+    sleeping_on_create?: boolean;
+    penpal: { friend_id: string; persona_id: string; locked_at: string; is_ai: boolean };
+  }> => {
+    let response: Response;
+    try {
+      response = await fetch(`${API_ORIGIN}/api/v3/penpal`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...sleepHeaders },
+        body: JSON.stringify(draft),
+        cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch {
+      throw new Error("连接未完成，请检查网络后重试（未消耗创建机会）。");
+    }
+    if (!response.ok) {
+      const err: PenpalApiError = new Error("创建未完成，请稍后重试。");
+      err.status = response.status;
+      try {
+        const body = (await response.json()) as { detail?: string; field?: string; code?: string };
+        if (body.detail) err.message = body.detail;
+        if (body.field) err.field = body.field;
+        if (body.code) err.code = body.code;
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+    return (await response.json()) as {
+      created: boolean;
+      idempotent: boolean;
+      locked: boolean;
+      sleeping_on_create?: boolean;
+      penpal: { friend_id: string; persona_id: string; locked_at: string; is_ai: boolean };
+    };
+  },
   messages: (friendId: string, cursor?: string) => {
     const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
     return request<{ messages: Record<string, unknown>[]; next_cursor?: string }>(

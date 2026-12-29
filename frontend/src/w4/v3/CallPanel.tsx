@@ -48,7 +48,9 @@ function CallDock() {
         </span>
         <Avatar friend={friend} name={call.friendName} size={38} />
         <span className="se-call-dock-text">
-          <strong>{call.friendName}</strong>
+          <strong>
+            {call.friendName} <span className="w4-ai-badge">AI</span>
+          </strong>
           <small>{PHASE_TEXT[call.phase]}</small>
         </span>
         <span className="se-call-dock-return">
@@ -121,7 +123,10 @@ function CallOverlay() {
             <Avatar friend={friend} name={call.friendName} size={136} round />
           </div>
         </div>
-        <h1>{call.friendName}</h1>
+        <h1 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          {call.friendName}
+          <span className="w4-ai-badge">AI</span>
+        </h1>
         <p className="se-call-status" aria-live="polite">
           <span className={`se-call-status-dot ${call.phase}`} aria-hidden />
           {PHASE_TEXT[call.phase]}

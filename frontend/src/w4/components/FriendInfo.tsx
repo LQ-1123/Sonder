@@ -22,6 +22,7 @@ export function FriendInfo({ friend }: { friend: Friend }) {
         <div className="w4-info-name">
           {friend.name}
           <span className="se-info-flag">{friend.flag}</span>
+          <span className="w4-ai-badge" style={{ marginLeft: 6 }}>AI 外国笔友</span>
         </div>
         <div className="w4-info-meta">
           {friend.age} 岁 · {friend.city} · {friend.occupation}
@@ -30,6 +31,9 @@ export function FriendInfo({ friend }: { friend: Friend }) {
           <span className="w4-chip is-green">{CLOSENESS[friend.closeness]}</span>
           <span className="w4-chip">{friend.languageLabel}</span>
           <span className="w4-chip">{friend.voiceLabel}</span>
+        </div>
+        <div className="w4-locked-note" role="note">
+          这是你亲手创建的 AI 外国笔友 · 已锁定不可更换
         </div>
       </div>
 

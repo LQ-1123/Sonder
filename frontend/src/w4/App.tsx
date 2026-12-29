@@ -14,10 +14,11 @@ import { useShallow } from "zustand/react/shallow";
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Compass, MessageCircle, UserRound, UsersRound } from "lucide-react";
+import { BookMarked, Compass, MessageCircle, UserRound, UsersRound } from "lucide-react";
 
 import "./styles/base.css";
 import "./styles/shell.css";
+import "./styles/penpal.css";
 
 import type { Route, Section } from "./model";
 import { isInternalNotificationRoute, routeToHash, sectionOf as routeSection } from "./navigation";
@@ -52,6 +53,7 @@ import { EmptyState } from "./components/EmptyState";
 import { FeedView } from "./v3/FeedView";
 import { EventsView } from "./v3/EventsView";
 import { Onboarding } from "./v3/Onboarding";
+import { PenpalCreator } from "./v3/PenpalCreator";
 import { PersonaProfileView } from "./v3/PersonaProfileView";
 import { installPreviewAdapter, isPreviewMode, previewVariant } from "./previewAdapter";
 import { PreviewBridge } from "./previewBridge";
@@ -108,7 +110,7 @@ function BootPlaceholder() {
 
 
 function Shell() {
-  const { toast, requests, friends, booted, bootError, friendCount, profile } = useApp(
+  const { toast, requests, friends, booted, bootError, friendCount, profile, penpal } = useApp(
     useShallow((state) => {
       /* chat-ui 在 store 里加 booted 之前，这里按可选字段读取；缺失时走回退启发式。 */
       const optional = state as unknown as { booted?: unknown };
@@ -119,10 +121,13 @@ function Shell() {
         bootError: state.bootError,
         friendCount: state.friends.length,
         profile: state.profile,
+        penpal: state.penpal,
         booted: typeof optional.booted === "boolean" ? optional.booted : null,
       };
     }),
   );
+  const singlePenpalMode = !isPreviewMode() && (penpal ? penpal.singlePenpalMode : true);
+  const lockedPenpalId = singlePenpalMode && penpal?.locked ? penpal.friendId : null;
   const route = useNavigation((state) => state.route);
   /** 移动端首帧就用 matchMedia，避免先渲染桌面双栏再切手机单栏的跳帧。 */
   const [mobile, setMobile] = useState(prefersMobileLayout);
@@ -216,14 +221,33 @@ function Shell() {
   const unread = friends.reduce((sum, f) => sum + f.unread, 0);
   const section = sectionOf(route);
 
-  const showList =
-    section === "chats" ||
-    section === "contacts" ||
-    (section === "discover" && !mobile && route.name !== "persona");
+  /* 单一笔友模式：锁定后屏蔽旧发现广场 / 通讯录 / 多好友列表，直达与唯一笔友的对话 */
+  useEffect(() => {
+    if (!lockedPenpalId) return;
+    const allowedInSingle =
+      route.name === "chat"
+        ? route.friendId === lockedPenpalId
+        : route.name === "expressions" || route.name === "me" || route.name === "settings";
+    if (!allowedInSingle) {
+      navigateTo({ name: "chat", friendId: lockedPenpalId });
+    }
+  }, [lockedPenpalId, route]);
+
+  const showList = singlePenpalMode
+    ? false
+    : section === "chats" ||
+      section === "contacts" ||
+      (section === "discover" && !mobile && route.name !== "persona");
   /** 这两个是无列表列、直接显示内容的分区，手机上不需要「推入」动画 */
-  const listIndex = route.name === "chats" || route.name === "contacts";
+  const listIndex = singlePenpalMode ? false : route.name === "chats" || route.name === "contacts";
 
   const main = (() => {
+    if (lockedPenpalId) {
+      if (route.name === "expressions") return <NotesPane />;
+      if (route.name === "me") return <MePane navigate={navigate} />;
+      if (route.name === "settings") return <SettingsPane section={route.section} navigate={navigate} />;
+      return <ChatPane friendId={lockedPenpalId} onBack={back} navigate={navigate} />;
+    }
     switch (route.name) {
       case "chat":
         return <ChatPane friendId={route.friendId} onBack={back} navigate={navigate} />;
@@ -320,13 +344,22 @@ function Shell() {
   /* 所有 hooks 已执行完，再决定是否显示 bootstrap 占位（避免 hooks 顺序变化）。 */
   if (!bootSettled) return <BootPlaceholder />;
 
-  /* 首次引导闸门：bootstrap 结束后，后端明确说「资料还没完成」才用全屏 Onboarding
-     取代整个 w4-app（不渲染底部 Tab / 侧栏 / 通知卡）。
-     - 只有 === false 才展示：undefined 表示还不知道（未完成 bootstrap / fixture），
-       提前渲染会闪一下引导页；
-     - bootError 时保持现有界面：离线不强迫用户填资料；
-     - 设计验收 iframe（?preview=1）的 profile 是 fixture，必须跳过引导。 */
-  const showOnboarding = !bootError && !isPreviewMode() && profile.setupCompleted === false;
+  /* M2 单一笔友闸门：尚未捏出并锁定笔友的新用户直接进入全屏「捏出你的唯一 AI 外国笔友」界面，
+     彻底取代旧的三步自画像 Onboarding 与旧发现/通讯录界面。 */
+  const showPenpalCreator =
+    !bootError && !isPreviewMode() && singlePenpalMode && Boolean(penpal) && !penpal?.locked;
+
+  if (showPenpalCreator) {
+    return (
+      <div className="w4-root" style={{ height: "100%" }}>
+        <PenpalCreator />
+      </div>
+    );
+  }
+
+  /* 仅当显式关闭单一笔友模式（SE_SINGLE_PENPAL_MODE=0）时保留旧引导回退 */
+  const showOnboarding =
+    !singlePenpalMode && !bootError && !isPreviewMode() && profile.setupCompleted === false;
 
   if (showOnboarding) {
     return (
@@ -337,13 +370,27 @@ function Shell() {
   }
 
   const dataView = mobile && !listIndex ? "main" : "list";
+  const singleTabItems: Array<{ key: string; label: string; icon: React.ReactNode; route: Route; active: boolean; badge?: number }> = lockedPenpalId
+    ? [
+        { key: "chat", label: "笔友", icon: <MessageCircle size={21} strokeWidth={1.8} />, route: { name: "chat", friendId: lockedPenpalId }, active: route.name === "chat", badge: unread },
+        { key: "expressions", label: "表达本", icon: <BookMarked size={21} strokeWidth={1.8} />, route: { name: "expressions" }, active: route.name === "expressions" },
+        { key: "me", label: "我", icon: <UserRound size={21} strokeWidth={1.8} />, route: { name: "me" }, active: route.name === "me" || route.name === "settings" },
+      ]
+    : [];
 
   return (
     <div className="w4-root" style={{ height: "100%" }}>
       <div className="w4-app" data-mobile-view={dataView}>
         <CallPanel />
         <div className="w4-shell">
-          <Rail active={section} unread={unread} requests={notificationUnread} navigate={navigate} />
+          <Rail
+            active={section}
+            routeName={route.name}
+            unread={unread}
+            requests={singlePenpalMode ? 0 : notificationUnread}
+            singlePenpalFriendId={lockedPenpalId}
+            navigate={navigate}
+          />
 
           {showList ? (
             <>
@@ -384,8 +431,24 @@ function Shell() {
           {main}
         </div>
 
-        {/* 手机底部导航：单聊页不显示 */}
-        {route.name !== "chat" ? (
+        {/* 手机底部导航：单一笔友模式仅显示 笔友 / 表达本 / 我 */}
+        {lockedPenpalId ? (
+          <nav className="w4-tabbar w4-only-mobile" aria-label="主导航">
+            {singleTabItems.map((t) => (
+              <button
+                key={t.key}
+                className={`w4-tabbar-btn ${t.active ? "on" : ""}`}
+                onClick={() => navigate(t.route)}
+              >
+                {t.icon}
+                {t.label}
+                {t.badge ? (
+                  <span className="w4-tabbar-badge">{t.badge > 99 ? "99+" : t.badge}</span>
+                ) : null}
+              </button>
+            ))}
+          </nav>
+        ) : route.name !== "chat" ? (
           <nav className="w4-tabbar w4-only-mobile" aria-label="主导航">
             {TAB_ITEMS.map((t) => {
               const badge =

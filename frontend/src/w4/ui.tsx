@@ -223,6 +223,7 @@ export function Dialog({
 export function Confirm({
   title,
   text,
+  cancelText = "取消",
   confirmText = "确定",
   danger = false,
   onCancel,
@@ -230,6 +231,7 @@ export function Confirm({
 }: {
   title: string;
   text: ReactNode;
+  cancelText?: string;
   confirmText?: string;
   danger?: boolean;
   onCancel: () => void;
@@ -242,7 +244,7 @@ export function Confirm({
         <div className="w4-confirm-text">{text}</div>
         <div className="w4-confirm-actions">
           <button className="w4-btn" onClick={onCancel}>
-            取消
+            {cancelText}
           </button>
           <button
             className={`w4-btn ${danger ? "is-danger" : "is-primary"}`}

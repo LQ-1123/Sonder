@@ -45,7 +45,7 @@ import {
   deleteMoment as apiDeleteMoment,
   loadFriendList as apiLoadFriendList,
 } from "./apiFacade";
-import type { Expression, Friend, Message, Moment, MomentComment, Profile, Suggestion } from "./model";
+import type { Expression, Friend, Message, Moment, MomentComment, PenpalState, Profile, Suggestion } from "./model";
 import { mapClientBootstrap, uploadChatImage as apiUploadChatImage } from "./api";
 import { clientApi, nativeBridge } from "./v3/clientApi";
 import { connectClientEvents } from "./v3/clientEvents";
@@ -69,6 +69,8 @@ interface Store {
   moments: Moment[];
   expressions: Expression[];
   profile: Profile;
+  /** M2 单一笔友锁定状态 */
+  penpal: PenpalState | null;
   toast: Toast | null;
   typing: Record<string, boolean>;
   /** 首次 apiLoadAll 是否已经结束（成功或失败都算）：避免深链/通知打开时先闪错误页 */
@@ -187,6 +189,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [moments, setMoments] = useState<Moment[]>(() => []);
   const [expressions, setExpressions] = useState<Expression[]>([]);
   const [profile, setProfile] = useState<Profile>({ name: '', avatar: '', city: '', job: '', targets: ['en'], level: '能聊几句', interests: [], weaknesses: [], gender: '', nativeLanguage: 'zh', levels: {}, birthday: '', setupCompleted: undefined, communicationPreference: '', setupCompletedAt: '' });
+  const [penpal, setPenpal] = useState<PenpalState | null>(null);
   const [bootError, setBootError] = useState("");
   const [booted, setBooted] = useState(false);
   /* 提示音：跟踪未读数 / 好友申请数变化 */
@@ -238,6 +241,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       lastUnread.current = snap.friends.reduce((n, f) => n + (f.unread || 0), 0);
       lastRequests.current = (snap.requests ?? []).length;
       setProfile((prev) => ({ ...prev, ...snap.profile }));
+      if (snap.penpal) setPenpal(snap.penpal);
 
       setExpressions(snap.expressions);
     })();
@@ -283,6 +287,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setRequests(snapshot.requests);
       setExpressions(snapshot.expressions);
       setProfile((profile) => mergeProfilePatch(profile, snapshot.profile));
+      if (snapshot.penpal) setPenpal(snapshot.penpal);
       setMessages((list) => mergeMessages(list, snapshot.messages));
     });
     const onVisible = () => { if (document.visibilityState === "visible") { void friendRefresh.run(); void threadRefresh.run(); } };
@@ -848,6 +853,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setRequests(snap.requests ?? []);
     /* 补齐 profile：否则重载后 Onboarding 填好的资料（setupCompleted 等）会丢失 */
     setProfile((prev) => mergeProfilePatch(prev, snap.profile));
+    if (snap.penpal) setPenpal(snap.penpal);
     setBootError("");
   }, []);
 
@@ -949,6 +955,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       moments,
       expressions,
       profile,
+      penpal,
       toast,
       typing,
       booted,
@@ -997,6 +1004,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       moments,
       expressions,
       profile,
+      penpal,
       toast,
       typing,
       booted,

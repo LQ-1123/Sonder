@@ -7,7 +7,7 @@
  * 任何一步失败都返回 null，让 store 继续用 mock —— 原型永远能打开。
  */
 
-import type { Expression, Friend, Message, Moment, Profile } from "./model";
+import type { Expression, Friend, Message, Moment, PenpalState, Profile } from "./model";
 import { profileAvatar, resolveAvatar } from "./avatar";
 import { clientApi } from "./v3/clientApi";
 import { queryClient } from "./queryClient";
@@ -199,7 +199,7 @@ function mapFriend(raw: RawFriend): Friend {
   };
 }
 
-function mapMessage(raw: RawMessage, fallbackFriend: string): Message | null {
+export function mapMessage(raw: RawMessage, fallbackFriend: string): Message | null {
   const sender = String(raw.sender ?? "");
   const kindRaw = String(raw.msg_type ?? "text");
   const kind: Message["kind"] =
@@ -211,10 +211,16 @@ function mapMessage(raw: RawMessage, fallbackFriend: string): Message | null {
     : "text";
   const id = String(raw.id ?? "");
   if (!id) return null;
+  const from: Message["from"] =
+    sender === "user"
+      ? "me"
+      : sender === "system" || kind === "system"
+        ? "system"
+        : "friend";
   const mapped: Message = {
     id,
     friendId: String(raw.friend_id ?? fallbackFriend),
-    from: sender === "user" ? "me" : "friend",
+    from,
     kind,
     text: String(raw.transcript ?? ""),
     time: String(raw.created_at ?? new Date().toISOString()),
@@ -285,6 +291,8 @@ export interface LiveSnapshot {
   requests: Friend[];
   /** 只覆盖后端确实提供的字段 */
   profile: Partial<Profile>;
+  /** M2 单一笔友锁定状态 */
+  penpal?: PenpalState;
 }
 
 /** 拉一次全量：好友 + 每位好友最近消息 + 我的资料 */
@@ -349,7 +357,18 @@ export function mapClientBootstrap(boot: import("./v3/clientApi").ClientBootstra
     requestNote: String((r as Record<string, unknown>).request_message ?? ""),
   }));
 
-  return { friends, messages, profile, requests, expressions: (boot.expressions ?? []).map(mapExpression) };
+  const rawPenpal = boot.penpal;
+  const penpal: PenpalState | undefined = rawPenpal
+    ? {
+        singlePenpalMode: rawPenpal.single_penpal_mode !== false,
+        locked: Boolean(rawPenpal.locked),
+        friendId: rawPenpal.friend_id ? String(rawPenpal.friend_id) : null,
+        personaId: rawPenpal.persona_id ? String(rawPenpal.persona_id) : null,
+        lockedAt: rawPenpal.locked_at ? String(rawPenpal.locked_at) : null,
+      }
+    : undefined;
+
+  return { friends, messages, profile, requests, expressions: (boot.expressions ?? []).map(mapExpression), penpal };
 }
 
 /** 流式发一条文字（NDJSON）：首字增量回调 + 完成后返回最新消息 */
