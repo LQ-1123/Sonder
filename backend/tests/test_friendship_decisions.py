@@ -15,6 +15,7 @@ from app.v3.service import V3Service
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
+    monkeypatch.setenv("SE_SINGLE_PENPAL_MODE", "0")
     db = DB(str(tmp_path / "decisions.db"))
     db.init()
     ensure_schema(db, seed=True)

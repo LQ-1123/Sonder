@@ -45,8 +45,9 @@ def empty_db(tmp_path):
 
 
 @pytest.fixture()
-def world_db(tmp_path):
+def world_db(tmp_path, monkeypatch):
     """已生成世界的库（常规用例）。"""
+    monkeypatch.setenv("SE_SINGLE_PENPAL_MODE", "0")
     db = DB(str(tmp_path / "v3_world.db"))
     db.init()
     ensure_schema(db, seed=False)

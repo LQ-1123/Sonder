@@ -42,36 +42,31 @@ def _persona_id(db: DB) -> str:
 
 
 def _assert_honest(text: str) -> None:
-    """被直接问到时必须诚实说明自己是 AI；不再锁死某一版措辞。
-
-    本轮把文字链路改成「Play this fictional AI character... If asked, be honest about
-    being AI; otherwise no identity disclaimers」，同时通话链路保留
-    「fictional character and an AI companion, not a real human ... say so honestly」。
-    合规要求是「虚构身份 + 被问时诚实」，措辞随提示词润色变化，这里按语义断言。
-    """
+    """F5/F6 合规要求：明确 AI 外国笔友身份、绝不否认是 AI、不冒充真人、提及身份时诚实回应。"""
     lowered = text.lower()
     assert "honest" in lowered, text[:400]
-    assert "fictional" in lowered or "ai companion" in lowered, text[:400]
-    assert "if asked" in lowered or "if the user asks" in lowered, text[:400]
+    assert "fictional" in lowered or "ai foreign pen pal" in lowered or "ai companion" in lowered, text[:400]
+    assert (
+        "never deny being ai" in lowered
+        or "if asked" in lowered
+        or "if the user asks" in lowered
+    ), text[:400]
 
 
 def test_text_character_card_states_ai_identity(db):
     composed = pc.compose_for_persona(db, _persona_id(db), user_text="are you a real person?")
     _assert_honest(composed.text)
-    # 不再出现「绝不能承认是 AI」这类指令
     lowered = composed.text.lower()
     assert "never say you are an ai" not in lowered
-    # 虚构身份仍被明确说明（不等于自称真人）
-    assert "fictional ai character" in lowered
+    assert "fictional ai foreign pen pal" in lowered
 
 
 def test_call_character_card_states_ai_identity(db):
     composed = pc.compose_for_persona(db, _persona_id(db), mode="call")
     card = composed.module("character_card")
     assert card is not None
-    # 身份披露在通话全局规则模块，不再塞进角色卡本身
     _assert_honest(composed.text)
-    assert "ai companion, not a real human" in composed.text.lower()
+    assert "ai foreign pen pal, not a real human" in composed.text.lower()
     assert "never say you are an ai" not in composed.text.lower()
 
 

@@ -113,6 +113,7 @@ def _wav_bytes(seconds: float = 0.4, sr: int = 16000) -> bytes:
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("SE_CHAT_TEXT_DEFAULT", "0")
+    monkeypatch.setenv("SE_SINGLE_PENPAL_MODE", "0")
     db = DB(str(tmp_path / "v2.db"))
     db.init()
     audio = AudioStore(str(tmp_path))

@@ -61,6 +61,11 @@ def social_config(**overrides) -> engine.SocialConfig:
     return engine.SocialConfig(**base)
 
 
+@pytest.fixture(autouse=True)
+def _legacy_multi_friend_mode(monkeypatch):
+    monkeypatch.setenv("SE_SINGLE_PENPAL_MODE", "0")
+
+
 def _make_app(tmp_path: Path):
     db = DB(str(tmp_path / "v3_api.db"))
     db.init()

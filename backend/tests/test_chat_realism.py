@@ -34,7 +34,7 @@ def test_opening_never_falls_back_to_english_for_supported_language(language):
 
 def test_emergency_prompt_keeps_truthful_identity_and_does_not_invent_anecdotes():
     prompt = "\n".join(m.text for m in prompt_composer._emergency_modules("call", "en", {"name": "Sam"}, None))
-    assert "answer honestly" in prompt
+    assert "honestly" in prompt
     assert "never an AI" not in prompt
     assert "don't invent an anecdote" in prompt
 

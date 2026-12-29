@@ -42,7 +42,8 @@ from app.v3.service import V3Service
 # fixtures / helpers
 # --------------------------------------------------------------------------- #
 @pytest.fixture()
-def world_db(tmp_path):
+def world_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("SE_SINGLE_PENPAL_MODE", "0")
     db = DB(str(tmp_path / "v3_avatar.db"))
     db.init()
     ensure_schema(db, seed=False)

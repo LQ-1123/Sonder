@@ -12,7 +12,8 @@ from app.v3.identity import set_current_user, reset_current_user
 
 
 @pytest.fixture
-def fixture(tmp_path):
+def fixture(tmp_path, monkeypatch):
+    monkeypatch.setenv('SE_SINGLE_PENPAL_MODE', '0')
     db = DB(str(tmp_path / 'client.db'))
     db.init()
     ensure_schema(db, seed=False)
