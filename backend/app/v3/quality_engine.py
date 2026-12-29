@@ -169,7 +169,7 @@ def _timeout() -> float:
 
 async def generate(llm: Any, *, channel: str, context: dict, language: str,
                    max_chars: int = 2000, allow_new_details: bool = True, fact_validator: Any = None) -> GenerationResult:
-    started = time.monotonic()
+    started = time.perf_counter()
     public = channel in PUBLIC_CHANNELS
     maximum = max(1, min(2000, int(max_chars)))
     trace = {"version": VERSION, "channel": channel, "calls": 0, "repaired": False,
@@ -181,7 +181,7 @@ async def generate(llm: Any, *, channel: str, context: dict, language: str,
         images = []
 
     def finish(status, *, candidate=None, reason=""):
-        trace.update(status=status, elapsed_ms=round((time.monotonic() - started) * 1000))
+        trace.update(status=status, elapsed_ms=round((time.perf_counter() - started) * 1000))
         candidate = candidate or {}
         return GenerationResult(status=status, text=candidate.get("content", ""),
                                 proposed_facts=candidate.get("proposed_facts", []),
@@ -214,6 +214,7 @@ async def generate(llm: Any, *, channel: str, context: dict, language: str,
                 instructions += "\nNo new self details are allowed for this output."
             data = await call("writer", [{"role": "system", "content": instructions},
                                          _user_message(context, images)], 2400)
+            trace["first_call_ms"] = round((time.perf_counter() - started) * 1000, 2)
             if data.get("decision") == "skip":
                 return finish("declined" if public else "invalid", reason=str(data.get("reason") or "author_declined")[:200])
             raw_candidates = data.get("candidates")

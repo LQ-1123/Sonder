@@ -387,4 +387,26 @@ async def admin_workbench(request: Request) -> dict:
     return {"overview": snapshot, "attention": attention, "effective_today": effective_today,
             "providers": {"resources": resources, "active": provider_stats.get("active", 0), "waiting": provider_stats.get("waiting", 0)}}
 
+
+@router.get("/metrics/latency")
+async def admin_latency_metrics(
+    request: Request,
+    phase: str | None = None,
+    before_phase: str | None = None,
+    after_phase: str | None = None,
+    upstream_mode: str | None = None,
+    channel: str | None = None,
+) -> dict:
+    """只读返回 F1 延迟分段埋点汇总或前后对比（绝不含聊天正文与密钥）。"""
+    from app.v3 import latency_metrics
+
+    db = deps.db(request)
+    if before_phase and after_phase:
+        mode = upstream_mode if upstream_mode in ("real", "mock") else "real"
+        return latency_metrics.compare_phases(
+            db, before_phase, after_phase, upstream_mode=mode, channel=channel
+        )
+    mode = upstream_mode if upstream_mode in ("real", "mock") else None
+    return latency_metrics.summarize(db, phase=phase, upstream_mode=mode, channel=channel)
+
 __all__ = ["SERVICE_KEYS", "router"]

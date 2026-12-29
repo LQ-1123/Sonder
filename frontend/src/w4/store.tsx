@@ -389,9 +389,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (inFlightSends.current.has(clientId)) return;
       inFlightSends.current.set(clientId,friendId);
       setTyping((state) => ({ ...state, [friendId]: true }));
+      const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
       try {
         const fresh = await apiSendText(friendId, text, clientId);
         if (!fresh) throw new Error("send_failed");
+        const elapsedMs = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt);
+        const hasReply = fresh.some((m) => m.from !== "me" && m.kind !== "ad" && m.kind !== "system");
+        if (hasReply) {
+          void clientApi.latency?.({
+            turn_ref: clientId,
+            channel: "chat_text",
+            client_ttft_ms: Math.round(elapsedMs * 100) / 100,
+            client_total_ms: Math.round(elapsedMs * 100) / 100,
+          })?.catch(() => undefined);
+        }
         setMessages((list) => mergeMessages(list, fresh, [tempId]));
         scheduleAudioRefresh(friendId, fresh);
         const active=useNavigation.getState().route;
@@ -481,10 +492,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     draft.failed = false;
     inFlightSends.current.set(clientId, friendId);
     setTyping((state) => ({ ...state, [friendId]: true }));
+    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
       const fresh = await apiSendVoiceBlob(friendId, draft.blob, draft.durationMs, clientId);
       if (!voiceMounted.current) return;
       if (!fresh) throw new Error("send_failed");
+      const elapsedMs = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt);
+      const hasReply = fresh.some((m) => m.from !== "me" && m.kind !== "ad" && m.kind !== "system");
+      if (hasReply) {
+        void clientApi.latency?.({
+          turn_ref: clientId,
+          channel: "chat_voice",
+          client_ttft_ms: Math.round(elapsedMs * 100) / 100,
+          client_total_ms: Math.round(elapsedMs * 100) / 100,
+        })?.catch(() => undefined);
+      }
       const merged = fresh.map((message) => message.from === "me" && message.clientId === clientId
         ? { ...message, audio: message.audio || draft.url, shownText: draft.openTranscript }
         : message);

@@ -109,7 +109,7 @@ async def lifespan(app: FastAPI):
         db, app.state.v2.voice, os.path.join(str(settings.data_path), "v3_audio"))
     app.state.session_store = SessionStore(ttl_s=float(os.getenv("SESSION_TTL_S", "3600")))
     app.state.background_jobs = DurableJobQueue(db.conn, lock=db._lock)
-    from app.v3 import account_deletion, automatic_moderation, memory_projection, sleep_chat, technical_abuse
+    from app.v3 import account_deletion, automatic_moderation, latency_metrics, memory_projection, sleep_chat, technical_abuse
     from app.v3 import moderation
     from app.v3 import daily_schedules
     from app.admin import workshop
@@ -120,6 +120,7 @@ async def lifespan(app: FastAPI):
     automatic_moderation.ensure_schema(db)
     technical_abuse.ensure_schema(db)
     sleep_chat.ensure_schema(db)
+    latency_metrics.ensure_schema(db)
     account_deletion.ensure_schema(db)
 
     # No provider or world generation is awaited before serving requests.

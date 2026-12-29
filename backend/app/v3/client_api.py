@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.v3 import teen, wakeups
 from app.v3.calls import minor_gate, require_user
@@ -184,6 +184,31 @@ async def telemetry(body: TelemetryIn, request: Request):
     from app.v3 import engagement
     await asyncio.to_thread(engagement.save_device, request.app.state.v2.db, user, **body.model_dump())
     return {'ok': True}
+
+
+class LatencyIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    turn_ref: str = Field(default='', max_length=120)
+    channel: Literal['chat_text', 'chat_voice', 'chat_image', 'tts_click', 'call'] = 'chat_text'
+    client_ttft_ms: float = Field(ge=0.0, le=600_000.0)
+    client_total_ms: float = Field(ge=0.0, le=600_000.0)
+
+
+@router.post('/latency')
+async def report_latency(body: LatencyIn, request: Request):
+    user = await require_user(request)
+    from app.v3 import latency_metrics
+    row_id = await asyncio.to_thread(
+        latency_metrics.record_client_timing,
+        request.app.state.v2.db,
+        user,
+        turn_ref=body.turn_ref,
+        channel=body.channel,
+        client_ttft_ms=body.client_ttft_ms,
+        client_total_ms=body.client_total_ms,
+    )
+    return {'ok': True, 'id': row_id}
 
 
 class ReadingIn(BaseModel):

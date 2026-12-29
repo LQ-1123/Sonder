@@ -54,6 +54,8 @@ export const clientApi = {
   wakeFriend: (friendId: string) => request<SleepState>(`/api/v2/friends/${encodeURIComponent(friendId)}/wake`, { method: "POST", signal: AbortSignal.timeout(120_000) }),
   telemetry: (value: { device_id: string; platform: string; app_version: string; notification_permission: string }) =>
     request<void>("/api/v3/client/telemetry", { method: "POST", body: JSON.stringify(value) }),
+  latency: (value: { turn_ref: string; channel: "chat_text" | "chat_voice" | "chat_image" | "tts_click" | "call"; client_ttft_ms: number; client_total_ms: number }) =>
+    request<{ ok: boolean; id?: string }>("/api/v3/client/latency", { method: "POST", body: JSON.stringify(value) }),
   reading: (session_id: string, active: boolean) => request<{ qualified: boolean; day: string }>("/api/v3/client/engagement/feed", {
     method: "POST", body: JSON.stringify({ session_id, active }), keepalive: !active,
   }),

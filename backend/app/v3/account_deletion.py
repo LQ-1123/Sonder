@@ -38,9 +38,11 @@ def ensure_schema(db: Any) -> None:
     from app.v3.character_reservations import ensure_tables
     from app.v3.character_memory import ensure_tables as ensure_memories
     from app.v3.quality_engine import ensure_trace_schema
+    from app.v3 import latency_metrics
     ensure_tables(db)
     ensure_memories(db)
     ensure_trace_schema(db)
+    latency_metrics.ensure_schema(db)
     with db._lock, db.conn:
         db.conn.execute("CREATE TABLE IF NOT EXISTS account_deletion_challenges (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, "
                         "code_hash TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, "

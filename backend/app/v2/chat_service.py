@@ -36,6 +36,22 @@ from app.v2.suggestion import generate_suggestion
 
 log = get_logger(__name__)
 _turn_audio_tasks: ContextVar[list | None] = ContextVar('turn_audio_tasks', default=None)
+_turn_latency_ctx: ContextVar[dict[str, Any] | None] = ContextVar('turn_latency_ctx', default=None)
+
+
+def _llm_model_name(llm: Any) -> str:
+    if llm is None:
+        return ""
+    if getattr(llm, "uses_mock", False):
+        return "mock"
+    cfg = getattr(llm, "cfg", None)
+    return str(getattr(cfg, "model", "") or getattr(llm, "model", "") or "")
+
+
+def _llm_adapter_name(llm: Any) -> str:
+    if llm is None:
+        return ""
+    return "mock" if getattr(llm, "uses_mock", False) else "openai_compat"
 _QUALITY_FAILURE_REASONS = frozenset({
     "model_unavailable", "invalid_candidates", "invalid_selection", "invalid_review",
     "reviewer_invented_fact", "reviewer_removed_fact_without_repair", "repair_invented_fact",
@@ -981,6 +997,22 @@ class ChatService:
                 decoded["pcm16"], language=stt_language, prefer_local=True, fast=True
             )
         stt_meta = stt_meta or {"backend": "deepgram-stream", "latency_ms": 0.0}
+        call_started = time.perf_counter()
+        call_timing: dict[str, Any] = {
+            "stt_ms": float(stt_meta.get("latency_ms") or 0.0),
+            "stt_adapter": str(stt_meta.get("backend") or ""),
+            "stt_model": str(stt_meta.get("model") or ""),
+            "llm_adapter": _llm_adapter_name(self.engines.llm),
+            "llm_model": _llm_model_name(self.engines.llm),
+            "llm_first_token_ms": None,
+            "llm_total_ms": None,
+            "quality_ms": 0.0,
+            "quality_calls": 0,
+            "tts_ms": 0.0,
+            "tts_adapter": "",
+            "tts_model": "",
+            "tts_cache_hit": False,
+        }
         if not transcript:
             transcript = "（语音没有识别清楚，可以再说一次吗？）"
         yield {"type": "transcript", "text": transcript, "stt": stt_meta}
@@ -1013,7 +1045,10 @@ class ChatService:
             context = await asyncio.to_thread(self._quality_context, friend, transcript, history, plan, channel="call")
             context = await self._web_context(context, friend)
             context.update(allow_new_details=False, playback_ack=False)
+            t_plan = time.perf_counter()
             speech_plan = await quality_engine.plan_speech(self.engines.llm, context=context, language=lang)
+            call_timing["quality_ms"] = (time.perf_counter() - t_plan) * 1000.0
+            call_timing["quality_calls"] = int((speech_plan.get("trace") or {}).get("calls") or 1)
             if (speech_plan.get("status") != "accepted" or speech_plan.get("facts")
                     or not str(speech_plan.get("directive") or "").strip()):
                 raise quality_engine.QualityUnavailable()
@@ -1045,7 +1080,9 @@ class ChatService:
         async def synth_and_event(sentence: str) -> dict | None:
             if quality and not _matches_language(sentence, lang):
                 raise quality_engine.QualityUnavailable("wrong-language")
+            t_tts = time.perf_counter()
             event = await self._synth_sentence(sentence, friend)
+            call_timing["tts_ms"] = float(call_timing.get("tts_ms") or 0.0) + (time.perf_counter() - t_tts) * 1000.0
             if event is None:
                 if quality:
                     raise quality_engine.QualityUnavailable("speech-unavailable")
@@ -1062,6 +1099,7 @@ class ChatService:
             from app.llm.roles import for_role
 
             writer = for_role(self.engines.llm, "writer") if quality else self.engines.llm
+            t_llm_call = time.perf_counter()
             async for delta in writer.stream_chat(
                 messages,
                 temperature=0.65,
@@ -1071,6 +1109,8 @@ class ChatService:
             ):
                 if not delta:
                     continue
+                if call_timing["llm_first_token_ms"] is None:
+                    call_timing["llm_first_token_ms"] = (time.perf_counter() - t_llm_call) * 1000.0
                 full_text += delta
                 buffer += delta
                 ready, buffer = _split_ready_sentences(buffer, min_chars=1, max_chars=90)
@@ -1108,6 +1148,8 @@ class ChatService:
                 raise quality_engine.QualityUnavailable() from exc
             log.warning("通话流式生成失败（%s: %s），用模板兜底", type(exc).__name__, exc)
         finally:
+            if "t_llm_call" in locals():
+                call_timing["llm_total_ms"] = (time.perf_counter() - t_llm_call) * 1000.0
             # 通话回合也要记住「这轮用了什么行为」并轻微更新情绪，下一轮才不会重复同一个模式。
             # 只有真的产出了内容才记：用户中途挂断/取消不应该污染行为历史。
             if str(full_text or "").strip():
@@ -1149,6 +1191,33 @@ class ChatService:
         # 同上：通话中的好友回复不落聊天记录
         friend_msg = None
         self._schedule_memory(friend_id)
+        try:
+            from app.v3 import latency_metrics
+
+            await asyncio.to_thread(
+                latency_metrics.record_server_turn,
+                self.db,
+                user_id=str(friend.get("owner_user_id") or "local"),
+                turn_ref=str(client_turn_id or ""),
+                channel="call",
+                upstream_mode="mock" if getattr(self.engines.llm, "uses_mock", False) else "real",
+                stt_ms=call_timing["stt_ms"],
+                llm_first_token_ms=call_timing["llm_first_token_ms"],
+                llm_total_ms=call_timing["llm_total_ms"],
+                quality_ms=call_timing["quality_ms"],
+                quality_calls=call_timing["quality_calls"],
+                tts_ms=call_timing["tts_ms"] if audio_paths else None,
+                tts_cache_hit=False if audio_paths else None,
+                server_total_ms=(time.perf_counter() - call_started) * 1000.0,
+                llm_adapter=call_timing["llm_adapter"],
+                llm_model=call_timing["llm_model"],
+                tts_adapter=call_timing["tts_adapter"],
+                tts_model=call_timing["tts_model"],
+                stt_adapter=call_timing["stt_adapter"],
+                stt_model=call_timing["stt_model"],
+            )
+        except Exception:
+            log.debug("call latency metrics skipped", exc_info=True)
         yield {
             "type": "done",
             "user_message": user_msg,
@@ -1303,6 +1372,7 @@ class ChatService:
 
         if quality:
             plan = await asyncio.to_thread(self._turn_plan, friend, caption, history=history)
+            t_img_llm = time.perf_counter()
             try:
                 context = await asyncio.to_thread(self._quality_context, friend, caption, history, plan,
                                                   review_exprs=review_exprs)
@@ -1310,6 +1380,15 @@ class ChatService:
                 context["images"] = data_urls
                 result = await quality_engine.generate(self.engines.llm, channel="chat", context=context,
                     language=_language_of(friend), max_chars=2000, allow_new_details=False)
+                timing = _turn_latency_ctx.get()
+                if timing is not None:
+                    q_ms = float(result.trace.get("elapsed_ms") or ((time.perf_counter() - t_img_llm) * 1000.0))
+                    timing["quality_ms"] = q_ms
+                    timing["quality_calls"] = int(result.trace.get("calls") or 0)
+                    timing["llm_first_token_ms"] = q_ms
+                    timing["llm_total_ms"] = (time.perf_counter() - t_img_llm) * 1000.0
+                    timing["llm_adapter"] = _llm_adapter_name(self.engines.llm)
+                    timing["llm_model"] = str((result.trace.get("models") or {}).get("writer") or _llm_model_name(self.engines.llm))
                 if result.status != "accepted" or not result.text.strip() or result.proposed_facts:
                     raise quality_engine.QualityUnavailable()
                 return _GeneratedReply(_clean_reply(result.text), result=result, context=context)
@@ -1424,16 +1503,63 @@ class ChatService:
         await self._moderate_message(friend,user_msg,history)
         total_turns, level = turn['total_turns'], turn['closeness_level']
         review_exprs = turn['review_expressions']
-        referral_friend = await self._maybe_refer(friend)
-        reply_text = await self._llm_reply(friend, transcript, history, review_exprs)
-        generated_reply = reply_text
-        if referral_friend is not None:
-            reply_text = f"{reply_text} {social.referral_line(friend, referral_friend['name'])}".strip()
-            await self._notify_referral(friend, referral_friend)
+        turn_started = time.perf_counter()
+        timing: dict[str, Any] = {
+            "stt_ms": float((stt_meta or {}).get("latency_ms") or 0.0) if msg_type == "voice" else 0.0,
+            "stt_adapter": str((stt_meta or {}).get("backend") or ("text" if msg_type == "text" else "")),
+            "stt_model": str((stt_meta or {}).get("model") or ""),
+            "llm_first_token_ms": None,
+            "llm_total_ms": None,
+            "quality_ms": 0.0,
+            "quality_calls": 0,
+            "tts_ms": None,
+            "tts_cache_hit": None,
+            "llm_adapter": _llm_adapter_name(self.engines.llm),
+            "llm_model": _llm_model_name(self.engines.llm),
+            "tts_adapter": "",
+            "tts_model": "",
+        }
+        latency_token = _turn_latency_ctx.set(timing)
+        try:
+            referral_friend = await self._maybe_refer(friend)
+            reply_text = await self._llm_reply(friend, transcript, history, review_exprs)
+            generated_reply = reply_text
+            if referral_friend is not None:
+                reply_text = f"{reply_text} {social.referral_line(friend, referral_friend['name'])}".strip()
+                await self._notify_referral(friend, referral_friend)
 
-        generation = {"generation": generated_reply} if isinstance(generated_reply, _GeneratedReply) else {}
-        friend_msg = await self.store_friend_voice(friend, *split_emotion(reply_text), reply_to=user_msg['id'], **generation)
-        await asyncio.to_thread(self._commit_delivered_reply, generated_reply, friend_msg)
+            generation = {"generation": generated_reply} if isinstance(generated_reply, _GeneratedReply) else {}
+            friend_msg = await self.store_friend_voice(friend, *split_emotion(reply_text), reply_to=user_msg['id'], **generation)
+            await asyncio.to_thread(self._commit_delivered_reply, generated_reply, friend_msg)
+            try:
+                from app.v3 import latency_metrics
+
+                await asyncio.to_thread(
+                    latency_metrics.record_server_turn,
+                    self.db,
+                    user_id=str(friend.get("owner_user_id") or "local"),
+                    turn_ref=str(client_message_id or user_msg["id"]),
+                    channel="chat_voice" if msg_type == "voice" else "chat_text",
+                    upstream_mode="mock" if getattr(self.engines.llm, "uses_mock", False) else "real",
+                    stt_ms=timing["stt_ms"],
+                    llm_first_token_ms=timing["llm_first_token_ms"],
+                    llm_total_ms=timing["llm_total_ms"],
+                    quality_ms=timing["quality_ms"],
+                    quality_calls=timing["quality_calls"],
+                    tts_ms=timing["tts_ms"],
+                    tts_cache_hit=timing["tts_cache_hit"],
+                    server_total_ms=(time.perf_counter() - turn_started) * 1000.0,
+                    llm_adapter=timing["llm_adapter"],
+                    llm_model=timing["llm_model"],
+                    tts_adapter=timing["tts_adapter"],
+                    tts_model=timing["tts_model"],
+                    stt_adapter=timing["stt_adapter"],
+                    stt_model=timing["stt_model"],
+                )
+            except Exception:
+                log.debug("chat latency metrics skipped", exc_info=True)
+        finally:
+            _turn_latency_ctx.reset(latency_token)
 
         # 商业合作（广告）：**正常回复之后**再以人物口吻追加一条独立商业段落。
         # 广告是独立消息（msg_type="ad"），不进入 friend_messages / prompt / 长期记忆
@@ -1914,6 +2040,8 @@ class ChatService:
         """Build the turn context, then generate and review before delivery."""
         plan = await asyncio.to_thread(self._turn_plan, friend, user_text, history=history)
         reply = ""
+        timing = _turn_latency_ctx.get()
+        t_llm = time.perf_counter()
         try:
             if getattr(self.engines.llm, "uses_mock", False):
                 from app.v3.quality_engine import require_model_or_demo
@@ -1921,6 +2049,12 @@ class ChatService:
                 require_model_or_demo(self.engines.llm)
                 # 无 key（mock）时走 deterministic 人设回复，但同样遵守本轮行为
                 reply = self._mock_reply(friend, user_text, plan=plan)
+                if timing is not None:
+                    elapsed = (time.perf_counter() - t_llm) * 1000.0
+                    timing["llm_first_token_ms"] = elapsed
+                    timing["llm_total_ms"] = elapsed
+                    timing["llm_adapter"] = "mock"
+                    timing["llm_model"] = "mock"
                 return reply
 
             from app.v3 import quality_engine
@@ -1929,9 +2063,18 @@ class ChatService:
                 context = await asyncio.to_thread(self._quality_context, friend, user_text, history, plan,
                                                   review_exprs=review_exprs)
                 context = await self._web_context(context, friend)
+                t_q = time.perf_counter()
                 result = await quality_engine.generate(self.engines.llm, channel="chat", context=context,
                                                        language=_language_of(friend), max_chars=2000,
                                                        fact_validator=lambda facts, text: self._candidate_facts_valid(context, facts, text))
+                if timing is not None:
+                    q_ms = float(result.trace.get("elapsed_ms") or ((time.perf_counter() - t_q) * 1000.0))
+                    timing["quality_ms"] = q_ms
+                    timing["quality_calls"] = int(result.trace.get("calls") or 0)
+                    timing["llm_first_token_ms"] = q_ms
+                    timing["llm_total_ms"] = (time.perf_counter() - t_llm) * 1000.0
+                    timing["llm_adapter"] = _llm_adapter_name(self.engines.llm)
+                    timing["llm_model"] = str((result.trace.get("models") or {}).get("writer") or _llm_model_name(self.engines.llm))
                 if result.status != "accepted" or not result.text.strip():
                     _log_quality_failure(result, reason="empty_reply" if result.status == "accepted" else None)
                     raise quality_engine.QualityUnavailable()
@@ -1966,11 +2109,15 @@ class ChatService:
             messages.append({"role": "user", "content": user_text})
 
             chunks: list[str] = []
+            t_stream = time.perf_counter()
+            first_token_ms: float | None = None
             try:
                 async for delta in self.engines.llm.stream_chat(
                     messages, temperature=0.85, max_tokens=600
                 ):
                     if delta:
+                        if first_token_ms is None:
+                            first_token_ms = (time.perf_counter() - t_stream) * 1000.0
                         chunks.append(delta)
             except asyncio.CancelledError:
                 raise
@@ -1978,6 +2125,14 @@ class ChatService:
                 raise
             except Exception as exc:  # noqa: BLE001
                 log.warning("LLM 回复失败（使用规则兜底）: %s: %s", type(exc).__name__, exc)
+            if timing is not None:
+                stream_total = (time.perf_counter() - t_stream) * 1000.0
+                timing["llm_first_token_ms"] = first_token_ms if first_token_ms is not None else stream_total
+                timing["llm_total_ms"] = (time.perf_counter() - t_llm) * 1000.0
+                timing["quality_ms"] = 0.0
+                timing["quality_calls"] = 0
+                timing["llm_adapter"] = _llm_adapter_name(self.engines.llm)
+                timing["llm_model"] = _llm_model_name(self.engines.llm)
 
             text = _clean_reply("".join(chunks))
             if not text:
@@ -2353,6 +2508,9 @@ class ChatService:
         """合成一条好友语音，返回 (音频文件名, 时长毫秒)；失败时返回 (None, 0)。"""
         audio_filename: str | None = None
         duration_ms = 0
+        t_tts = time.perf_counter()
+        tts_adapter = "none"
+        tts_model = ""
         try:
             speak_text = _strip_emoji(tts_text or text) or (tts_text or text)
             rate, pitch, emotion = emotion_prosody(
@@ -2376,7 +2534,8 @@ class ChatService:
 
                     # fish_format 未配置时 Fish 实际返回的是 WAV：按真实容器落盘，
                     # 否则文件内容与扩展名不符（时长估算也走错分支）。
-                    ext = (self.tts_config.load().fish_format or "mp3").lower()
+                    cfg_tts = self.tts_config.load()
+                    ext = (cfg_tts.fish_format or "mp3").lower()
                     if fish_audio.startswith(b"RIFF"):
                         ext = "wav"
                     fname = f"fish_{uuid.uuid4().hex[:12]}.{ext}"
@@ -2384,6 +2543,8 @@ class ChatService:
                     await asyncio.to_thread(_write_bytes, fpath, fish_audio)
                     path = fpath
                     duration_ms = max(500, _fish_duration_ms(fish_audio))
+                    tts_adapter = "fish"
+                    tts_model = str(cfg_tts.fish_model or "")
                 except Exception as exc:  # noqa: BLE001
                     log.warning("Fish 音频落盘失败，回落 edge: %s", exc)
                     path = None
@@ -2406,6 +2567,8 @@ class ChatService:
                     pitch=pitch,
                     out_dir=self.audio.audio_dir,
                 )
+                tts_adapter = "edge"
+                tts_model = str(edge_voice)
             audio_filename = os.path.basename(path)
         except Exception as exc:  # noqa: BLE001 - tone 再兜一层
             log.warning("TTS 合成失败（落 tone）: %s: %s", type(exc).__name__, exc)
@@ -2417,9 +2580,18 @@ class ChatService:
                 pcm = ToneSynthesizer(sample_rate=24000).synthesize(text)
                 audio_filename = self.audio.save_tone_wav(pcm)
                 duration_ms = int(len(pcm) / 24000 * 1000)
+                tts_adapter = "tone"
+                tts_model = "tone"
             except Exception as exc2:  # noqa: BLE001
                 log.warning("tone 兜底也失败（无音频）: %s", exc2)
                 audio_filename = None
+        finally:
+            timing = _turn_latency_ctx.get()
+            if timing is not None:
+                timing["tts_ms"] = (time.perf_counter() - t_tts) * 1000.0
+                timing["tts_cache_hit"] = False
+                timing["tts_adapter"] = tts_adapter
+                timing["tts_model"] = tts_model
 
         return audio_filename, min(MAX_VOICE_DURATION_MS, int(duration_ms or 0))
 
