@@ -103,6 +103,7 @@ export function buildPanoramaEnvironment(
   scene: THREE_TYPE.Scene,
   footY = 0,
   initialPhase: DaylightPhase = "day",
+  horizonY = footY + 1.08,
 ): PanoramicRoomHandle {
   const group = new THREE.Group();
   group.name = "sv2-panorama-environment";
@@ -135,9 +136,9 @@ export function buildPanoramaEnvironment(
     toneMapped: false,
   });
 
-  // Eye-level (~1.28m above footY) matches the panorama horizon so painted floor sits under shoes
+  // Align panorama horizon with seated eye level so window sill & floorboards sit naturally
   const panoSphere = new THREE.Mesh(new THREE.SphereGeometry(18, 48, 32), panoMat);
-  panoSphere.position.set(0, footY + 1.28, 0);
+  panoSphere.position.set(0, horizonY, 0);
   // Rotate so horizontal center of equirectangular artwork (u = 0.5) faces -Z behind the character
   panoSphere.rotation.y = Math.PI * 0.5;
   panoSphere.renderOrder = -20;
@@ -154,18 +155,18 @@ export function buildPanoramaEnvironment(
   shadowFloor.receiveShadow = true;
   group.add(shadowFloor);
 
-  // 3. Soft Painted Radial Contact AO Disc directly beneath the character's shoes
+  // 3. Soft Painted Radial Contact AO Disc grounding the seated desk, chair & shoes on the floor
   const aoTex = buildContactAoTexture(THREE);
   const aoMat = new THREE.MeshBasicMaterial({
     map: aoTex ?? undefined,
     color: 0xffffff,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.66,
     depthWrite: false,
   });
-  const aoDisc = new THREE.Mesh(new THREE.CircleGeometry(0.46, 36), aoMat);
+  const aoDisc = new THREE.Mesh(new THREE.CircleGeometry(0.76, 40), aoMat);
   aoDisc.rotation.x = -Math.PI / 2;
-  aoDisc.position.set(0, footY + 0.0025, 0.02);
+  aoDisc.position.set(0, footY + 0.0025, 0.16);
   group.add(aoDisc);
 
   // 4. Delicate 3D Floating Dust Motes (adds gentle parallax depth when orbiting)
@@ -347,7 +348,7 @@ export function buildPanoramaEnvironment(
             ? 0.28
             : 0.34;
     shadowFloorMat.opacity += (targetShadowOp - shadowFloorMat.opacity) * 0.06;
-    aoMat.opacity += ((isSleeping ? 0.62 : 0.86) - aoMat.opacity) * 0.06;
+    aoMat.opacity += ((isSleeping ? 0.48 : 0.66) - aoMat.opacity) * 0.06;
 
     // Gentle floating dust motes
     const posAttr = moteGeo.getAttribute("position") as THREE_TYPE.BufferAttribute;
