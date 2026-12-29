@@ -321,13 +321,13 @@ def test_age_gate_capabilities(api, monkeypatch):
     assert caps["age"]["group"] == "unknown"
     assert caps["features"]["ads"] is False
 
-    # 成年核验 + 门禁开启：可投广告，亲密关系可用
+    # 成年核验 + 门禁开启：可投广告；Stage 1 F6 固定关闭亲密关系线
     monkeypatch.setenv("SE_AGE_GATE", "1")
     accounts.set_age_verification(db, uid, age_group="adult")
     caps = client.get("/api/v3/auth/capabilities", headers=headers).json()
     assert caps["age"]["verified"] is True
     assert caps["features"]["ads"] is True
-    assert caps["features"]["intimate_relationship"] is True
+    assert caps["features"]["intimate_relationship"] is False
     assert caps["features"]["chat"] is True
 
     # 青少年：无广告、无亲密关系，普通交流保留

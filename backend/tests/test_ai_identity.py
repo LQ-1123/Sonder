@@ -73,15 +73,15 @@ def test_call_character_card_states_ai_identity(db):
 def test_memory_rules_state_ai_identity(db):
     friend = db.create_friend({"name": "Mia"})
     context = MemoryManager(db, None).build_context(friend)
-    assert "AI companion, not a real human" in context
+    assert "AI foreign pen pal, not a real human" in context
     assert "never say you are an AI" not in context
-    assert "never claim to be a real person" in context
+    assert "never claim or imply to be a real person" in context
 
 
 def test_fallback_system_prompt_states_ai_identity():
     prompt = ChatService._fallback_system_prompt(
         None, {"name": "Adrian", "reply_language": "en"}
     )
-    assert "AI companion, not a real human" in prompt
+    assert "AI foreign pen pal, not a real human" in prompt
     assert "never say you are an AI" not in prompt.lower()
     assert "answer honestly" in prompt

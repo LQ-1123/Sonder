@@ -71,15 +71,17 @@ def test_sleep_protocol_requires_explicit_wake_and_keeps_reconnect(client,monkey
     monkeypatch.setattr(sleep_chat,'status',lambda *a,**k:sleeping)
     aware={**h,'X-Chat-Protocol':'sleep-v1'}
     assert c.post('/api/v3/calls',headers=aware,json={'friend_id':f['id']}).status_code==409
-    legacy=c.post('/api/v3/calls',headers=h,json={'friend_id':f['id'],'request_id':'legacy'})
-    assert legacy.status_code==200
-    assert c.post(f"/api/v3/calls/{legacy.json()['call_id']}/ticket",headers=aware).status_code==200
-    assert c.post('/api/v3/calls',headers=aware,json={'friend_id':f['id'],'request_id':'legacy'}).status_code==200
+    # F7.1: omitting X-Chat-Protocol cannot bypass sleep enforcement.
+    assert c.post('/api/v3/calls',headers=h,json={'friend_id':f['id'],'request_id':'legacy'}).status_code==409
     monkeypatch.setattr(sleep_chat,'wake',lambda *a,**k:sleeping)
     assert c.post('/api/v3/calls',headers=aware,json={'friend_id':f['id'],'wake_and_call':True}).status_code==409
     monkeypatch.setattr(sleep_chat,'wake',lambda *a,**k:{'state':'awake'})
     sleep_chat.ensure_schema(db)
-    assert c.post('/api/v3/calls',headers=aware,json={'friend_id':f['id'],'wake_and_call':True}).status_code==200
+    admitted=c.post('/api/v3/calls',headers=aware,json={'friend_id':f['id'],'request_id':'admitted','wake_and_call':True})
+    assert admitted.status_code==200
+    assert c.post(f"/api/v3/calls/{admitted.json()['call_id']}/ticket",headers=aware).status_code==200
+    # Existing admitted session keeps reconnect grace even when bedtime is active.
+    assert c.post('/api/v3/calls',headers=aware,json={'friend_id':f['id'],'request_id':'admitted'}).status_code==200
 
 
 def test_persistent_socket_handles_multiple_turns_and_acknowledgements(client):

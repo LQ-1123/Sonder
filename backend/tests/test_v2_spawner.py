@@ -146,7 +146,7 @@ async def test_personality_prompt_is_english_and_in_character(spawner) -> None:
     assert any(q in prompt for q in friend["speech_quirks"])
     assert "Match the actual message" in prompt
     # 合规升级：不再要求「绝不承认是 AI」，改为「被问到时诚实说明」
-    assert "AI companion, not a real human" in prompt
+    assert "AI foreign pen pal, not a real human" in prompt
     assert "TTS voice already carries the accent" in prompt
 
 

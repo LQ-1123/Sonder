@@ -64,7 +64,12 @@ class FakeChat:
         self.db = db
 
     async def handle_text(
-        self, friend_id: str, text: str, context: str | None = None, client_message_id: str | None = None
+        self,
+        friend_id: str,
+        text: str,
+        context: str | None = None,
+        client_message_id: str | None = None,
+        **_kwargs,
     ) -> dict:
         friend = self.db.get_friend(friend_id)
         if friend is None:
