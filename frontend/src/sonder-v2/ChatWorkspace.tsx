@@ -1053,7 +1053,7 @@ export function ChatWorkspace({
                 className="sv2-composer-input"
                 rows={1}
                 value={draft}
-                placeholder={`用 ${friend.languageLabel} 或中文和 ${friend.name} 聊聊…`}
+                placeholder={`给 ${friend.name} 发消息（${friend.languageLabel}或中文）…`}
                 onChange={(e) => {
                   setDraft(e.target.value);
                   e.target.style.height = "auto";
