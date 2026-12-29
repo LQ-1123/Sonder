@@ -12,7 +12,8 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from app.v3 import daily_schedules
 from app.v3.identity import current_user_id, set_current_user, reset_current_user
@@ -21,29 +22,86 @@ PROTOCOL = 'sleep-v1'
 log = logging.getLogger(__name__)
 
 
-def enabled(request):
-    return os.getenv('SE_SLEEP_CHAT_ENABLED','1').lower() not in ('0','false','off') and request.headers.get('x-chat-protocol', '') == PROTOCOL
+def enabled(request=None):
+    """Server-side unified sleep enforcement (F7.1): clients cannot bypass sleep by omitting headers."""
+    return os.getenv('SE_SLEEP_CHAT_ENABLED', '1').lower() not in ('0', 'false', 'off')
+
+
+def _recent_wake_window_hours() -> float:
+    try:
+        val = float(os.getenv('SE_WAKE_RECENT_WINDOW_HOURS', '48') or 48)
+        return max(1.0, min(val, 24.0 * 30))
+    except (TypeError, ValueError):
+        return 48.0
 
 
 def ensure_schema(db):
+    if getattr(db, '_sleep_chat_schema_ready', False):
+        return
     with db._lock, db.conn:
         db.conn.execute('CREATE TABLE IF NOT EXISTS sleep_chat_wakes(user_id TEXT NOT NULL,friend_id TEXT NOT NULL,sleep_start TEXT NOT NULL,started REAL NOT NULL,touched REAL NOT NULL,PRIMARY KEY(user_id,friend_id,sleep_start))')
         db.conn.execute("CREATE TABLE IF NOT EXISTS sleep_chat_queue(message_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,friend_id TEXT NOT NULL,batch_id TEXT NOT NULL DEFAULT '',created REAL NOT NULL)")
         db.conn.execute("CREATE TABLE IF NOT EXISTS sleep_chat_batches(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,friend_id TEXT NOT NULL,message_ids TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',lease_until REAL NOT NULL DEFAULT 0,reply_text TEXT NOT NULL DEFAULT '',created REAL NOT NULL)")
+        db.conn.execute(
+            "CREATE TABLE IF NOT EXISTS wake_events("
+            "id TEXT PRIMARY KEY,"
+            "user_id TEXT NOT NULL,"
+            "persona_id TEXT NOT NULL DEFAULT '',"
+            "friend_id TEXT NOT NULL,"
+            "created_at TEXT NOT NULL,"
+            "timezone TEXT NOT NULL,"
+            "local_time TEXT NOT NULL,"
+            "sleep_start TEXT NOT NULL,"
+            "trigger TEXT NOT NULL DEFAULT 'chat_button',"
+            "request_id TEXT NOT NULL DEFAULT '',"
+            "reply_message_id TEXT NOT NULL DEFAULT '',"
+            "reply_status TEXT NOT NULL DEFAULT 'pending')"
+        )
         if 'generation' not in {r[1] for r in db.conn.execute('PRAGMA table_info(sleep_chat_batches)')}:
             db.conn.execute("ALTER TABLE sleep_chat_batches ADD COLUMN generation TEXT NOT NULL DEFAULT ''")
         if 'hooks_done' not in {r[1] for r in db.conn.execute('PRAGMA table_info(sleep_chat_batches)')}:
             db.conn.execute('ALTER TABLE sleep_chat_batches ADD COLUMN hooks_done INTEGER NOT NULL DEFAULT 0')
         db.conn.execute('CREATE INDEX IF NOT EXISTS sleep_chat_pending ON sleep_chat_queue(friend_id,batch_id,created)')
-        db.conn.execute("CREATE TRIGGER IF NOT EXISTS sleep_chat_friend_cleanup AFTER DELETE ON friends BEGIN DELETE FROM sleep_chat_queue WHERE friend_id=OLD.id; DELETE FROM sleep_chat_batches WHERE friend_id=OLD.id; DELETE FROM sleep_chat_wakes WHERE friend_id=OLD.id; END")
-        for table in ('sleep_chat_wakes','sleep_chat_queue','sleep_chat_batches'):
+        db.conn.execute('CREATE INDEX IF NOT EXISTS idx_wake_events_user_persona_time ON wake_events(user_id,persona_id,created_at)')
+        db.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_wake_events_user_req ON wake_events(user_id,request_id) WHERE request_id<>''")
+        trig_row = db.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='sleep_chat_friend_cleanup'"
+        ).fetchone()
+        if not trig_row or 'wake_events' not in str(trig_row[0] or ''):
+            db.conn.execute('DROP TRIGGER IF EXISTS sleep_chat_friend_cleanup')
+            db.conn.execute("CREATE TRIGGER IF NOT EXISTS sleep_chat_friend_cleanup AFTER DELETE ON friends BEGIN DELETE FROM sleep_chat_queue WHERE friend_id=OLD.id; DELETE FROM sleep_chat_batches WHERE friend_id=OLD.id; DELETE FROM sleep_chat_wakes WHERE friend_id=OLD.id; DELETE FROM wake_events WHERE friend_id=OLD.id; END")
+        for table in ('sleep_chat_wakes','sleep_chat_queue','sleep_chat_batches','wake_events'):
             db.conn.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_live_friend BEFORE INSERT ON {table} WHEN NOT EXISTS(SELECT 1 FROM friends WHERE id=NEW.friend_id AND owner_user_id=NEW.user_id) BEGIN SELECT RAISE(ABORT,'friend_deleted'); END")
     from app.v3.account_deletion import ensure_schema as fences
     fences(db)
+    db._sleep_chat_schema_ready = True
 
 
-def status(db, friend, *, now=None):
-    ensure_schema(db)
+def _effective_friend_timezone(db, friend: dict) -> str:
+    from app.v3 import role_locations
+
+    tz = str(friend.get('timezone') or '').strip()
+    if tz and tz.upper() != 'UTC':
+        try:
+            ZoneInfo(tz)
+            return tz
+        except Exception:
+            pass
+    pid = str(friend.get('persona_id') or '').strip()
+    if pid:
+        row = db.conn.execute('SELECT timezone, city, country FROM personas WHERE id=? LIMIT 1', (pid,)).fetchone()
+        if row:
+            resolved = role_locations.effective_timezone(dict(row))
+            if resolved:
+                return resolved
+    return role_locations.effective_timezone({
+        'timezone': tz,
+        'city': friend.get('city') or '',
+        'country': friend.get('nationality') or friend.get('country') or '',
+    })
+
+
+def _status_unlocked(db, friend, *, now=None):
     now = now or datetime.now(timezone.utc)
     if os.getenv('SE_SLEEP_CHAT_ENABLED','1').lower() in ('0','false','off'):
         return {'state':'awake','next_wake_at':None,'wake_until':None}
@@ -53,8 +111,7 @@ def status(db, friend, *, now=None):
     if not current or current['kind'] != 'sleep':
         return result
     owner=str(friend.get('owner_user_id') or current_user_id())
-    with db._lock:
-        row=db.conn.execute('SELECT started,touched FROM sleep_chat_wakes WHERE user_id=? AND friend_id=? AND sleep_start=?',(owner,friend['id'],current['start_at'])).fetchone()
+    row=db.conn.execute('SELECT started,touched FROM sleep_chat_wakes WHERE user_id=? AND friend_id=? AND sleep_start=?',(owner,friend['id'],current['start_at'])).fetchone()
     end=datetime.fromisoformat(current['end_at']).timestamp()
     until=min(row['started']+7200,row['touched']+1800,end) if row else 0
     return {'state':'awake' if now.timestamp()<until else 'waiting_sleep','next_wake_at':current['end_at'],
@@ -62,16 +119,193 @@ def status(db, friend, *, now=None):
             'sleep_start':current['start_at']}
 
 
-def wake(db,friend,*,now=None):
+def status(db, friend, *, now=None):
+    ensure_schema(db)
+    daily_schedules.ensure_schema(db)
+    with db._lock:
+        return _status_unlocked(db, friend, now=now)
+
+
+def record_wake_event(
+    db,
+    friend: dict,
+    *,
+    user_id: str | None = None,
+    trigger: str = 'chat_button',
+    request_id: str = '',
+    now: datetime | None = None,
+) -> dict:
+    """Atomically validate sleep state, create/refresh wake lease, and persist wake_events."""
+    ensure_schema(db)
+    daily_schedules.ensure_schema(db)
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    owner = str(friend.get('owner_user_id') or current_user_id())
+    uid = str(user_id or current_user_id())
+    if owner != uid:
+        raise PermissionError('forbidden')
+    req_id = str(request_id or '').strip()[:120]
+    trig = str(trigger or 'chat_button').strip()[:40] or 'chat_button'
+    pid = str(friend.get('persona_id') or '').strip()
+
+    with db._lock, db.conn:
+        db.conn.execute('BEGIN IMMEDIATE')
+        if req_id:
+            existing = db.conn.execute(
+                'SELECT * FROM wake_events WHERE user_id=? AND request_id=? LIMIT 1',
+                (uid, req_id),
+            ).fetchone()
+            if existing:
+                return {
+                    'woken': True,
+                    'idempotent': True,
+                    'event': dict(existing),
+                    'state': _status_unlocked(db, friend, now=now),
+                }
+        state = _status_unlocked(db, friend, now=now)
+        if state.get('state') != 'waiting_sleep' or not state.get('sleep_start'):
+            return {
+                'woken': False,
+                'idempotent': False,
+                'event': None,
+                'state': state,
+            }
+        tz_name = _effective_friend_timezone(db, friend)
+        try:
+            local_str = now.astimezone(ZoneInfo(tz_name)).strftime('%Y-%m-%d %H:%M')
+        except Exception:
+            tz_name = 'UTC'
+            local_str = now.strftime('%Y-%m-%d %H:%M')
+        # Preserve the 2h cap from the first wake in the same sleep interval.
+        db.conn.execute(
+            'INSERT INTO sleep_chat_wakes VALUES(?,?,?,?,?) '
+            'ON CONFLICT(user_id,friend_id,sleep_start) DO UPDATE SET touched=excluded.touched',
+            (owner, friend['id'], state['sleep_start'], now.timestamp(), now.timestamp()),
+        )
+        event_id = 'we_' + uuid.uuid4().hex[:20]
+        reply_status = 'call_active' if trig == 'call' else 'pending'
+        created_at = now.isoformat()
+        db.conn.execute(
+            'INSERT INTO wake_events(id,user_id,persona_id,friend_id,created_at,timezone,local_time,sleep_start,trigger,request_id,reply_message_id,reply_status) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+            (event_id, uid, pid, friend['id'], created_at, tz_name, local_str, state['sleep_start'], trig, req_id, '', reply_status),
+        )
+        event_row = db.conn.execute('SELECT * FROM wake_events WHERE id=?', (event_id,)).fetchone()
+        new_state = _status_unlocked(db, friend, now=now)
+        return {
+            'woken': True,
+            'idempotent': False,
+            'event': dict(event_row),
+            'state': new_state,
+        }
+
+
+def get_wake_event(db, event_id: str, *, user_id: str) -> dict | None:
+    ensure_schema(db)
+    with db._lock:
+        row = db.conn.execute(
+            'SELECT * FROM wake_events WHERE id=? AND user_id=? LIMIT 1',
+            (str(event_id or ''), str(user_id or '')),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def update_wake_event_reply(db, event_id: str, *, reply_status: str, reply_message_id: str = '') -> dict | None:
+    ensure_schema(db)
+    with db._lock, db.conn:
+        db.conn.execute(
+            'UPDATE wake_events SET reply_status=?, reply_message_id=? WHERE id=?',
+            (str(reply_status), str(reply_message_id or ''), str(event_id)),
+        )
+        row = db.conn.execute('SELECT * FROM wake_events WHERE id=? LIMIT 1', (str(event_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def wake_prompt_context(
+    db,
+    friend: dict,
+    *,
+    user_id: str | None = None,
+    now: datetime | None = None,
+    active_event_id: str | None = None,
+    is_first_reply: bool | None = None,
+) -> dict | None:
+    """Compute [Wake event] prompt context ONLY when penpal was woken during sleep."""
+    if db is None or not isinstance(friend, dict) or not friend.get('id'):
+        return None
+    ensure_schema(db)
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    uid = str(user_id or friend.get('owner_user_id') or current_user_id())
+    pid = str(friend.get('persona_id') or '').strip()
+
+    state = status(db, friend, now=now)
+    sleep_start = str(state.get('sleep_start') or '')
+    if not active_event_id:
+        # Naturally awake or still asleep: do not inject wake-event grumpiness.
+        if not sleep_start or state.get('state') != 'awake':
+            return None
+
+    window_cutoff = (now - timedelta(hours=_recent_wake_window_hours())).isoformat()
+    with db._lock:
+        if pid:
+            rows = db.conn.execute(
+                'SELECT * FROM wake_events WHERE user_id=? AND (persona_id=? OR friend_id=?) '
+                'ORDER BY created_at ASC, rowid ASC',
+                (uid, pid, friend['id']),
+            ).fetchall()
+        else:
+            rows = db.conn.execute(
+                'SELECT * FROM wake_events WHERE user_id=? AND friend_id=? '
+                'ORDER BY created_at ASC, rowid ASC',
+                (uid, friend['id']),
+            ).fetchall()
+    events = [dict(r) for r in rows]
+    if not events:
+        return None
+
+    target = None
+    if active_event_id:
+        target = next((e for e in events if e['id'] == active_event_id), None)
+    if target is None:
+        matching_sleep = [e for e in events if sleep_start and e.get('sleep_start') == sleep_start]
+        if not matching_sleep:
+            return None
+        target = matching_sleep[-1]
+
+    target_sleep_start = str(target.get('sleep_start') or sleep_start)
+    current_sleep_count = sum(1 for e in events if e.get('sleep_start') == target_sleep_start)
+    recent_events = [
+        e for e in events
+        if str(e.get('created_at') or '') >= window_cutoff or e.get('sleep_start') == target_sleep_start
+    ]
+    recent_count = max(current_sleep_count, len(recent_events))
+
+    target_idx = next((i for i, e in enumerate(events) if e['id'] == target['id']), len(events) - 1)
+    previous_event = events[target_idx - 1] if target_idx > 0 else None
+    previous_local_time = str(previous_event.get('local_time') or '') if previous_event else '无'
+
+    if is_first_reply is None:
+        first_flag = str(target.get('reply_status') or '') in ('pending', 'failed', 'call_active')
+    else:
+        first_flag = bool(is_first_reply)
+
+    return {
+        'event_id': target['id'],
+        'timezone': str(target.get('timezone') or 'UTC'),
+        'local_time': str(target.get('local_time') or ''),
+        'sleep_start': target_sleep_start,
+        'current_sleep_count': current_sleep_count,
+        'recent_count': recent_count,
+        'previous_wake_local_time': previous_local_time,
+        'is_first_reply': first_flag,
+        'trigger': str(target.get('trigger') or 'chat_button'),
+    }
+
+
+def wake(db,friend,*,now=None,trigger='chat_button',request_id=''):
     now=now or datetime.now(timezone.utc)
-    state=status(db,friend,now=now)
-    if state.get('sleep_start'):
-        owner=str(friend.get('owner_user_id') or current_user_id())
-        with db._lock,db.conn:
-            # A second explicit wake in the same interval cannot reset the 2h cap.
-            db.conn.execute('INSERT INTO sleep_chat_wakes VALUES(?,?,?,?,?) ON CONFLICT(user_id,friend_id,sleep_start) DO UPDATE SET touched=excluded.touched',
-                (owner,friend['id'],state['sleep_start'],now.timestamp(),now.timestamp()))
-    return status(db,friend,now=now)
+    owner=str(friend.get('owner_user_id') or current_user_id())
+    res=record_wake_event(db,friend,user_id=owner,trigger=trigger,request_id=request_id,now=now)
+    return res['state']
 
 
 def touch(db,friend,*,now=None):

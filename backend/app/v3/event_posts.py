@@ -152,9 +152,9 @@ _TRAIT_FROM_DNA: dict[str, dict[str, float]] = {
 }
 #: ``social_distance`` 在本模块内部统一按**亲近度**使用（1.0 = 很亲近）：
 #: 枚举值越高表示越亲近——与 ``speech_dna.dna_traits()['social_distance']`` 的
-#: 数值方向一致（那边同样是 intimate 最高）。
+#: 数值方向一致（那边同样是 close 最高；兼容旧值 intimate）。
 _SOCIAL_CLOSENESS_FROM_DNA: dict[str, float] = {
-    "distant": 0.15, "neutral": 0.45, "familiar": 0.72, "intimate": 0.95,
+    "distant": 0.15, "neutral": 0.45, "familiar": 0.72, "close": 0.95, "intimate": 0.95,
 }
 
 #: 声线描述里带上这些键（顺序即 prompt 里的顺序）
@@ -714,7 +714,7 @@ def _comment_messages(
         "Someone you know posted an update",
         f"({relation}, closeness {int(_as_float(relationship.get('closeness'), 2))}/5).",
         f"Current relationship tension: {tension:g}/5. High tension may mean a restrained "
-        "comment or no comment; do not suddenly act affectionate after a conflict.",
+        "comment or no comment; do not suddenly act overly friendly after a conflict.",
         "Write ONE short natural comment, like a real comment under a friend's post.",
         "React in your own voice, without explaining the role or task. A fragment is fine.",
         "Do not automatically praise, give advice, repeat the post, or add a follow-up question.",

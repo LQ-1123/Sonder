@@ -314,11 +314,34 @@ class V3Service:
             "ai_label": "AI 人物",
         }
 
+    def _private_penpal_for_user(self, persona_id: str, user_id: str) -> dict | None:
+        if not persona_id or not user_id:
+            return None
+        with self.lock:
+            has_table = self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_penpals'"
+            ).fetchone()
+            if not has_table:
+                return None
+            owned = self.conn.execute(
+                "SELECT 1 FROM user_penpals WHERE user_id=? AND persona_id=? LIMIT 1",
+                (user_id, persona_id),
+            ).fetchone()
+            if not owned:
+                return None
+            row = self.conn.execute(
+                "SELECT * FROM personas WHERE id=? LIMIT 1",
+                (persona_id,),
+            ).fetchone()
+        return self._persona_row(row) if row else None
+
     def persona_profile(self, persona_id: str, user_id: str | None = None) -> dict | None:
+        uid = user_id or current_user_id()
         persona = self.persona_by_id(persona_id)
         if persona is None:
+            persona = self._private_penpal_for_user(persona_id, uid)
+        if persona is None:
             return None
-        uid = user_id or current_user_id()
         friendship = self.get_friendship(uid, persona_id)
         profile = self._persona_public_from_full(persona)
         profile["friendship"] = self._friendship_public(friendship)
@@ -331,6 +354,10 @@ class V3Service:
         profile["posts"] = self.persona_posts(persona_id, user_id=uid, limit=30)
         profile["relations"] = self._persona_relations(persona_id)
         from app.v3 import daily_schedules
+        try:
+            daily_schedules.ensure(self.db, persona_id)
+        except Exception:
+            pass
         profile["schedule"] = daily_schedules.read(self.db, persona_id)
         # 空聊天页展示「TA 会怎么先开口」：与列表 payload 同源（确定性、零 LLM）；
         # 额外按当前用户在该目标语言上的水平选长短池，避免给入门用户看长句开场。

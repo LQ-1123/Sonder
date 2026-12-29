@@ -968,29 +968,28 @@ def _features_for(db: Any, user_id: str, account: dict | None, age: dict | None,
         "calls": True,
         "feed": True,
         "ads": False,
-        "intimate_relationship": True,
+        # Stage 1 F6: AI 外国笔友不做恋爱/亲密关系线，固定关闭
+        "intimate_relationship": False,
         "help": True,
         "learning": True,
     }
     if account is None:
         # 设备身份/本地模式：内测联调用，广告永远不投
-        return {**base, "ads": False, "age_gate": "legacy"}
+        return {**base, "ads": False, "intimate_relationship": False, "age_gate": "legacy"}
     base["calls"] = bool(account.get("status") == "active")
     base["chat"] = bool(account.get("status") == "active")
     base["ads"] = False
+    base["intimate_relationship"] = False
     if age_gate_enforced():
         if group == "adult":
             base["ads"] = True
-            base["intimate_relationship"] = True
         elif group == "teen":
             base["ads"] = False
-            base["intimate_relationship"] = False
         else:  # unknown / pending
             base.update(chat=False, calls=False, feed=False, ads=False,
                         intimate_relationship=False, learning=False)
     else:
         base["ads"] = group == "adult"
-        base["intimate_relationship"] = group != "teen"
     return base
 
 

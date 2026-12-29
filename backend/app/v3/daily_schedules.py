@@ -261,7 +261,10 @@ async def run_due(db, llm=None, *, now=None):
     now = now or datetime.now(UTC)
     clock_started=datetime.now(UTC)
     with db._lock:
-        rows = [schedule_planner.public_persona(dict(r)) for r in db.conn.execute("SELECT * FROM personas WHERE status='active'")]
+        rows = [
+            schedule_planner.public_persona(dict(r))
+            for r in db.conn.execute("SELECT * FROM personas WHERE status IN ('active', 'private_penpal')")
+        ]
     planned,paused = 0,0
     for persona in rows:
         check_job_cancelled()

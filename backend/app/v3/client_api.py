@@ -8,7 +8,7 @@ import json
 import os
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -89,6 +89,74 @@ async def set_preferences(body: PreferencePatch, request: Request):
     return await asyncio.to_thread(save)
 
 
+def compute_weekly_practice(db, user: str, *, now: datetime | None = None) -> dict:
+    """F8/F9 weekly practice summary scoped strictly to one user (voice 1 min = 1 text unit)."""
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    cutoff = (moment - timedelta(days=7)).isoformat()
+    with db._lock:
+        msg_row = db.conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN m.msg_type='text' THEN 1 ELSE 0 END) AS text_cnt,
+                SUM(CASE WHEN m.msg_type='voice' THEN 1 ELSE 0 END) AS voice_cnt,
+                SUM(CASE WHEN m.msg_type='voice' THEN COALESCE(m.duration_ms, 0) ELSE 0 END) AS voice_ms
+            FROM messages m
+            JOIN friends f ON f.id = m.friend_id
+            WHERE f.owner_user_id = ?
+              AND m.sender = 'user'
+              AND m.created_at >= ?
+            """,
+            (user, cutoff),
+        ).fetchone()
+        expr_cols = {r[1] for r in db.conn.execute("PRAGMA table_info(saved_expressions)")}
+        if "owner_user_id" in expr_cols:
+            expr_row = db.conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_cnt,
+                    SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS recent_cnt,
+                    SUM(CASE WHEN status = 'mastered' THEN 1 ELSE 0 END) AS mastered_cnt
+                FROM saved_expressions
+                WHERE owner_user_id = ?
+                """,
+                (cutoff, user),
+            ).fetchone()
+        else:
+            expr_row = db.conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_cnt,
+                    SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS recent_cnt,
+                    SUM(CASE WHEN status = 'mastered' THEN 1 ELSE 0 END) AS mastered_cnt
+                FROM saved_expressions
+                """,
+                (cutoff,),
+            ).fetchone()
+    text_messages = int((msg_row["text_cnt"] if msg_row else 0) or 0)
+    voice_messages = int((msg_row["voice_cnt"] if msg_row else 0) or 0)
+    voice_seconds = round(float((msg_row["voice_ms"] if msg_row else 0) or 0) / 1000.0, 1)
+    voice_minutes = round(voice_seconds / 60.0, 1)
+    # Confirmed rule: 1 min of voice counts as 1 text message unit; wake events do NOT count.
+    practice_units = round(text_messages + (voice_seconds / 60.0), 1)
+    return {
+        "window_days": 7,
+        "text_messages": text_messages,
+        "voice_messages": voice_messages,
+        "voice_seconds": voice_seconds,
+        "voice_minutes": voice_minutes,
+        "practice_units": practice_units,
+        "expressions_total": int((expr_row["total_cnt"] if expr_row else 0) or 0),
+        "expressions_saved_7d": int((expr_row["recent_cnt"] if expr_row else 0) or 0),
+        "expressions_mastered": int((expr_row["mastered_cnt"] if expr_row else 0) or 0),
+    }
+
+
+@router.get("/practice-summary")
+async def get_practice_summary(request: Request):
+    user = await require_user(request)
+    return await asyncio.to_thread(compute_weekly_practice, request.app.state.v2.db, user)
+
+
 def bootstrap_data(db, user):
     from app.v3 import penpal as penpal_mod
 
@@ -146,6 +214,7 @@ def bootstrap_data(db, user):
             'locked_at': lock_row['locked_at'] if lock_row else None,
         },
         'capabilities': {'call_protocol': 1, 'event_protocol': 1, 'chat_protocol': 'sleep-v1', 'min_client_version': '4.0.0', 'single_penpal': sp_mode},
+        'practice_summary': compute_weekly_practice(db, user),
     }
 
 

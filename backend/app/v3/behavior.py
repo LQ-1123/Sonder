@@ -30,9 +30,9 @@
   同一 seed 必得同一序列。
 - **权重语义**：所有 ``_base_weights`` 都是相对值，乘完各类系数后归一化；
   ``BehaviorChoice.weights`` 存的是**归一化后**的结果（sum ≈ 1.0），便于测试与线上观测。
-- **``social_distance`` 方向约定**：**1.0 = 亲近（familiar/intimate），0.0 = 疏远（distant）**。
+- **``social_distance`` 方向约定**：**1.0 = 亲近（familiar/close），0.0 = 疏远（distant）**。
   这与真实生产者 ``app.v3.speech_dna.dna_traits()`` 一致——那边把 ``social_distance``
-  枚举映射成「越大越亲近」（distant=0.15 … intimate=0.95），并会把它加进 warmth。
+  枚举映射成「越大越亲近」（distant=0.15 … close=0.95），并会把它加进 warmth。
   内部按 ``closeness_trait = social_distance`` 使用；若要算「距离」用 ``1 - closeness_trait``。
 """
 
@@ -460,7 +460,7 @@ def _base_weights(traits: dict[str, float], inp: BehaviorInput) -> dict[str, flo
     verbosity = traits["verbosity"]
     disclosure = traits["disclosure"]
     playfulness = traits["playfulness"]
-    closeness_trait = traits["social_distance"]  # 1.0 = intimate, 0.0 = distant
+    closeness_trait = traits["social_distance"]  # 1.0 = close, 0.0 = distant
 
     closeness_f = (_closeness(inp.closeness) - 1) / 4.0  # Lv1→0.0, Lv5→1.0
     intimacy = min(1.0, max(0.0, 0.45 * closeness_f + 0.55 * closeness_trait))
@@ -811,7 +811,7 @@ _BEHAVIOR_ACTIONS: dict[str, str] = {
     "respond": "answer or react to the specific thing they said; that alone can be enough.",
     "share": "if relevant, share one established detail or your present opinion; do not invent an event.",
     "joke": "a brief joke is an option if their mood and the topic invite it; no forced punchline.",
-    "tease": "gently tease them about what they just said; keep it affectionate, never mean.",
+    "tease": "gently tease them about what they just said; keep it friendly, never mean.",
     "empathize": "react to what happened in your own voice; no feeling labels or stock validation needed.",
     "comfort": "stay with their situation; brief company can be enough, advice only if wanted.",
     "disagree": "give your actual view; disagree only if there is a real point of disagreement.",

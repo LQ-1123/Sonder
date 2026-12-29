@@ -1930,6 +1930,79 @@ class ChatService:
             'voice_transcript' if message.get('msg_type')=='voice' else 'private_message',message['id'],message.get('transcript',''),
             context={'messages':[{'role':'user' if m.get('sender')=='user' else 'assistant','content':str(m.get('transcript',''))[:1000]} for m in history[-8:] if m.get('id')!=message['id']]})
 
+    async def generate_wake_reply(self, friend: dict, *, wake_event: dict) -> dict:
+        """F7: Penpal woke up from sleep — produce a single text-only grumpy reply (no auto-TTS)."""
+        fid = str(friend["id"])
+        event_id = str(wake_event["id"])
+        delivery_key = f"wake-reply:{event_id}"
+        existing = await asyncio.to_thread(self.db.get_message_by_client_id, fid, delivery_key)
+        if existing is not None:
+            return existing
+
+        history = await asyncio.to_thread(self.db.recent_messages, fid, 12)
+        review_exprs = await asyncio.to_thread(self.db.pick_review_expressions, 2)
+        plan = await asyncio.to_thread(self._turn_plan, friend, "", history=history)
+
+        if getattr(self.engines.llm, "uses_mock", False):
+            lang = _language_of(friend)
+            mock_lines = {
+                "en": "Ugh... I was dead asleep. What's up?",
+                "zh": "唔……我刚睡着呢，怎么啦？",
+                "ja": "うーん……今寝てたところだよ。どうしたの？",
+                "ko": "으음… 방금 자고 있었는데. 무슨 일이야?",
+                "fr": "Mmhh… je dormais à poings fermés. Qu'est-ce qu'il y a ?",
+                "de": "Mhh… ich habe gerade geschlafen. Was ist los?",
+                "es": "Mmm… estaba durmiendo. ¿Qué pasa?",
+                "it": "Mmm… stavo dormendo. Che succede?",
+                "pt": "Hmm… eu estava dormindo. O que houve?",
+            }
+            text = mock_lines.get(lang, mock_lines["en"])
+        else:
+            sys_prompt = await asyncio.to_thread(
+                self._system_prompt,
+                friend,
+                review_exprs,
+                user_text="",
+                plan=plan,
+                wake_event_id=event_id,
+                is_first_wake_reply=True,
+            )
+            messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+            for item in history[-8:]:
+                if item.get("msg_type") in ("call_summary", "system"):
+                    continue
+                role = "user" if item.get("sender") == "user" else "assistant"
+                content = (item.get("transcript") or "").strip()
+                if content:
+                    messages.append({"role": role, "content": content})
+            messages.append({
+                "role": "user",
+                "content": "[The user just tapped Wake to wake you up from sleep. Reply directly in your own language.]",
+            })
+            raw = await self.engines.llm.complete(messages, temperature=0.8, max_tokens=260)
+            cleaned = _clean_reply(str(raw or ""))
+            if not cleaned:
+                raise RuntimeError("empty_wake_reply")
+            text, _tts_text = split_emotion(cleaned)
+            if not text.strip():
+                raise RuntimeError("empty_wake_reply")
+
+        def _insert_wake_msg() -> dict:
+            with self.db._lock, self.db.conn:
+                dup = self.db.get_message_by_client_id(fid, delivery_key)
+                if dup is not None:
+                    return dup
+                return self.db.add_message(
+                    fid,
+                    "friend",
+                    text,
+                    msg_type="text",
+                    is_read=False,
+                    client_message_id=delivery_key,
+                )
+
+        return await asyncio.to_thread(_insert_wake_msg)
+
     async def _sleep_turn(self,friend,text,*,admitted=None,**fields):
         from app.v3 import sleep_chat
         if admitted is None:admitted=sleep_chat.status(self.db,friend)['state']=='awake'
@@ -2156,6 +2229,8 @@ class ChatService:
         *,
         user_text: str = "",
         plan: Any = None,
+        wake_event_id: str | None = None,
+        is_first_wake_reply: bool | None = None,
     ) -> str:
         """文字/图片回合的 system prompt。
 
@@ -2182,6 +2257,8 @@ class ChatService:
                 plan=plan,
                 mode="text",
                 memory_context=str(memory_ctx or ""),
+                wake_event_id=wake_event_id,
+                is_first_wake_reply=is_first_wake_reply,
             )
             log.debug("system prompt composed: %s", composed.summary())
             return composed.text
@@ -2194,9 +2271,9 @@ class ChatService:
         name = str(friend.get("name") or "a friend")
         lang_name = LANGUAGE_NAMES.get(_language_of(friend), "English")
         return (
-            f"You are {name}, a fictional person chatting on a messaging app. "
-            "You are an AI companion, not a real human: keep your persona's voice, and if "
-            "the user asks whether you are an AI, answer honestly. "
+            f"You are {name}, a fictional AI foreign pen pal, not a real human, chatting on a messaging app. "
+            "Never deny being AI and never claim or imply that you are a real human; keep your "
+            "persona's voice, and when AI identity comes up, answer honestly. "
             f"Reply only in natural {lang_name}. No markdown, no lists. "
             "Only the life facts you are given are true; never invent new ones."
         )

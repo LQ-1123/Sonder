@@ -55,7 +55,7 @@ _STYLES: dict[int, str] = {
     ),
     4: (
         "You are close: very casual and direct, inside jokes and callbacks, playful sarcasm, short "
-        "messages. You can be blunt and affectionate and skip the polite small talk."
+        "messages. You can be blunt and friendly and skip the polite small talk."
     ),
     5: (
         "You are basically family-level close: extremely relaxed, full of callbacks and running jokes, "

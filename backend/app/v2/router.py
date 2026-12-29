@@ -1346,17 +1346,139 @@ async def friend_status(request: Request, friend_id: str) -> dict:
 
 
 @router.post('/friends/{friend_id}/wake')
-async def wake_friend(request: Request,friend_id: str) -> dict:
+async def wake_friend(request: Request, friend_id: str) -> dict:
     from app.v3 import sleep_chat
-    services=_services(request)
-    friend=await _thread(services.db.get_friend,friend_id)
-    if not friend:raise HTTPException(404,'好友不存在')
-    await _teen_gate(request,services,current_user_id(),friend)
-    state=await _thread(sleep_chat.wake,services.db,friend)
-    if state['state']=='awake':
-        async with services.chat.foreground_turn(current_user_id(),friend_id):
-            await sleep_chat.drain(services.chat,friend)
-    return state
+
+    services = _services(request)
+    uid = current_user_id()
+
+    # Strict ownership check: reject non-owners with 403/404 and never write wake_events.
+    def _load_owned_friend():
+        with services.db._lock:
+            raw = services.db.conn.execute(
+                "SELECT * FROM friends WHERE id=? LIMIT 1", (friend_id,)
+            ).fetchone()
+        if raw is None:
+            return None, False
+        row = services.db._row_to_dict(raw, "friends")
+        if str(row.get("owner_user_id") or "") != str(uid):
+            return row, False
+        return row, True
+
+    friend, owned = await _thread(_load_owned_friend)
+    if friend is None:
+        raise HTTPException(404, "好友不存在")
+    if not owned:
+        raise HTTPException(403, "无权叫醒其他用户的笔友")
+
+    await _teen_gate(request, services, uid, friend)
+
+    body: dict = {}
+    try:
+        raw_body = await request.body()
+        if raw_body and raw_body.strip():
+            parsed = json.loads(raw_body.decode("utf-8"))
+            if isinstance(parsed, dict):
+                body = parsed
+    except Exception:
+        body = {}
+
+    request_id = str(body.get("request_id") or "").strip()[:120]
+    retry_event_id = str(body.get("retry_event_id") or "").strip()[:120]
+
+    wake_event: dict | None = None
+    woken = False
+    state: dict
+
+    if retry_event_id:
+        existing_evt = await _thread(sleep_chat.get_wake_event, services.db, retry_event_id, user_id=uid)
+        if not existing_evt or str(existing_evt.get("friend_id") or "") != friend_id:
+            raise HTTPException(404, "叫醒记录不存在")
+        wake_event = existing_evt
+        woken = True
+        state = await _thread(sleep_chat.status, services.db, friend)
+        if existing_evt.get("reply_status") == "sent" and existing_evt.get("reply_message_id"):
+            msg = await _thread(services.db.get_message, existing_evt["reply_message_id"])
+            return {
+                **state,
+                "woken": True,
+                "wake_event": existing_evt,
+                "reply_failed": False,
+                "retry_event_id": "",
+                "friend_messages": [_message_public(msg)] if msg else [],
+            }
+    else:
+        outcome = await _thread(
+            sleep_chat.record_wake_event,
+            services.db,
+            friend,
+            user_id=uid,
+            trigger="chat_button",
+            request_id=request_id,
+        )
+        state = outcome["state"]
+        woken = bool(outcome["woken"])
+        wake_event = outcome.get("event")
+        if not woken or not wake_event:
+            return {
+                **state,
+                "woken": False,
+                "wake_event": None,
+                "reply_failed": False,
+                "retry_event_id": "",
+                "friend_messages": [],
+            }
+        if outcome.get("idempotent") and wake_event.get("reply_status") == "sent" and wake_event.get("reply_message_id"):
+            msg = await _thread(services.db.get_message, wake_event["reply_message_id"])
+            return {
+                **state,
+                "woken": True,
+                "wake_event": wake_event,
+                "reply_failed": False,
+                "retry_event_id": "",
+                "friend_messages": [_message_public(msg)] if msg else [],
+            }
+
+    friend_messages: list[dict] = []
+    reply_failed = False
+    if state.get("state") == "awake" and wake_event is not None:
+        async with services.chat.foreground_turn(uid, friend_id):
+            try:
+                has_pending = await _thread(sleep_chat.pending, services.db, friend)
+                if has_pending:
+                    replies = await sleep_chat.drain(services.chat, friend, admitted=True)
+                else:
+                    msg = await services.chat.generate_wake_reply(friend, wake_event=wake_event)
+                    replies = [msg] if msg else []
+                first_id = str(replies[0]["id"]) if replies else ""
+                wake_event = await _thread(
+                    sleep_chat.update_wake_event_reply,
+                    services.db,
+                    wake_event["id"],
+                    reply_status="sent" if first_id else "failed",
+                    reply_message_id=first_id,
+                )
+                friend_messages = [_message_public(m) for m in replies if m]
+                reply_failed = not bool(first_id)
+            except Exception as exc:
+                log.warning("wake reply generation failed friend=%s event=%s: %s", friend_id, wake_event["id"], exc)
+                wake_event = await _thread(
+                    sleep_chat.update_wake_event_reply,
+                    services.db,
+                    wake_event["id"],
+                    reply_status="failed",
+                    reply_message_id="",
+                )
+                reply_failed = True
+
+    return {
+        **state,
+        "woken": woken,
+        "wake_event": wake_event,
+        "reply_failed": reply_failed,
+        "retry_event_id": (wake_event["id"] if (reply_failed and wake_event) else ""),
+        "friend_messages": friend_messages,
+    }
 
 
 def _call_sleep_gate(request,services,friend):

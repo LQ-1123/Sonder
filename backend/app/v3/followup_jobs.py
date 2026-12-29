@@ -13,13 +13,24 @@ class RoleSleeping(RuntimeError):
 
 
 def sleeping_until(db,friend_id):
-    from app.v3 import daily_schedules
+    from app.v3 import daily_schedules, sleep_chat
     from datetime import datetime
     with db._lock:
-        if not db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='friendships'").fetchone():return None
-        relation=db.conn.execute('SELECT persona_id FROM friendships WHERE friend_id=? LIMIT 1',(friend_id,)).fetchone()
-    if not relation:return None
-    activity=daily_schedules.get_current(db,relation[0])
+        frow=db.conn.execute('SELECT * FROM friends WHERE id=? LIMIT 1',(friend_id,)).fetchone()
+        friend=db._row_to_dict(frow,'friends') if frow else None
+        pid=str((friend or {}).get('persona_id') or '').strip()
+        if not pid and db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='friendships'").fetchone():
+            relation=db.conn.execute('SELECT persona_id FROM friendships WHERE friend_id=? LIMIT 1',(friend_id,)).fetchone()
+            pid=str(relation[0] or '').strip() if relation else ''
+    if not pid:return None
+    if friend is not None:
+        if not friend.get('persona_id'):
+            friend={**friend,'persona_id':pid}
+        state=sleep_chat.status(db,friend)
+        if state.get('state')=='waiting_sleep' and state.get('next_wake_at'):
+            return datetime.fromisoformat(state['next_wake_at']).timestamp()
+        return None
+    activity=daily_schedules.get_current(db,pid)
     return datetime.fromisoformat(activity['end_at']).timestamp() if activity and activity.get('kind')=='sleep' else None
 
 

@@ -106,7 +106,7 @@ DNA_ENUMS: dict[str, tuple[str, ...]] = {
     "verbosity": ("one_line", "short", "medium", "long"),
     "conversation_initiative": ("low", "medium", "high"),
     "self_disclosure": ("guarded", "measured", "open"),
-    "social_distance": ("distant", "neutral", "familiar", "intimate"),
+    "social_distance": ("distant", "neutral", "familiar", "close"),
     "disagreement_style": ("avoid", "soften", "state_plainly", "challenge"),
     "topic_transition": ("stay", "gentle_shift", "abrupt_shift", "callback"),
 }
@@ -151,7 +151,7 @@ _TRAIT_EMOJI = {"never": 0.0, "rare": 0.2, "sometimes": 0.55, "often": 0.9}
 _TRAIT_VERBOSITY = {"one_line": 0.12, "short": 0.32, "medium": 0.62, "long": 0.92}
 _TRAIT_INITIATIVE = {"low": 0.2, "medium": 0.5, "high": 0.82}
 _TRAIT_DISCLOSURE = {"guarded": 0.15, "measured": 0.5, "open": 0.9}
-_TRAIT_DISTANCE = {"distant": 0.15, "neutral": 0.45, "familiar": 0.72, "intimate": 0.95}
+_TRAIT_DISTANCE = {"distant": 0.15, "neutral": 0.45, "familiar": 0.72, "close": 0.95}
 
 #: DNA 字段 → (traits 映射表, 词库里的 key)：词库可覆盖数值
 _TRAIT_BY_FIELD: dict[str, dict[str, float]] = {
@@ -265,13 +265,18 @@ def _hash_pick(seed_parts: Sequence[Any], options: Sequence[str]) -> str:
 # 取值域与归一化
 # --------------------------------------------------------------------------- #
 def _is_valid_dna(value: Any) -> bool:
-    """13 个必填键是否齐全且全部是合法枚举（可选键不参与判定）。"""
+    """13 个必填键是否齐全且全部是合法枚举（可选键不参与判定；兼容旧值 social_distance=intimate）。"""
     data = _as_mapping(value)
     if not data:
         return False
     for key in DNA_KEYS:
         raw = data.get(key)
-        if not isinstance(raw, str) or raw.strip().lower() not in DNA_ENUMS[key]:
+        if not isinstance(raw, str):
+            return False
+        norm = raw.strip().lower()
+        if key == "social_distance" and norm == "intimate":
+            norm = "close"
+        if norm not in DNA_ENUMS[key]:
             return False
     return True
 
@@ -280,7 +285,7 @@ def normalize_dna(value: dict | str | None) -> dict:
     """任意脏输入 → 完整合法 DNA。
 
     - 缺字段用 :data:`DEFAULT_DNA`（derive 的兜底值）；
-    - 非法枚举回落到默认值；
+    - 非法枚举回落到默认值；旧版 ``social_distance="intimate"`` 归一为 ``"close"``；
     - 可选键一律补齐（``signature_phrases`` / ``banned_phrases`` 为空列表，
       ``punctuation_habit`` / ``note`` 为空字符串）。
     """
@@ -289,8 +294,14 @@ def normalize_dna(value: dict | str | None) -> dict:
     for key in DNA_KEYS:
         raw = data.get(key)
         allowed = DNA_ENUMS[key]
-        if isinstance(raw, str) and raw.strip().lower() in allowed:
-            dna[key] = raw.strip().lower()
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if key == "social_distance" and norm == "intimate":
+                norm = "close"
+            if norm in allowed:
+                dna[key] = norm
+            else:
+                dna[key] = DEFAULT_DNA[key]
         else:
             dna[key] = DEFAULT_DNA[key]
     dna["signature_phrases"] = _clean_phrases(data.get("signature_phrases"))
@@ -1730,15 +1741,19 @@ def refresh_from_lexicon() -> dict[str, int]:
                 values = spec.get("values")
                 if not isinstance(values, dict) or not values:
                     continue
-                enabled: list[str] = [
-                    str(key)
-                    for key, meta in values.items()
-                    if not isinstance(meta, dict) or meta.get("enabled", True)
-                ]
+                enabled: list[str] = []
+                for key, meta in values.items():
+                    if isinstance(meta, dict) and not meta.get("enabled", True):
+                        continue
+                    norm_key = "close" if str(field) == "social_distance" and str(key) == "intimate" else str(key)
+                    if norm_key not in enabled:
+                        enabled.append(norm_key)
                 if not enabled:
                     continue
                 new_enums[str(field)] = tuple(enabled)
                 default = str(spec.get("default") or "")
+                if str(field) == "social_distance" and default == "intimate":
+                    default = "close"
                 if default in enabled:
                     new_defaults[str(field)] = default
                 # 数值映射：原地更新，dna_traits 里的引用继续有效
@@ -1753,7 +1768,8 @@ def refresh_from_lexicon() -> dict[str, int]:
                             continue
                         raw = meta.get("trait")
                         if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                            trait_map[str(key)] = min(1.0, max(0.0, float(raw)))
+                            norm_key = "close" if str(field) == "social_distance" and str(key) == "intimate" else str(key)
+                            trait_map[norm_key] = min(1.0, max(0.0, float(raw)))
             if new_enums:
                 ordered = [k for k in DNA_KEYS if k in new_enums]
                 ordered += [k for k in new_enums if k not in ordered]

@@ -81,7 +81,16 @@ async def create_call(body: CallIn, request: Request) -> dict:
         # Existing admitted sessions retain their reconnect grace at bedtime.
         REGISTRY._purge(time.time())
         existing=next((c for c in REGISTRY._calls.values() if body.request_id and c.user_id==user and c.friend_id==body.friend_id and c.request_id==body.request_id),None)
-        state=sleep_chat.wake(services.db,friend) if body.wake_and_call else sleep_chat.status(services.db,friend)
+        state = (
+            sleep_chat.wake(
+                services.db,
+                friend,
+                trigger="call",
+                request_id=(f"call:{body.request_id}" if body.request_id else ""),
+            )
+            if body.wake_and_call
+            else sleep_chat.status(services.db, friend)
+        )
         if state['state']=='waiting_sleep' and not existing:
             raise HTTPException(409,detail=state)
         if body.wake_and_call and state['state']=='awake':
