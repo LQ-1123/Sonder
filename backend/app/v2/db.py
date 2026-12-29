@@ -301,6 +301,8 @@ class DB:
                 log.info("migrated friends table: added reply_language column")
             if "fish_voice_id" not in columns:
                 conn.execute("ALTER TABLE friends ADD COLUMN fish_voice_id TEXT DEFAULT ''")
+            if "voice_preference" not in columns:
+                conn.execute("ALTER TABLE friends ADD COLUMN voice_preference TEXT DEFAULT ''")
 
 
             if "gender" not in columns:

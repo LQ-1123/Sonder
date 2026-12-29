@@ -120,6 +120,9 @@ async def lifespan(app: FastAPI):
     automatic_moderation.ensure_schema(db)
     technical_abuse.ensure_schema(db)
     sleep_chat.ensure_schema(db)
+    from app.providers import api_access as api_access_mod
+    api_access_mod.ensure_schema(db)
+    api_access_mod.apply_llm_to_engines(engines, api_access_mod.load_llm_config(db, data_dir=settings.data_path))
     latency_metrics.ensure_schema(db)
     account_deletion.ensure_schema(db)
 

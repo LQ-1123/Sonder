@@ -377,6 +377,7 @@ async def _pooled_lease(pool: Any, *, queue_budget: float, deadline: float, **kw
 async def _synthesize_pooled(
     pool: Any, text: str, *, model: str, reference_id: str, audio_format: str,
     timeout: float | None, queue_timeout: float | None,
+    extra_params: dict[str, Any] | None = None,
 ) -> bytes:
     deadline = time.monotonic() + total_timeout_s()
     level = _priority_var.get()
@@ -393,9 +394,14 @@ async def _synthesize_pooled(
                 exclude_resource_ids=excluded,
             ) as lease:
                 identity = (lease.resource_id, lease.revision)
+                extra = dict(extra_params or {})
+                latency_val = str(extra.get("latency") or os.getenv("SE_FISH_LATENCY", "normal")).strip() or "normal"
                 payload: dict[str, object] = {
-                    "text": text, "format": audio_format, "normalize": True, "latency": "normal",
+                    "text": text, "format": audio_format, "normalize": True, "latency": latency_val,
                 }
+                for k, v in extra.items():
+                    if k not in ("text", "format", "reference_id"):
+                        payload[k] = v
                 if reference_id.strip():
                     payload["reference_id"] = reference_id.strip()
                 if str(audio_format).lower() == "mp3" and identity not in rejected:
@@ -476,6 +482,8 @@ async def synthesize(
     audio_format: str = "wav",
     timeout: float | None = None,
     queue_timeout: float | None = None,
+    extra_params: dict[str, Any] | None = None,
+    proxy_kwargs: dict[str, Any] | None = None,
 ) -> bytes:
     """合成并返回音频字节。失败抛 FishTTSError（带原始 body）。
 
@@ -490,7 +498,8 @@ async def synthesize(
 
         await wait_for_background_capacity()
         return await _synthesize_pooled(pool, text, model=model, reference_id=reference_id,
-                                        audio_format=audio_format, timeout=timeout, queue_timeout=queue_timeout)
+                                        audio_format=audio_format, timeout=timeout, queue_timeout=queue_timeout,
+                                        extra_params=extra_params)
 
     from app.jobs import wait_for_background_capacity  # local: optional maintenance context
 
@@ -501,12 +510,17 @@ async def synthesize(
         raise FishTTSError("未配置 Fish API Key")
 
     url = (base_url or "https://api.fish.audio").rstrip("/") + "/v1/tts"
+    extra = dict(extra_params or {})
+    latency_val = str(extra.get("latency") or os.getenv("SE_FISH_LATENCY", "normal")).strip() or "normal"
     payload: dict[str, object] = {
         "text": text,
         "format": audio_format,
         "normalize": True,
-        "latency": "normal",
+        "latency": latency_val,
     }
+    for k, v in extra.items():
+        if k not in ("text", "format", "reference_id"):
+            payload[k] = v
     if reference_id.strip():
         payload["reference_id"] = reference_id.strip()
     if str(audio_format).lower() == "mp3" and not _bitrate_rejected:
@@ -557,10 +571,17 @@ async def synthesize(
             attempt_timeout = min(http_timeout, remaining)
             request_timeout = httpx.Timeout(attempt_timeout, connect=min(attempt_timeout, 10.0))
             try:
-                resp = await asyncio.wait_for(
-                    _client(state).post(url, json=payload, headers=headers, timeout=request_timeout),
-                    timeout=remaining,
-                )
+                if proxy_kwargs:
+                    async with httpx.AsyncClient(timeout=request_timeout, **proxy_kwargs) as custom_client:
+                        resp = await asyncio.wait_for(
+                            custom_client.post(url, json=payload, headers=headers, timeout=request_timeout),
+                            timeout=remaining,
+                        )
+                else:
+                    resp = await asyncio.wait_for(
+                        _client(state).post(url, json=payload, headers=headers, timeout=request_timeout),
+                        timeout=remaining,
+                    )
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError as exc:

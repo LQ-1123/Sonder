@@ -191,7 +191,15 @@ class LLMClient:
     def _ensure_client(self) -> openai.AsyncOpenAI:
         if self._client is None:
             options = {}
-            if getattr(self, '_pool_managed', False):
+            access_proxy_cfg = getattr(self, "_access_proxy_cfg", None)
+            if access_proxy_cfg is not None:
+                import httpx
+                from app.providers.api_access import build_httpx_kwargs
+
+                options["http_client"] = httpx.AsyncClient(
+                    **build_httpx_kwargs(access_proxy_cfg, self.cfg.base_url)
+                )
+            elif getattr(self, '_pool_managed', False):
                 import httpx
                 options['http_client'] = httpx.AsyncClient(
                     limits=httpx.Limits(max_connections=32, max_keepalive_connections=2))

@@ -580,6 +580,12 @@ def ensure_schema(db: Any, *, seed: bool = True) -> None:
             )
             log.info("migrated personas: added fish_voice_id column")
             pcols.add("fish_voice_id")
+        if pcols and "voice_preference" not in pcols:
+            db.conn.execute(
+                "ALTER TABLE personas ADD COLUMN voice_preference TEXT NOT NULL DEFAULT ''"
+            )
+            log.info("migrated personas: added voice_preference column")
+            pcols.add("voice_preference")
         if pcols and "interaction_count" not in pcols:
             db.conn.execute(
                 "ALTER TABLE personas ADD COLUMN interaction_count INTEGER NOT NULL DEFAULT 0"

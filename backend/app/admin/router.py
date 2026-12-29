@@ -228,6 +228,7 @@ def _include_api_routers() -> None:
     from app.admin.api import (  # noqa: PLC0415
         accounts,
         ads,
+        api_access,
         audit,
         config,
         events,
@@ -250,6 +251,7 @@ def _include_api_routers() -> None:
         # 新增接口（P1）
         overview,
         jobs,
+        api_access,
         # 旧路由迁移（路径与行为不变）
         media,
         personas,
