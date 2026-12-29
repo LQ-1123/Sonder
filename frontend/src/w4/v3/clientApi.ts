@@ -3,6 +3,18 @@ import { emailCodeAuthEnabled } from "./authMode";
 import { readSession } from "./session";
 import type { Identity } from "./api";
 
+export interface PracticeSummary {
+  window_days: number;
+  text_messages: number;
+  voice_messages: number;
+  voice_seconds: number;
+  voice_minutes: number;
+  practice_units: number;
+  expressions_total: number;
+  expressions_saved_7d: number;
+  expressions_mastered: number;
+}
+
 export interface ClientBootstrap {
   profile: Record<string, unknown>;
   friends: Record<string, unknown>[];
@@ -18,6 +30,7 @@ export interface ClientBootstrap {
     persona_id?: string | null;
     locked_at?: string | null;
   };
+  practice_summary?: PracticeSummary;
 }
 
 export interface PenpalOptionsResponse {
@@ -110,6 +123,13 @@ export interface CallTicket {
 }
 
 export interface SleepState { state: "awake" | "waiting_sleep"; next_wake_at: string | null; wake_until: string | null }
+export interface WakeFriendResponse extends SleepState {
+  woken?: boolean;
+  wake_event?: Record<string, unknown> | null;
+  reply_failed?: boolean;
+  retry_event_id?: string;
+  friend_messages?: Record<string, unknown>[];
+}
 export const sleepHeaders = { "X-Chat-Protocol": "sleep-v1" };
 
 export interface ClientPreferences {
@@ -140,7 +160,15 @@ export const clientApi = {
   notifications: () => request<{items:Array<{id:string;type:string;payload:Record<string,unknown>;is_read:boolean;created_at:string}>;unread:number}>("/api/v3/client/notifications"),
   readNotifications: () => request<void>("/api/v3/client/notifications/read",{method:"POST"}),
   sleepStatus: (friendId: string) => request<SleepState>(`/api/v2/friends/${encodeURIComponent(friendId)}/status`),
-  wakeFriend: (friendId: string) => request<SleepState>(`/api/v2/friends/${encodeURIComponent(friendId)}/wake`, { method: "POST", signal: AbortSignal.timeout(120_000) }),
+  wakeFriend: (
+    friendId: string,
+    payload?: { request_id?: string; retry_event_id?: string },
+  ) =>
+    request<WakeFriendResponse>(`/api/v2/friends/${encodeURIComponent(friendId)}/wake`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+      signal: AbortSignal.timeout(120_000),
+    }),
   telemetry: (value: { device_id: string; platform: string; app_version: string; notification_permission: string }) =>
     request<void>("/api/v3/client/telemetry", { method: "POST", body: JSON.stringify(value) }),
   latency: (value: { turn_ref: string; channel: "chat_text" | "chat_voice" | "chat_image" | "tts_click" | "call"; client_ttft_ms: number; client_total_ms: number }) =>

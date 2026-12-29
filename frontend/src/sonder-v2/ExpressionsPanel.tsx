@@ -4,14 +4,19 @@ import React, { useMemo, useState } from "react";
 import { CheckCircle2, Circle, Plus, Trash2 } from "lucide-react";
 
 import { expressionApi } from "./api";
-import type { ExpressionItem } from "./types";
+import type { ExpressionItem, PracticeSummary } from "./types";
 
 interface ExpressionsPanelProps {
   expressions: ExpressionItem[];
   onChange: (next: ExpressionItem[]) => void;
+  practiceSummary?: PracticeSummary | null;
 }
 
-export function ExpressionsPanel({ expressions, onChange }: ExpressionsPanelProps) {
+export function ExpressionsPanel({
+  expressions,
+  onChange,
+  practiceSummary = null,
+}: ExpressionsPanelProps) {
   const [filter, setFilter] = useState<"all" | "learning" | "mastered">("all");
   const [better, setBetter] = useState("");
   const [why, setWhy] = useState("");
@@ -83,6 +88,18 @@ export function ExpressionsPanel({ expressions, onChange }: ExpressionsPanelProp
           </p>
         </div>
       </div>
+
+      {practiceSummary ? (
+        <div className="sv2-alert is-info" style={{ marginBottom: 12, fontSize: 12 }}>
+          <span>
+            近 {practiceSummary.windowDays} 天：开口{" "}
+            <strong>{practiceSummary.voiceMinutes}</strong> 分钟 · 文字{" "}
+            <strong>{practiceSummary.textMessages}</strong> 条 · 练习量{" "}
+            <strong>{practiceSummary.practiceUnits}</strong> · 新增表达{" "}
+            <strong>{practiceSummary.expressionsSaved7d}</strong> 条
+          </span>
+        </div>
+      ) : null}
 
       <div className="sv2-filter-row" role="tablist" aria-label="表达状态筛选">
         <button

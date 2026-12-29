@@ -95,7 +95,7 @@ const FIELD_ZH: Record<string, [string, string]> = {
   verbosity: ["回复长度", "一句话 / 短 / 中 / 长"],
   conversation_initiative: ["主动性", "会不会主动起话题"],
   self_disclosure: ["自我暴露", "愿不愿意讲自己的事"],
-  social_distance: ["社交距离", "疏远 / 中性 / 熟络 / 亲密"],
+  social_distance: ["社交距离", "疏远 / 中性 / 熟络 / 亲近"],
   disagreement_style: ["反对方式", "回避 / 缓和 / 直说 / 挑战"],
   topic_transition: ["话题转换", "留在原题 / 自然转 / 突然转 / 回扣"],
 };
@@ -139,7 +139,8 @@ const VALUE_ZH: Record<string, string> = {
   open: "开放",
   neutral: "中性",
   familiar: "熟络",
-  intimate: "亲密",
+  close: "亲近",
+  intimate: "亲近",
   distant: "疏远",
   avoid: "回避",
   soften: "缓和",

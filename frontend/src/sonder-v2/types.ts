@@ -80,6 +80,18 @@ export interface ExpressionItem {
   mastery: number;
 }
 
+export interface PracticeSummary {
+  windowDays: number;
+  textMessages: number;
+  voiceMessages: number;
+  voiceSeconds: number;
+  voiceMinutes: number;
+  practiceUnits: number;
+  expressionsTotal: number;
+  expressionsSaved7d: number;
+  expressionsMastered: number;
+}
+
 export interface MemoryCategoryMeta {
   key: MemoryCategory | "all";
   label: string;

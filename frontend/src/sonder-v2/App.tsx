@@ -24,6 +24,7 @@ import type {
   MobileTab,
   PenpalFriend,
   PenpalLockState,
+  PracticeSummary,
   ThemeMode,
   WorkbenchTab,
 } from "./types";
@@ -37,6 +38,7 @@ function SonderV2Shell() {
   const [penpal, setPenpal] = useState<PenpalLockState | null>(null);
   const [friend, setFriend] = useState<PenpalFriend | null>(null);
   const [expressions, setExpressions] = useState<ExpressionItem[]>([]);
+  const [practiceSummary, setPracticeSummary] = useState<PracticeSummary | null>(null);
 
   const [theme, setTheme] = useState<ThemeMode>(() => readStoredThemeMode());
   const [inspectorTab, setInspectorTab] = useState<WorkbenchTab>("memories");
@@ -63,6 +65,7 @@ function SonderV2Shell() {
       setPenpal(data.penpal);
       setFriend(data.friend);
       setExpressions(data.expressions);
+      setPracticeSummary(data.practiceSummary);
     } catch (err) {
       setError(err instanceof Error ? err.message : "连接服务失败，请重试");
     } finally {
@@ -236,6 +239,7 @@ function SonderV2Shell() {
               <ExpressionsPanel
                 expressions={expressions}
                 onChange={setExpressions}
+                practiceSummary={practiceSummary}
               />
             ) : (
               <PenpalDossier

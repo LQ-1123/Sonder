@@ -31,6 +31,7 @@ import type {
   ExpressionItem,
   PenpalFriend,
   PenpalLockState,
+  PracticeSummary,
   ThemeMode,
 } from "./types";
 
@@ -62,6 +63,7 @@ export interface BootstrapPayload {
   penpal: PenpalLockState;
   friend: PenpalFriend | null;
   expressions: ExpressionItem[];
+  practiceSummary: PracticeSummary | null;
 }
 
 export async function loadBootstrap(): Promise<BootstrapPayload> {
@@ -125,7 +127,22 @@ export async function loadBootstrap(): Promise<BootstrapPayload> {
     mastery: e.mastery,
   }));
 
-  return { penpal, friend, expressions };
+  const rawPractice = boot.practice_summary;
+  const practiceSummary: PracticeSummary | null = rawPractice
+    ? {
+        windowDays: Number(rawPractice.window_days ?? 7),
+        textMessages: Number(rawPractice.text_messages ?? 0),
+        voiceMessages: Number(rawPractice.voice_messages ?? 0),
+        voiceSeconds: Number(rawPractice.voice_seconds ?? 0),
+        voiceMinutes: Number(rawPractice.voice_minutes ?? 0),
+        practiceUnits: Number(rawPractice.practice_units ?? 0),
+        expressionsTotal: Number(rawPractice.expressions_total ?? expressions.length),
+        expressionsSaved7d: Number(rawPractice.expressions_saved_7d ?? 0),
+        expressionsMastered: Number(rawPractice.expressions_mastered ?? 0),
+      }
+    : null;
+
+  return { penpal, friend, expressions, practiceSummary };
 }
 
 export async function loadThreadMessages(
@@ -276,8 +293,39 @@ export async function fetchSleepStatus(friendId: string): Promise<SleepState> {
   return clientApi.sleepStatus(friendId);
 }
 
-export async function wakePenpal(friendId: string): Promise<SleepState> {
-  return clientApi.wakeFriend(friendId);
+export interface WakePenpalResult {
+  sleepState: SleepState;
+  woken: boolean;
+  replyFailed: boolean;
+  retryEventId: string;
+  friendMessages: ChatMessage[];
+}
+
+export async function wakePenpal(
+  friendId: string,
+  opts?: { requestId?: string; retryEventId?: string },
+): Promise<WakePenpalResult> {
+  const payload: { request_id?: string; retry_event_id?: string } = {};
+  if (opts?.requestId) payload.request_id = opts.requestId;
+  if (opts?.retryEventId) payload.retry_event_id = opts.retryEventId;
+  const res = await clientApi.wakeFriend(friendId, payload);
+  const rawMsgs = Array.isArray(res.friend_messages) ? res.friend_messages : [];
+  const friendMessages = rawMsgs
+    .map((raw) => mapMessage(raw, friendId))
+    .filter((m): m is LegacyMessage => m !== null)
+    .map(toChatMessage)
+    .filter((m): m is ChatMessage => m !== null);
+  return {
+    sleepState: {
+      state: res.state,
+      next_wake_at: res.next_wake_at ?? null,
+      wake_until: res.wake_until ?? null,
+    },
+    woken: Boolean(res.woken),
+    replyFailed: Boolean(res.reply_failed),
+    retryEventId: String(res.retry_event_id ?? ""),
+    friendMessages,
+  };
 }
 
 export async function loadPenpalProfile(personaId: string): Promise<PersonaProfile> {

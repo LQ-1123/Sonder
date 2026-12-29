@@ -140,6 +140,8 @@ export function ChatWorkspace({
 
   const [sleepState, setSleepState] = useState<SleepState | null>(initialSleepState);
   const [waking, setWaking] = useState(false);
+  const [wakeRetryEventId, setWakeRetryEventId] = useState("");
+  const wakeRequestIdRef = useRef<string>("");
   const [localClock, setLocalClock] = useState(() =>
     formatLocalClock(friend.timezone, friend.localTime),
   );
@@ -489,14 +491,32 @@ export function ChatWorkspace({
     }
   };
 
-  const handleWake = async () => {
+  const handleWake = async (retryEventId = "") => {
     if (waking) return;
     setWaking(true);
     setComposerNotice("");
     try {
-      const next = await wakePenpal(friend.id);
-      setSleepState(next);
-      await reloadThread();
+      if (!retryEventId && !wakeRequestIdRef.current) {
+        wakeRequestIdRef.current = makeClientId();
+      }
+      const res = await wakePenpal(
+        friend.id,
+        retryEventId
+          ? { retryEventId }
+          : { requestId: wakeRequestIdRef.current },
+      );
+      setSleepState(res.sleepState);
+      if (res.friendMessages.length > 0) {
+        setMessages((prev) => mergeThreadMessages(prev, res.friendMessages));
+      } else {
+        await reloadThread();
+      }
+      if (res.replyFailed && res.retryEventId) {
+        setWakeRetryEventId(res.retryEventId);
+      } else {
+        setWakeRetryEventId("");
+        wakeRequestIdRef.current = "";
+      }
       onTurnComplete();
     } catch (err) {
       setComposerNotice(err instanceof Error ? err.message : "叫醒未完成，请重试");
@@ -955,6 +975,22 @@ export function ChatWorkspace({
           ) : null}
         </div>
       </div>
+
+      {/* Failed wake-reply retry bar (F7.7: retries same event without duplicating wake count) */}
+      {wakeRetryEventId ? (
+        <div className="sv2-sleep-banner">
+          <p>已叫醒 {friend.name}，但起床回复生成失败。重试不会重复记录叫醒次数。</p>
+          <button
+            type="button"
+            className="sv2-btn sv2-btn-primary sv2-btn-sm"
+            disabled={waking}
+            onClick={() => void handleWake(wakeRetryEventId)}
+          >
+            <RotateCcw size={13} />
+            {waking ? "重试中…" : "重试生成回复"}
+          </button>
+        </div>
+      ) : null}
 
       {/* Sleeping inline banner (F7) */}
       {isSleeping ? (

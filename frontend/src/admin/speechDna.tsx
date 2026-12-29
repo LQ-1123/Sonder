@@ -97,7 +97,7 @@ const VALUE_LABEL: Record<string, Record<string, string>> = {
   verbosity: { one_line: "一句话", short: "简短", medium: "中等", long: "长篇" },
   conversation_initiative: { low: "被动", medium: "一般", high: "主动" },
   self_disclosure: { guarded: "戒备", measured: "适度", open: "坦率" },
-  social_distance: { distant: "疏远", neutral: "中性", familiar: "熟络", intimate: "亲密" },
+  social_distance: { distant: "疏远", neutral: "中性", familiar: "熟络", close: "亲近", intimate: "亲近" },
   disagreement_style: {
     avoid: "回避",
     soften: "缓和",

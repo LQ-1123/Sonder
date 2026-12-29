@@ -7,8 +7,14 @@ import { ExpressionsPanel } from "./ExpressionsPanel";
 import { MemoryInspector } from "./MemoryInspector";
 import { PenpalDossier } from "./PenpalDossier";
 import { PenpalStudio } from "./PenpalStudio";
-import { speakMessageOnDemand, streamChatText } from "./api";
-import type { ChatMessage, ExpressionItem, PenpalFriend, PenpalLockState } from "./types";
+import { speakMessageOnDemand, streamChatText, wakePenpal } from "./api";
+import type {
+  ChatMessage,
+  ExpressionItem,
+  PenpalFriend,
+  PenpalLockState,
+  PracticeSummary,
+} from "./types";
 import type { MemoryItem, PenpalOptionsResponse } from "../w4/v3/clientApi";
 import type { PersonaProfile } from "../w4/v3/api";
 
@@ -246,7 +252,7 @@ describe("Sonder v2 UI views", () => {
     expect(html).toContain("重试");
   });
 
-  it("renders ExpressionsPanel with saved items and filter tabs", () => {
+  it("renders ExpressionsPanel with saved items, weekly practice summary, and filter tabs", () => {
     const expressions: ExpressionItem[] = [
       {
         id: "exp-1",
@@ -259,12 +265,30 @@ describe("Sonder v2 UI views", () => {
         mastery: 1,
       },
     ];
+    const practice: PracticeSummary = {
+      windowDays: 7,
+      textMessages: 8,
+      voiceMessages: 3,
+      voiceSeconds: 150,
+      voiceMinutes: 2.5,
+      practiceUnits: 10.5,
+      expressionsTotal: 1,
+      expressionsSaved7d: 1,
+      expressionsMastered: 0,
+    };
     const html = renderToStaticMarkup(
-      <ExpressionsPanel expressions={expressions} onChange={() => undefined} />,
+      <ExpressionsPanel
+        expressions={expressions}
+        onChange={() => undefined}
+        practiceSummary={practice}
+      />,
     );
     expect(html).toContain("表达本");
     expect(html).toContain("I&#x27;m really into pour-over coffee");
     expect(html).toContain("标记掌握");
+    expect(html).toContain("近 7 天");
+    expect(html).toContain("2.5");
+    expect(html).toContain("10.5");
   });
 });
 
@@ -397,5 +421,45 @@ describe("Sonder v2 API streaming and on-demand TTS contracts", () => {
       turn_ref: "cid-1",
       channel: "chat_text",
     });
+  });
+
+  it("sends request_id / retry_event_id to POST /api/v2/friends/{id}/wake and maps grumpy reply", async () => {
+    let sentBody: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v2/friends/friend-tim/wake")) {
+        sentBody = JSON.parse(String(init?.body || "{}"));
+        return new Response(
+          JSON.stringify({
+            state: "awake",
+            next_wake_at: "2026-12-30T07:00:00Z",
+            wake_until: "2026-12-30T03:30:00Z",
+            woken: true,
+            reply_failed: false,
+            retry_event_id: "",
+            friend_messages: [
+              {
+                id: "wake-m-1",
+                friend_id: "friend-tim",
+                sender: "friend",
+                msg_type: "text",
+                transcript: "Mmm... it's 2am here, what's up?",
+                created_at: "2026-12-30T02:00:00Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await wakePenpal("friend-tim", { requestId: "wake-req-42" });
+    expect(sentBody).toEqual({ request_id: "wake-req-42" });
+    expect(res.woken).toBe(true);
+    expect(res.replyFailed).toBe(false);
+    expect(res.friendMessages).toHaveLength(1);
+    expect(res.friendMessages[0].text).toContain("2am");
   });
 });
