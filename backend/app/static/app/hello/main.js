@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const downloadUrl = "https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.6.2-462.apk";
+  const downloadUrl = "https://47-104-24-236.sslip.io/api/app/download/speakeasy-4.6.4-464.apk";
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
   // Progressively enhance: all core content and download links work without JS.
