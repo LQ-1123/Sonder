@@ -6,6 +6,10 @@ import {
   BellRing,
   BookmarkCheck,
   BookmarkPlus,
+  Brain,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
   Image as ImageIcon,
   Languages,
   Mic,
@@ -23,6 +27,7 @@ import {
 } from "lucide-react";
 
 import { onAudioStart, stopAudio } from "../w4/audioBus";
+import type { PersonaProfile } from "../w4/v3/api";
 import { callSession } from "../w4/v3/callSession";
 import {
   fetchSleepStatus,
@@ -44,7 +49,16 @@ import {
   type PenpalFriend,
   type SleepState,
   type ThemeMode,
+  type WorkbenchTab,
 } from "./types";
+import { vrmSpeechBus } from "./vrm/audioLipSync";
+import {
+  defaultAppearanceForFriend,
+  resolveDaylightPhase,
+  type VrmAppearanceConfig,
+  type VrmMoodState,
+} from "./vrm/types";
+import { VrmCanvas } from "./vrm/VrmCanvas";
 
 interface ChatWorkspaceProps {
   friend: PenpalFriend;
@@ -52,8 +66,22 @@ interface ChatWorkspaceProps {
   onToggleTheme: () => void;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  onOpenDrawerTab?: (tab: WorkbenchTab) => void;
   onTurnComplete: () => void;
   onSaveExpression: (better: string, original: string, why: string) => Promise<void>;
+  appearance?: VrmAppearanceConfig;
+  onChangeAppearance?: (next: VrmAppearanceConfig) => void;
+  vrmMood?: VrmMoodState;
+  personaProfile?: PersonaProfile | null;
+  pokeCaption?: string;
+  onPoke?: () => void;
+  onSleepStateChange?: (state: SleepState | null) => void;
+  onSpeakingChange?: (speaking: boolean) => void;
+  onThinkingChange?: (thinking: boolean) => void;
+  onWoken?: () => void;
+  externalWakeSignal?: number;
+  pauseMobileVrm?: boolean;
+  hasNewMemory?: boolean;
   /** Optional fixtures for deterministic SSR / unit tests */
   initialMessages?: ChatMessage[];
   initialSleepState?: SleepState | null;
@@ -127,8 +155,22 @@ export function ChatWorkspace({
   onToggleTheme,
   inspectorOpen,
   onToggleInspector,
+  onOpenDrawerTab,
   onTurnComplete,
   onSaveExpression,
+  appearance,
+  onChangeAppearance,
+  vrmMood = "idle",
+  personaProfile = null,
+  pokeCaption = "",
+  onPoke,
+  onSleepStateChange,
+  onSpeakingChange,
+  onThinkingChange,
+  onWoken,
+  externalWakeSignal = 0,
+  pauseMobileVrm = false,
+  hasNewMemory = false,
   initialMessages,
   initialSleepState = null,
 }: ChatWorkspaceProps) {
@@ -137,11 +179,14 @@ export function ChatWorkspace({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasOlder, setHasOlder] = useState(false);
   const [threadError, setThreadError] = useState("");
+  const [mobilePeekOpen, setMobilePeekOpen] = useState(false);
 
   const [sleepState, setSleepState] = useState<SleepState | null>(initialSleepState);
   const [waking, setWaking] = useState(false);
   const [wakeRetryEventId, setWakeRetryEventId] = useState("");
   const wakeRequestIdRef = useRef<string>("");
+  const detachLipSyncRef = useRef<(() => void) | null>(null);
+  const lastWakeSignalRef = useRef<number>(externalWakeSignal);
   const [localClock, setLocalClock] = useState(() =>
     formatLocalClock(friend.timezone, friend.localTime),
   );
@@ -245,9 +290,24 @@ export function ChatWorkspace({
     }
   }, [messages.length, streamingText]);
 
-  // Cleanup recorder on unmount
+  // Sync sleepState & thinking/speaking upwards to LivingWindowPane
+  useEffect(() => {
+    onSleepStateChange?.(sleepState);
+  }, [sleepState, onSleepStateChange]);
+
+  useEffect(() => {
+    onThinkingChange?.(sending && !streamingText);
+  }, [sending, streamingText, onThinkingChange]);
+
+  useEffect(() => {
+    onSpeakingChange?.(playingId !== null);
+  }, [playingId, onSpeakingChange]);
+
+  // Cleanup recorder & lip-sync on unmount
   useEffect(() => {
     return () => {
+      detachLipSyncRef.current?.();
+      detachLipSyncRef.current = null;
       if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         recordCancelRef.current = true;
@@ -278,18 +338,26 @@ export function ChatWorkspace({
 
   const playAudioUrl = async (msgId: string, url: string) => {
     stopAudio();
+    detachLipSyncRef.current?.();
+    detachLipSyncRef.current = null;
+
     const audio = new Audio(url);
+    audio.crossOrigin = "anonymous";
     audioRef.current = audio;
+    detachLipSyncRef.current = vrmSpeechBus.attachHtmlAudio(audio);
     setPlayingId(msgId);
-    audio.onended = () => {
+    const finish = () => {
+      detachLipSyncRef.current?.();
+      detachLipSyncRef.current = null;
       setPlayingId((cur) => (cur === msgId ? null : cur));
     };
-    audio.onerror = () => {
-      setPlayingId((cur) => (cur === msgId ? null : cur));
-    };
+    audio.onended = finish;
+    audio.onerror = finish;
     try {
       await audio.play();
     } catch {
+      detachLipSyncRef.current?.();
+      detachLipSyncRef.current = null;
       const ok = await fallbackPlayWebAudio(url);
       if (!ok) {
         setPlayingId(null);
@@ -516,6 +584,7 @@ export function ChatWorkspace({
       } else {
         setWakeRetryEventId("");
         wakeRequestIdRef.current = "";
+        if (res.woken) onWoken?.();
       }
       onTurnComplete();
     } catch (err) {
@@ -524,6 +593,13 @@ export function ChatWorkspace({
       setWaking(false);
     }
   };
+
+  useEffect(() => {
+    if (externalWakeSignal > lastWakeSignalRef.current) {
+      lastWakeSignalRef.current = externalWakeSignal;
+      void handleWake();
+    }
+  }, [externalWakeSignal]);
 
   const handleStartCall = () => {
     const wakeAndCall = sleepState?.state === "waiting_sleep";
@@ -653,39 +729,60 @@ export function ChatWorkspace({
     return rows;
   }, [messages]);
 
+  const resolvedAppearance =
+    appearance ?? defaultAppearanceForFriend({ id: friend.id, gender: friend.gender });
+  const daylightInfo = resolveDaylightPhase(friend.timezone, isSleeping);
+  const currentActivity = isSleeping
+    ? "深夜睡眠中"
+    : personaProfile?.schedule?.current?.title || friend.localActivity || daylightInfo.label;
+
   return (
-    <section className="sv2-chat" aria-label={`与 ${friend.name} 的对话`}>
+    <section
+      className={`sv2-chat ${isSleeping ? "is-sleeping-mode" : ""}`}
+      aria-label={`与 ${friend.name} 的对话`}
+    >
       {/* Top minimal correspondence header */}
       <header className="sv2-chat-header">
         <div className="sv2-chat-peer">
           <img
-            className="sv2-avatar"
+            className="sv2-avatar sv2-mobile-only"
             src={friend.avatar}
             alt={friend.name}
-            width={36}
-            height={36}
+            width={34}
+            height={34}
           />
           <div className="sv2-chat-peer-info">
             <div className="sv2-chat-peer-title">
               <span className="sv2-chat-peer-name">{friend.name}</span>
               <span className="sv2-ai-badge">AI</span>
+              <span className="sv2-header-lang-pill sv2-desktop-only">
+                {friend.languageLabel}
+              </span>
             </div>
             <div className="sv2-chat-peer-meta">
               <span className={`sv2-dot ${isSleeping ? "is-sleeping" : ""}`} aria-hidden />
               <span>
                 {[friend.city, friend.country].filter(Boolean).join(", ")}
                 {localClock ? ` · 当地 ${localClock}` : ""}
-                {isSleeping
-                  ? " · 睡眠中"
-                  : friend.localPeriod
-                    ? ` · ${friend.localPeriod}`
-                    : ""}
+                {` · ${currentActivity}`}
               </span>
             </div>
           </div>
         </div>
 
         <div className="sv2-chat-header-actions">
+          <button
+            type="button"
+            className={`sv2-btn sv2-btn-secondary sv2-btn-sm sv2-mobile-only ${
+              mobilePeekOpen ? "is-peek-open" : ""
+            }`}
+            onClick={() => setMobilePeekOpen((prev) => !prev)}
+            aria-expanded={mobilePeekOpen}
+          >
+            <span>{mobilePeekOpen ? "收起窗景" : "看 TA"}</span>
+            {mobilePeekOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </button>
+
           {isSleeping ? (
             <button
               type="button"
@@ -721,14 +818,81 @@ export function ChatWorkspace({
           <button
             type="button"
             className="sv2-icon-btn sv2-desktop-only"
-            onClick={onToggleInspector}
-            aria-label={inspectorOpen ? "收起右侧栏" : "展开右侧栏"}
-            title={inspectorOpen ? "收起记忆本与档案" : "展开记忆本与档案"}
+            onClick={() => (onOpenDrawerTab ? onOpenDrawerTab("memories") : onToggleInspector())}
+            aria-label={inspectorOpen ? "收起笔记本抽屉" : "打开笔记本抽屉"}
+            title={inspectorOpen ? "收起记忆本与档案" : "打开记忆本与档案"}
           >
-            {inspectorOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+            {inspectorOpen ? (
+              <PanelRightClose size={17} />
+            ) : (
+              <span style={{ position: "relative", display: "inline-flex" }}>
+                {hasNewMemory ? <Brain size={17} /> : <PanelRightOpen size={17} />}
+                {hasNewMemory ? <span className="sv2-new-dot-corner" aria-hidden /> : null}
+              </span>
+            )}
           </button>
         </div>
       </header>
+
+      {/* Mobile collapsible Living Window Peek (<1024px) */}
+      {mobilePeekOpen ? (
+        <div
+          className={`sv2-mobile-peek sv2-sky-${daylightInfo.phase} ${
+            isSleeping ? "is-sleeping" : ""
+          } sv2-settle`}
+        >
+          <div className="sv2-mobile-peek-stage">
+            {resolvedAppearance.renderMode === "3d" ? (
+              <VrmCanvas
+                appearance={resolvedAppearance}
+                storageKey={friend.id}
+                mood={vrmMood}
+                daylight={daylightInfo.phase}
+                paused={pauseMobileVrm}
+                variant="window"
+                fallbackAvatar={friend.avatar}
+                friendName={friend.name}
+                onPoke={onPoke}
+              />
+            ) : (
+              <div className="sv2-window-2d-stage" onClick={onPoke}>
+                <div className="sv2-window-2d-halo">
+                  <img
+                    className="sv2-window-2d-avatar"
+                    src={friend.avatar}
+                    alt={friend.name}
+                    width={84}
+                    height={84}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="sv2-mobile-peek-meta">
+            <div>
+              <div className="sv2-mobile-peek-clock">
+                {localClock || "--:--"} · {daylightInfo.label}
+              </div>
+              <div className="sv2-mobile-peek-act">{pokeCaption || currentActivity}</div>
+            </div>
+            {onChangeAppearance ? (
+              <button
+                type="button"
+                className="sv2-glass-btn"
+                onClick={() =>
+                  onChangeAppearance({
+                    ...resolvedAppearance,
+                    renderMode: resolvedAppearance.renderMode === "3d" ? "2d" : "3d",
+                  })
+                }
+              >
+                <Cpu size={12} />
+                <span>{resolvedAppearance.renderMode === "3d" ? "3D" : "2D"}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {/* Correspondence message stream */}
       <div className="sv2-chat-stream" ref={streamElRef}>
@@ -1089,7 +1253,11 @@ export function ChatWorkspace({
                 className="sv2-composer-input"
                 rows={1}
                 value={draft}
-                placeholder={`给 ${friend.name} 发消息（${friend.languageLabel}或中文）…`}
+                placeholder={
+                  isSleeping
+                    ? `给 ${friend.name} 留言（醒来后查看）…`
+                    : `给 ${friend.name} 发消息（${friend.languageLabel}或中文）…`
+                }
                 onChange={(e) => {
                   setDraft(e.target.value);
                   e.target.style.height = "auto";

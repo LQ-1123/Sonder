@@ -2,12 +2,20 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CallOverlayV2 } from "./CallOverlayV2";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ExpressionsPanel } from "./ExpressionsPanel";
+import { LivingWindowPane } from "./LivingWindowPane";
 import { MemoryInspector } from "./MemoryInspector";
 import { PenpalDossier } from "./PenpalDossier";
 import { PenpalStudio } from "./PenpalStudio";
 import { speakMessageOnDemand, streamChatText, wakePenpal } from "./api";
+import { callSession } from "../w4/v3/callSession";
+import {
+  defaultAppearanceForFriend,
+  resolveDaylightPhase,
+  VRM_PRESETS,
+} from "./vrm/types";
 import type {
   ChatMessage,
   ExpressionItem,
@@ -289,6 +297,70 @@ describe("Sonder v2 UI views", () => {
     expect(html).toContain("近 7 天");
     expect(html).toContain("2.5");
     expect(html).toContain("10.5");
+  });
+
+  it("classifies penpal local daylight phases and deterministic VRM presets cleanly", () => {
+    expect(resolveDaylightPhase("UTC", false, new Date("2026-12-29T06:30:00Z")).phase).toBe("dawn");
+    expect(resolveDaylightPhase("UTC", false, new Date("2026-12-29T13:00:00Z")).phase).toBe("day");
+    expect(resolveDaylightPhase("UTC", false, new Date("2026-12-29T18:30:00Z")).phase).toBe("dusk");
+    expect(resolveDaylightPhase("UTC", false, new Date("2026-12-29T23:15:00Z")).phase).toBe("night");
+    expect(resolveDaylightPhase("UTC", true, new Date("2026-12-29T13:00:00Z"))).toMatchObject({
+      phase: "night",
+      label: "深夜睡眠中",
+    });
+
+    const maleDef = defaultAppearanceForFriend({ id: "u-male-1", gender: "male" });
+    const femaleDef = defaultAppearanceForFriend({ id: "u-female-1", gender: "female" });
+    expect(["vita", "male_casual"]).toContain(maleDef.presetId);
+    expect(["shino", "victoria"]).toContain(femaleDef.presetId);
+    expect(VRM_PRESETS.every((p) => p.url.startsWith("/vrm/") && p.url.endsWith(".vrm"))).toBe(true);
+  });
+
+  it("renders LivingWindowPane in SSR safely with AI badge, 3D/2D switch, customizer, drawer rows, and wake CTA when sleeping", () => {
+    const html = renderToStaticMarkup(
+      <LivingWindowPane
+        friend={SAMPLE_FRIEND}
+        appearance={defaultAppearanceForFriend(SAMPLE_FRIEND)}
+        onChangeAppearance={() => undefined}
+        mood="sleeping"
+        sleepState={{ state: "waiting_sleep", next_wake_at: null, wake_until: null }}
+        personaProfile={null}
+        memoryCount={4}
+        hasNewMemory={true}
+        expressionCount={2}
+        practiceSummary={null}
+        activeDrawer={null}
+        onOpenDrawer={() => undefined}
+        onPoke={() => undefined}
+        onWake={() => undefined}
+      />,
+    );
+    expect(html).toContain("Tim");
+    expect(html).toContain("AI");
+    expect(html).toContain("3D");
+    expect(html).toContain("换装");
+    expect(html).toContain("轻敲叫醒");
+    expect(html).toContain("TA 眼里的你");
+    expect(html).toContain("表达本");
+    expect(html).toContain("笔友档案");
+    expect(html).toContain("有新记忆");
+  });
+
+  it("renders CallOverlayV2 cleanly in active preview mode", async () => {
+    vi.stubGlobal("window", globalThis);
+    callSession.startPreview({ id: "friend-tim", name: "Tim" }, "speaking");
+    const html = renderToStaticMarkup(
+      <CallOverlayV2
+        friend={SAMPLE_FRIEND}
+        appearance={defaultAppearanceForFriend(SAMPLE_FRIEND)}
+        onChangeAppearance={() => undefined}
+      />,
+    );
+    expect(html).toContain("Tim");
+    expect(html).toContain("AI");
+    expect(html).toContain("挂断");
+    expect(html).toContain("试口型");
+    await callSession.end();
   });
 });
 

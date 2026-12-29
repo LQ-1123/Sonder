@@ -51,7 +51,12 @@ export function PenpalDossier({
   }, [friend.timezone, friend.localTime]);
 
   useEffect(() => {
-    if (initialProfile || !friend.personaId) {
+    if (initialProfile) {
+      setPersona(initialProfile);
+      setLoadingSchedule(false);
+      return;
+    }
+    if (!friend.personaId) {
       setLoadingSchedule(false);
       return;
     }

@@ -4,6 +4,7 @@ import { clientApi, currentClientIdentity, nativeBridge, websocketUrl, type Call
 import { emailCodeAuthEnabled } from "./authMode";
 import { OrderedPlayback } from "./orderedPlayback";
 import { SpeechGate } from "./speechGate";
+import { vrmSpeechBus } from "../../sonder-v2/vrm/audioLipSync";
 
 export type CallPhase = "idle" | "connecting" | "listening" | "responding" | "speaking" | "reconnecting" | "error";
 export interface CallCaption {
@@ -86,7 +87,9 @@ class BrowserAudio {
       const frame = event.data;
       let power = 0;
       for (let i = 0; i < frame.length; i += 1) power += frame[i] * frame[i];
-      onFrame(downsample(frame, this.context!.sampleRate), Math.sqrt(power / Math.max(1, frame.length)));
+      const rms = Math.sqrt(power / Math.max(1, frame.length));
+      vrmSpeechBus.setMicLevel(rms);
+      onFrame(downsample(frame, this.context!.sampleRate), rms);
     };
     this.source.connect(this.worklet);
   }
@@ -109,11 +112,25 @@ class BrowserAudio {
     await new Promise<void>((resolve, reject) => {
       const source = context.createBufferSource();
       source.buffer = buffer;
-      source.connect(context.destination);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.55;
+      source.connect(analyser);
+      analyser.connect(context.destination);
+      const detachLipSync = vrmSpeechBus.attachAnalyserNode(analyser);
       this.currentSource = source;
-      this.cancelPlayback = () => { source.onended = null; try { source.stop(); } catch { /* already stopped */ } source.disconnect(); reject(new Error("Playback interrupted")); };
-      source.onended = () => {
+      this.cancelPlayback = () => {
+        source.onended = null;
+        detachLipSync();
+        try { source.stop(); } catch { /* already stopped */ }
         source.disconnect();
+        analyser.disconnect();
+        reject(new Error("Playback interrupted"));
+      };
+      source.onended = () => {
+        detachLipSync();
+        source.disconnect();
+        analyser.disconnect();
         if (this.currentSource === source) { this.currentSource = undefined; this.cancelPlayback = undefined; }
         resolve();
       };
@@ -125,6 +142,7 @@ class BrowserAudio {
   stopPlayback(): void { this.playbackGeneration += 1; this.download?.abort(); this.cancelPlayback?.(); this.cancelPlayback = undefined; this.currentSource = undefined; }
   stop(): void {
     this.stopped = true;
+    vrmSpeechBus.setMicLevel(0);
     this.stopPlayback();
     this.worklet?.disconnect();
     this.source?.disconnect();

@@ -12,6 +12,13 @@ import type {
 } from "../w4/v3/clientApi";
 import { penpalStudioApi } from "./api";
 import { formatLocalClock, type ThemeMode } from "./types";
+import { loadAppearance, promoteDraftAppearance, saveAppearance } from "./vrm/storage";
+import {
+  resolveDaylightPhase,
+  type VrmAppearanceConfig,
+} from "./vrm/types";
+import { VrmCanvas } from "./vrm/VrmCanvas";
+import { VrmCustomizer } from "./vrm/VrmCustomizerPopover";
 
 interface PenpalStudioProps {
   theme: ThemeMode;
@@ -55,6 +62,9 @@ export function PenpalStudio({
 
   const [step, setStep] = useState<"craft" | "preview">("craft");
   const [draft, setDraft] = useState<PenpalDraftPayload>(DEFAULT_DRAFT);
+  const [appearance, setAppearance] = useState<VrmAppearanceConfig>(() =>
+    loadAppearance("draft"),
+  );
   const [customInterest, setCustomInterest] = useState("");
   const [showOptional, setShowOptional] = useState(false);
   const [showTimezoneSelect, setShowTimezoneSelect] = useState(false);
@@ -86,6 +96,11 @@ export function PenpalStudio({
     void loadOptions();
   }, [initialOptions]);
 
+  const updateAppearance = (next: VrmAppearanceConfig) => {
+    setAppearance(next);
+    saveAppearance("draft", next);
+  };
+
   const updateDraft = <K extends keyof PenpalDraftPayload>(
     key: K,
     value: PenpalDraftPayload[K],
@@ -94,6 +109,16 @@ export function PenpalStudio({
     setErrorMsg("");
     setErrorField("");
     setDraft((prev) => ({ ...prev, [key]: value }));
+    if (key === "gender" && appearance.presetId !== "custom") {
+      if (value === "male" && (appearance.presetId === "shino" || appearance.presetId === "victoria")) {
+        updateAppearance({ ...appearance, presetId: "vita" });
+      } else if (
+        value === "female" &&
+        (appearance.presetId === "vita" || appearance.presetId === "male_casual")
+      ) {
+        updateAppearance({ ...appearance, presetId: "shino" });
+      }
+    }
   };
 
   const applyLocationPreset = (preset: PenpalOptionsResponse["preset_locations"][number]) => {
@@ -220,7 +245,7 @@ export function PenpalStudio({
       if (!confirmRequestIdRef.current) {
         confirmRequestIdRef.current = makeRequestId();
       }
-      await penpalStudioApi.create({
+      const createdRes = await penpalStudioApi.create({
         ...draft,
         nickname: draft.nickname.trim(),
         city: draft.city.trim(),
@@ -232,6 +257,10 @@ export function PenpalStudio({
         voice_preference: draft.voice_preference?.trim() || undefined,
         request_id: confirmRequestIdRef.current,
       });
+      saveAppearance("draft", appearance);
+      if (createdRes?.penpal?.friend_id) {
+        await promoteDraftAppearance(createdRes.penpal.friend_id);
+      }
       setConfirmOpen(false);
       await onCreated();
     } catch (rawErr) {
@@ -490,6 +519,20 @@ export function PenpalStudio({
                 </div>
               </section>
 
+              {/* Section 2.5: 30-Second Modular VRM Appearance */}
+              <section className="sv2-section">
+                <div className="sv2-section-head">
+                  <h2>形象外观 · 30 秒换装</h2>
+                  <span>选基础形象与配饰，创建后仍可随时微调或导入 .vrm</span>
+                </div>
+                <VrmCustomizer
+                  storageKey="draft"
+                  appearance={appearance}
+                  onChange={updateAppearance}
+                  mode="inline"
+                />
+              </section>
+
               {/* Section 3: Optional details */}
               <section className="sv2-section">
                 <div className="sv2-section-head">
@@ -623,32 +666,63 @@ export function PenpalStudio({
               </div>
             </form>
 
-            {/* Right sticky live dossier preview */}
-            <aside className="sv2-passport" aria-label="实时笔友预览">
-              <div className="sv2-passport-kicker">
-                <span>PENPAL DOSSIER</span>
-                <span className="sv2-ai-badge">AI</span>
-              </div>
-              <div className="sv2-passport-head">
-                <img
-                  className="sv2-avatar"
-                  src={liveAvatar}
-                  alt={draft.nickname || "笔友预览头像"}
-                  width={54}
-                  height={54}
-                />
-                <div>
-                  <div className="sv2-passport-name">
+            {/* Right sticky live 3D VRM dossier preview */}
+            <aside className="sv2-passport sv2-studio-vrm-card" aria-label="实时笔友预览">
+              <div
+                className={`sv2-studio-window sv2-sky-${
+                  resolveDaylightPhase(draft.timezone || undefined).phase
+                }`}
+              >
+                <div className="sv2-window-scrim-top" aria-hidden />
+                <div className="sv2-window-scrim-bottom" aria-hidden />
+                <div className="sv2-studio-window-top">
+                  <span className="sv2-window-ai-pill">PENPAL · AI</span>
+                  <span className="sv2-studio-window-clock">
+                    {draft.timezone
+                      ? `${formatLocalClock(draft.timezone)} · ${
+                          resolveDaylightPhase(draft.timezone).label
+                        }`
+                      : "等待选定城市"}
+                  </span>
+                </div>
+                <div className="sv2-studio-window-stage">
+                  {appearance.renderMode === "3d" ? (
+                    <VrmCanvas
+                      appearance={appearance}
+                      storageKey="draft"
+                      mood="idle"
+                      daylight={resolveDaylightPhase(draft.timezone || undefined).phase}
+                      variant="studio"
+                      fallbackAvatar={liveAvatar}
+                      friendName={draft.nickname.trim() || "笔友"}
+                    />
+                  ) : (
+                    <div className="sv2-window-2d-stage">
+                      <div className="sv2-window-2d-halo">
+                        <img
+                          className="sv2-window-2d-avatar"
+                          src={liveAvatar}
+                          alt={draft.nickname || "笔友预览头像"}
+                          width={96}
+                          height={96}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="sv2-studio-window-bottom">
+                  <div className="sv2-window-name">
                     {draft.nickname.trim() || "未命名笔友"}
                   </div>
-                  <div className="sv2-passport-sub">
+                  <div className="sv2-window-city">
                     {draft.city || draft.country
                       ? [draft.city, draft.country].filter(Boolean).join(", ")
                       : "尚未选择城市与国家"}
                   </div>
                 </div>
               </div>
-              <dl className="sv2-kv-list">
+
+              <dl className="sv2-kv-list" style={{ padding: "14px 16px 16px" }}>
                 <div className="sv2-kv-row">
                   <dt>交流语言</dt>
                   <dd>

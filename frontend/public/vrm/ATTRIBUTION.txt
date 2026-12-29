@@ -1,0 +1,14 @@
+Sonder v2 · Bundled VRM Preset Assets Attribution
+
+The 4 preset VRM avatars in this directory are optimized derivatives of official
+pixiv VRoid Studio beta sample models released under CC0 1.0 Universal (Public Domain):
+
+- vita.vrm        <- Vita.vrm (pixiv VRoid Studio CC0 sample)
+- male_casual.vrm <- HairSample_Male.vrm (pixiv VRoid Studio CC0 sample)
+- shino.vrm       <- Sendagaya_Shino.vrm (pixiv VRoid Studio CC0 sample)
+- victoria.vrm    <- Victoria_Rubin.vrm (pixiv VRoid Studio CC0 sample)
+
+License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
+Source reference: https://vroid.pixiv.help/hc/en-us/articles/4402614652569
+Optimization: Embedded textures downscaled and recompressed while preserving all
+humanoid bones, spring bones, and VRM expressions.

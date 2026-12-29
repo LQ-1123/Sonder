@@ -1,10 +1,18 @@
 "use client";
 
-import React, { useEffect, useRef, useSyncExternalStore } from "react";
-import { ChevronDown, ChevronUp, Mic, MicOff, PhoneOff } from "lucide-react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ChevronDown, ChevronUp, Cpu, Mic, MicOff, PhoneOff, Volume2 } from "lucide-react";
 
 import { callSession, type CallPhase } from "../w4/v3/callSession";
 import type { PenpalFriend } from "./types";
+import { vrmSpeechBus } from "./vrm/audioLipSync";
+import {
+  defaultAppearanceForFriend,
+  resolveDaylightPhase,
+  type VrmAppearanceConfig,
+  type VrmMoodState,
+} from "./vrm/types";
+import { VrmCanvas } from "./vrm/VrmCanvas";
 
 const PHASE_LABEL: Record<CallPhase, string> = {
   idle: "",
@@ -20,13 +28,28 @@ function useCallSnapshot() {
   return useSyncExternalStore(
     (listener) => callSession.subscribe(() => listener()),
     callSession.getSnapshot,
-    () => null,
+    callSession.getSnapshot,
   );
 }
 
-export function CallOverlayV2({ friend }: { friend: PenpalFriend | null }) {
+interface CallOverlayV2Props {
+  friend: PenpalFriend | null;
+  appearance?: VrmAppearanceConfig;
+  onChangeAppearance?: (next: VrmAppearanceConfig) => void;
+  isSleeping?: boolean;
+}
+
+export function CallOverlayV2({
+  friend,
+  appearance,
+  onChangeAppearance,
+  isSleeping = false,
+}: CallOverlayV2Props) {
   const call = useCallSnapshot();
   const captionsRef = useRef<HTMLDivElement>(null);
+  const [poked, setPoked] = useState(false);
+  const [simSpeaking, setSimSpeaking] = useState(false);
+  const pokeTimerRef = useRef<number | null>(null);
 
   const captionCount = call?.captions.length ?? 0;
   useEffect(() => {
@@ -34,7 +57,47 @@ export function CallOverlayV2({ friend }: { friend: PenpalFriend | null }) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [captionCount]);
 
+  useEffect(() => {
+    vrmSpeechBus.setSimulatedSpeaking(simSpeaking);
+    return () => {
+      vrmSpeechBus.setSimulatedSpeaking(false);
+      if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current);
+    };
+  }, [simSpeaking]);
+
   if (!call) return null;
+
+  const resolvedAppearance =
+    appearance ??
+    defaultAppearanceForFriend({
+      id: friend?.id || call.friendId || "call-peer",
+      gender: friend?.gender,
+    });
+
+  const daylightInfo = resolveDaylightPhase(friend?.timezone, isSleeping);
+  const isPreview = call.callId === "preview-call";
+
+  const callMood: VrmMoodState =
+    simSpeaking || call.phase === "speaking"
+      ? "speaking"
+      : poked
+        ? "poked"
+        : call.phase === "responding"
+          ? "thinking"
+          : "idle";
+
+  const handleToggleRenderMode = () => {
+    onChangeAppearance?.({
+      ...resolvedAppearance,
+      renderMode: resolvedAppearance.renderMode === "3d" ? "2d" : "3d",
+    });
+  };
+
+  const handlePoke = () => {
+    setPoked(true);
+    if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current);
+    pokeTimerRef.current = window.setTimeout(() => setPoked(false), 1800);
+  };
 
   if (call.minimized) {
     return (
@@ -65,59 +128,95 @@ export function CallOverlayV2({ friend }: { friend: PenpalFriend | null }) {
 
   return (
     <section
-      className="sv2-call-overlay sv2-settle"
+      className={`sv2-call-overlay sv2-sky-${daylightInfo.phase} sv2-settle`}
       role="dialog"
       aria-modal="true"
       aria-label="语音通话"
     >
+      <div className="sv2-call-scrim-top" aria-hidden />
+      <div className="sv2-call-scrim-bottom" aria-hidden />
+
       <header className="sv2-call-header">
         <button
           type="button"
-          className="sv2-btn sv2-btn-ghost sv2-btn-sm"
+          className="sv2-glass-btn"
           onClick={() => callSession.minimize()}
         >
-          <ChevronDown size={16} /> 收起
+          <ChevronDown size={15} /> 收起
         </button>
-        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-          <span style={{ fontWeight: 600 }}>语音通话</span>
-          <span className="sv2-ai-badge">AI</span>
+
+        <div className="sv2-call-title-block">
+          <div className="sv2-call-title-row">
+            <span className="sv2-call-peer-name">{call.friendName}</span>
+            <span className="sv2-window-ai-pill">AI</span>
+          </div>
+          <span className="sv2-call-phase-sub">
+            {call.error ? call.error : simSpeaking ? "正在模拟口型说话…" : PHASE_LABEL[call.phase]}
+          </span>
         </div>
-        <span style={{ width: 52 }} />
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {isPreview ? (
+            <button
+              type="button"
+              className={`sv2-glass-btn ${simSpeaking ? "is-active" : ""}`}
+              onClick={() => setSimSpeaking((s) => !s)}
+            >
+              <Volume2 size={13} />
+              <span>{simSpeaking ? "停止口型" : "试口型"}</span>
+            </button>
+          ) : null}
+          {onChangeAppearance ? (
+            <button
+              type="button"
+              className="sv2-glass-btn"
+              onClick={handleToggleRenderMode}
+              aria-label="切换通话 3D/2D 视图"
+            >
+              <Cpu size={13} />
+              <span>{resolvedAppearance.renderMode === "3d" ? "3D" : "2D"}</span>
+            </button>
+          ) : null}
+        </div>
       </header>
 
       <main className="sv2-call-body">
-        {friend?.avatar ? (
-          <img
-            className="sv2-avatar"
-            src={friend.avatar}
-            alt={call.friendName}
-            width={80}
-            height={80}
-          />
-        ) : null}
-
-        <div style={{ textAlign: "center" }}>
-          <div
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 8,
-              fontFamily: "var(--sv2-font-serif)",
-              fontSize: 22,
-              fontWeight: 600,
-            }}
-          >
-            <span>{call.friendName}</span>
-            <span className="sv2-ai-badge">AI</span>
-          </div>
-          <p style={{ margin: "6px 0 0", fontSize: 13.5, color: "var(--sv2-muted)" }}>
-            {call.error ? call.error : PHASE_LABEL[call.phase]}
-          </p>
+        <div className="sv2-call-stage">
+          {resolvedAppearance.renderMode === "3d" ? (
+            <VrmCanvas
+              appearance={resolvedAppearance}
+              storageKey={friend?.id || call.friendId || "call-peer"}
+              mood={callMood}
+              daylight={daylightInfo.phase}
+              variant="call"
+              fallbackAvatar={friend?.avatar || ""}
+              friendName={call.friendName}
+              onPoke={handlePoke}
+            />
+          ) : (
+            <div className="sv2-call-2d-stage">
+              <div
+                className={`sv2-window-2d-halo is-large ${
+                  callMood === "speaking" ? "is-speaking" : ""
+                }`}
+              >
+                {friend?.avatar ? (
+                  <img
+                    className="sv2-window-2d-avatar"
+                    src={friend.avatar}
+                    alt={call.friendName}
+                    width={136}
+                    height={136}
+                  />
+                ) : null}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="sv2-call-captions" ref={captionsRef} aria-live="polite">
           {call.captions.length === 0 ? (
-            <p className="sv2-empty-note" style={{ padding: "18px 0" }}>
+            <p className="sv2-call-caption-empty">
               开口说话即可开始对话，字幕会实时显示在这里。
             </p>
           ) : (
@@ -134,19 +233,19 @@ export function CallOverlayV2({ friend }: { friend: PenpalFriend | null }) {
       <footer className="sv2-call-controls">
         <button
           type="button"
-          className={`sv2-btn ${call.muted ? "sv2-btn-primary" : "sv2-btn-secondary"}`}
+          className={`sv2-call-ctrl-btn ${call.muted ? "is-muted" : ""}`}
           onClick={() => callSession.setMuted(!call.muted)}
         >
-          {call.muted ? <MicOff size={16} /> : <Mic size={16} />}
-          {call.muted ? "已静音" : "静音"}
+          {call.muted ? <MicOff size={17} /> : <Mic size={17} />}
+          <span>{call.muted ? "已静音" : "静音"}</span>
         </button>
         <button
           type="button"
-          className="sv2-btn"
-          style={{ background: "var(--sv2-danger)", color: "#ffffff" }}
+          className="sv2-call-ctrl-btn is-hangup"
           onClick={() => void callSession.end()}
         >
-          <PhoneOff size={16} /> 挂断
+          <PhoneOff size={17} />
+          <span>挂断</span>
         </button>
       </footer>
     </section>
