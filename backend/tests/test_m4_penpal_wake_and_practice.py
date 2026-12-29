@@ -46,11 +46,11 @@ class _FakeLLM:
         self.fail = fail
         self.calls: list[list[dict]] = []
 
-    async def complete(self, messages, **_kwargs):
+    async def stream_chat(self, messages, **_kwargs):
         self.calls.append(list(messages))
         if self.fail:
             raise RuntimeError("llm_upstream_failed")
-        return self.reply
+        yield self.reply
 
     async def complete_json(self, messages, **_kwargs):
         self.calls.append(list(messages))
@@ -359,7 +359,7 @@ def test_f7_wake_endpoint_reply_failure_retry_and_queued_merge(tmp_path, monkeyp
             lambda db, friend, **kw: real_record(db, friend, now=sleep_utc, **kw),
         )
         real_status = sleep_chat.status
-        monkeypatch.setattr(sleep_chat, "status", lambda db, friend, now=None: real_status(db, friend, now=now or sleep_utc))
+        monkeypatch.setattr(sleep_chat, "status", lambda db, friend, now=None: real_status(db, friend, now=sleep_utc))
 
         # 1. Server-side sleep enforcement works EVEN WITHOUT X-Chat-Protocol header!
         r_sleep_msg = env.client.post(

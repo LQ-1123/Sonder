@@ -226,26 +226,29 @@ class EdgeTTSAdapter:
         cfg: TTSAccessConfig,
     ) -> TTSAudioResult:
         del language
-        from app.v2.voices import EdgeVoice
+        try:
+            import edge_tts
+        except ImportError as exc:
+            raise TTSAccessError("Edge TTS 未安装 edge-tts 依赖") from exc
 
         rate = str(cfg.extra_params.get("rate") or "+0%")
         pitch = str(cfg.extra_params.get("pitch") or "+0Hz")
         with tempfile.TemporaryDirectory() as td:
-            path, duration_ms = await EdgeVoice().synth_to_wav(
-                text,
-                voice_id,
-                rate=rate,
-                pitch=pitch,
-                out_dir=td,
-            )
-            with open(path, "rb") as fh:
-                data = fh.read()
-        ext = os.path.splitext(path)[1].lstrip(".").lower() or "wav"
+            out_path = os.path.join(td, "edge.mp3")
+            try:
+                comm = edge_tts.Communicate(text, voice=voice_id, rate=rate, pitch=pitch)
+                await comm.save(out_path)
+                with open(out_path, "rb") as fh:
+                    data = fh.read()
+            except Exception as exc:
+                raise TTSAccessError(f"Edge TTS 合成失败: {type(exc).__name__}") from exc
+        if not data:
+            raise TTSAccessError("Edge TTS 返回空音频")
         return TTSAudioResult(
             data=data,
-            ext=ext,
-            mime=_mime_for_ext(ext),
-            duration_ms=int(duration_ms or _estimate_duration_ms(data, ext, text)),
+            ext="mp3",
+            mime="audio/mpeg",
+            duration_ms=_estimate_duration_ms(data, "mp3", text),
             adapter="edge",
             model=cfg.model.strip() or "edge",
             voice_id=voice_id,

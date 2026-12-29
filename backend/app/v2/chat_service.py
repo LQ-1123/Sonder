@@ -1979,7 +1979,14 @@ class ChatService:
                 "role": "user",
                 "content": "[The user just tapped Wake to wake you up from sleep. Reply directly in your own language.]",
             })
-            raw = await self.engines.llm.complete(messages, temperature=0.8, max_tokens=260)
+            if hasattr(self.engines.llm, "stream_chat"):
+                pieces: list[str] = []
+                async for delta in self.engines.llm.stream_chat(messages, temperature=0.8, max_tokens=260):
+                    if delta:
+                        pieces.append(str(delta))
+                raw = "".join(pieces)
+            else:
+                raw = await self.engines.llm.complete(messages, temperature=0.8, max_tokens=260)
             cleaned = _clean_reply(str(raw or ""))
             if not cleaned:
                 raise RuntimeError("empty_wake_reply")
