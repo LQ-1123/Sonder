@@ -1,0 +1,401 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ChatWorkspace } from "./ChatWorkspace";
+import { ExpressionsPanel } from "./ExpressionsPanel";
+import { MemoryInspector } from "./MemoryInspector";
+import { PenpalDossier } from "./PenpalDossier";
+import { PenpalStudio } from "./PenpalStudio";
+import { speakMessageOnDemand, streamChatText } from "./api";
+import type { ChatMessage, ExpressionItem, PenpalFriend, PenpalLockState } from "./types";
+import type { MemoryItem, PenpalOptionsResponse } from "../w4/v3/clientApi";
+import type { PersonaProfile } from "../w4/v3/api";
+
+vi.stubGlobal("React", React);
+
+const SAMPLE_FRIEND: PenpalFriend = {
+  id: "friend-tim",
+  personaId: "persona-tim",
+  name: "Tim",
+  gender: "male",
+  avatar: "data:image/svg+xml,<svg/>",
+  city: "Lisbon",
+  country: "Portugal",
+  flag: "🇵🇹",
+  language: "pt",
+  languageLabel: "葡萄牙语",
+  timezone: "Europe/Lisbon",
+  localTime: "10:30",
+  localPeriod: "上午",
+  localActivity: "在咖啡馆看书",
+  occupation: "建筑师",
+  age: 27,
+  bio: "喜欢老城步行和手冲咖啡",
+  personality: "温和健谈",
+  interests: ["摄影", "徒步"],
+  quirks: [],
+  turns: 5,
+  online: true,
+  voiceLabel: "默认",
+};
+
+const SAMPLE_LOCK: PenpalLockState = {
+  singlePenpalMode: true,
+  locked: true,
+  friendId: "friend-tim",
+  personaId: "persona-tim",
+  lockedAt: "2026-12-29T10:00:00Z",
+};
+
+const SAMPLE_OPTIONS: PenpalOptionsResponse = {
+  single_penpal_mode: true,
+  languages: [
+    { code: "en", label: "英语", native: "English", flag: "🇬🇧" },
+    { code: "pt", label: "葡萄牙语", native: "Português", flag: "🇵🇹" },
+  ],
+  preset_locations: [
+    {
+      city: "Lisbon",
+      country: "Portugal",
+      label: "里斯本 · 葡萄牙",
+      language: "pt",
+      timezone: "Europe/Lisbon",
+    },
+  ],
+  timezones: [{ value: "Europe/Lisbon", label: "Europe/Lisbon" }],
+  preset_personalities: ["温和健谈", "幽默直接"],
+  preset_occupations: ["建筑师", "书店店主"],
+  preset_interests: ["咖啡", "电影"],
+  voices: [{ voice_id: "default-pt", label: "葡萄牙语默认声线", language: "pt", gender: "male" }],
+};
+
+describe("Sonder v2 UI views", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders PenpalStudio with permanent AI badge, one-time lock notice, and zero Discover/Contacts chrome", () => {
+    const html = renderToStaticMarkup(
+      <PenpalStudio
+        theme="light"
+        onToggleTheme={() => undefined}
+        onCreated={() => undefined}
+        initialOptions={SAMPLE_OPTIONS}
+      />,
+    );
+    expect(html).toContain("AI 外国笔友");
+    expect(html).toContain("只有一次创建机会");
+    expect(html).toContain("锁定");
+    expect(html).toContain("语言与所在地");
+    expect(html).toContain("笔友昵称");
+    expect(html).toContain("性格特点");
+    expect(html).toContain("职业");
+    expect(html).not.toContain("发现广场");
+    expect(html).not.toContain("通讯录");
+  });
+
+  it("renders MemoryInspector with TA 眼里的你, category filters, source badges, edit/delete actions, and tombstone notice", () => {
+    const items: MemoryItem[] = [
+      {
+        id: "mem-1",
+        friend_id: "friend-tim",
+        category: "profile",
+        slot_key: "city",
+        content: "住在上海",
+        follow_up_after: "",
+        loop_status: "",
+        source: "auto",
+        user_edited: false,
+        created_at: "2026-12-29T09:00:00Z",
+        updated_at: "2026-12-29T09:00:00Z",
+      },
+      {
+        id: "mem-2",
+        friend_id: "friend-tim",
+        category: "interest",
+        slot_key: "hobby",
+        content: "喜欢周末骑行",
+        follow_up_after: "",
+        loop_status: "",
+        source: "user",
+        user_edited: true,
+        created_at: "2026-12-29T09:10:00Z",
+        updated_at: "2026-12-29T09:15:00Z",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <MemoryInspector
+        friendId="friend-tim"
+        friendName="Tim"
+        refreshTick={0}
+        initialItems={items}
+        initialTombstoneCount={2}
+      />,
+    );
+    expect(html).toContain("TA 眼里的你");
+    expect(html).toContain("基本情况");
+    expect(html).toContain("兴趣爱好");
+    expect(html).toContain("住在上海");
+    expect(html).toContain("自动记住");
+    expect(html).toContain("喜欢周末骑行");
+    expect(html).toContain("已修改");
+    expect(html).toContain("编辑");
+    expect(html).toContain("删除");
+    expect(html).toContain("已屏蔽 2 条你删除的记忆");
+  });
+
+  it("renders PenpalDossier with AI badge, locked status, schedule, and NO delete-friend or discover UI", () => {
+    const profile: PersonaProfile = {
+      id: "persona-tim",
+      nickname: "Tim",
+      avatar: "data:image/svg+xml,<svg/>",
+      bio: "喜欢老城步行",
+      interests: ["摄影"],
+      country: "Portugal",
+      city: "Lisbon",
+      occupation: "建筑师",
+      age: 27,
+      gender: "male",
+      language: "pt",
+      is_ai: true,
+      ai_label: "AI",
+      personality: "温和健谈",
+      timezone: "Europe/Lisbon",
+      post_count: 0,
+      posts: { items: [], next_cursor: "" },
+      friendship: null,
+      schedule: {
+        local_date: "2026-12-29",
+        timezone: "Europe/Lisbon",
+        current: {
+          kind: "work",
+          title: "整理设计图纸",
+          start_at: "2026-12-29T09:00:00Z",
+          end_at: "2026-12-29T12:00:00Z",
+        },
+        entries: [
+          {
+            kind: "work",
+            title: "整理设计图纸",
+            start_at: "2026-12-29T09:00:00Z",
+            end_at: "2026-12-29T12:00:00Z",
+            status: "current",
+          },
+        ],
+      },
+    };
+    const html = renderToStaticMarkup(
+      <PenpalDossier
+        friend={SAMPLE_FRIEND}
+        penpal={SAMPLE_LOCK}
+        theme="light"
+        onChangeTheme={() => undefined}
+        initialProfile={profile}
+      />,
+    );
+    expect(html).toContain("AI 外国笔友");
+    expect(html).toContain("已锁定 · 不可更换");
+    expect(html).toContain("TA 的今日日程");
+    expect(html).toContain("整理设计图纸");
+    expect(html).not.toContain("删除好友");
+    expect(html).not.toContain("发现");
+    expect(html).not.toContain("重新捏人");
+  });
+
+  it("renders ChatWorkspace with AI badge, prominent voice button, click-to-speak, wake button, and preserves text on TTS failure", () => {
+    const messages: ChatMessage[] = [
+      {
+        id: "sys-1",
+        friendId: "friend-tim",
+        from: "system",
+        kind: "system",
+        text: "对方是由 AI 生成的外国笔友",
+        time: "2026-12-29T10:00:00Z",
+      },
+      {
+        id: "msg-1",
+        friendId: "friend-tim",
+        from: "friend",
+        kind: "text",
+        text: "Bom dia! Como estás hoje?",
+        time: "2026-12-29T10:01:00Z",
+        speakState: "error",
+        speakError: "TTS 尚未配置，请稍后重试",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <ChatWorkspace
+        friend={SAMPLE_FRIEND}
+        theme="light"
+        onToggleTheme={() => undefined}
+        inspectorOpen={true}
+        onToggleInspector={() => undefined}
+        onTurnComplete={() => undefined}
+        onSaveExpression={async () => undefined}
+        initialMessages={messages}
+        initialSleepState={{ state: "waiting_sleep", next_wake_at: null, wake_until: null }}
+      />,
+    );
+    expect(html).toContain("AI");
+    expect(html).toContain("说语音");
+    expect(html).toContain("叫醒");
+    expect(html).toContain("Bom dia! Como estás hoje?");
+    expect(html).toContain("朗读");
+    expect(html).toContain("TTS 尚未配置，请稍后重试");
+    expect(html).toContain("重试");
+  });
+
+  it("renders ExpressionsPanel with saved items and filter tabs", () => {
+    const expressions: ExpressionItem[] = [
+      {
+        id: "exp-1",
+        original: "I very like coffee",
+        better: "I'm really into pour-over coffee",
+        why: "更地道的口语表达",
+        sourceFriendId: "friend-tim",
+        createdAt: "2026-12-29T10:00:00Z",
+        status: "learning",
+        mastery: 1,
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <ExpressionsPanel expressions={expressions} onChange={() => undefined} />,
+    );
+    expect(html).toContain("表达本");
+    expect(html).toContain("I&#x27;m really into pour-over coffee");
+    expect(html).toContain("标记掌握");
+  });
+});
+
+describe("Sonder v2 API streaming and on-demand TTS contracts", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("calls POST /api/v2/messages/{id}/speak on demand and reports tts_click latency without prefetch", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push({ url, method: init?.method, body: typeof init?.body === "string" ? init.body : undefined });
+      if (url.includes("/api/v2/messages/msg-42/speak")) {
+        return new Response(
+          JSON.stringify({
+            audio_url: "/api/v2/audio/msg-42.mp3",
+            cache_hit: false,
+            tts_ms: 120,
+            message: {
+              id: "msg-42",
+              friend_id: "friend-tim",
+              sender: "friend",
+              msg_type: "text",
+              transcript: "Olá!",
+              audio_url: "/api/v2/audio/msg-42.mp3",
+              created_at: "2026-12-29T10:00:00Z",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v3/client/latency")) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await speakMessageOnDemand("msg-42", "friend-tim");
+    expect(result.audioUrl).toBe("/api/v2/audio/msg-42.mp3");
+    expect(calls.some((c) => c.url.includes("/api/v2/messages/msg-42/speak") && c.method === "POST")).toBe(
+      true,
+    );
+    const latencyCall = calls.find((c) => c.url.includes("/api/v3/client/latency"));
+    expect(latencyCall).toBeTruthy();
+    expect(JSON.parse(latencyCall!.body!)).toMatchObject({
+      turn_ref: "msg-42",
+      channel: "tts_click",
+    });
+  });
+
+  it("streams NDJSON deltas from /api/v2/chat/{id}/text/stream and reports chat_text TTFT/total latency", async () => {
+    const encoder = new TextEncoder();
+    const ndjsonLines = [
+      JSON.stringify({
+        type: "user_message",
+        user_message: {
+          id: "u-1",
+          client_message_id: "cid-1",
+          friend_id: "friend-tim",
+          sender: "user",
+          msg_type: "text",
+          transcript: "Olá Tim!",
+          created_at: "2026-12-29T10:00:00Z",
+        },
+      }),
+      JSON.stringify({ type: "delta", text: "Olá! " }),
+      JSON.stringify({ type: "delta", text: "Tudo bem?" }),
+      JSON.stringify({
+        type: "done",
+        user_message: {
+          id: "u-1",
+          client_message_id: "cid-1",
+          friend_id: "friend-tim",
+          sender: "user",
+          msg_type: "text",
+          transcript: "Olá Tim!",
+          created_at: "2026-12-29T10:00:00Z",
+        },
+        friend_messages: [
+          {
+            id: "f-1",
+            friend_id: "friend-tim",
+            sender: "friend",
+            msg_type: "text",
+            transcript: "Olá! Tudo bem?",
+            created_at: "2026-12-29T10:00:01Z",
+          },
+        ],
+      }),
+    ].join("\n") + "\n";
+
+    let latencyPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v2/chat/friend-tim/text/stream")) {
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(ndjsonLines));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      if (url.includes("/api/v3/client/latency")) {
+        latencyPayload = JSON.parse(String(init?.body || "{}"));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const deltas: string[] = [];
+    const userMsgs: ChatMessage[] = [];
+    const res = await streamChatText("friend-tim", "Olá Tim!", "cid-1", {
+      onUserMessage: (m) => userMsgs.push(m),
+      onDelta: (d) => deltas.push(d),
+    });
+
+    expect(deltas.join("")).toBe("Olá! Tudo bem?");
+    expect(userMsgs).toHaveLength(1);
+    expect(res.messages).toHaveLength(2);
+    expect(res.ttftMs).toBeGreaterThanOrEqual(1);
+    expect(res.totalMs).toBeGreaterThanOrEqual(res.ttftMs);
+    expect(latencyPayload).toMatchObject({
+      turn_ref: "cid-1",
+      channel: "chat_text",
+    });
+  });
+});

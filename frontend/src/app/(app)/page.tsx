@@ -1,17 +1,15 @@
 "use client";
 
 /**
- * 首页入口：直接进微信风口语界面（w4）。
+ * 首页入口：Sonder v2 单一 AI 外国笔友工作台（取代旧版微信风 w4）。
  *
- * 注意：这里用 dynamic(ssr:false) 仅客户端挂载。
- * 原因：w4 的首屏依赖 window（localStorage 分栏宽度、innerWidth、matchMedia），
- * 静态导出的 SSR HTML 拿不到这些值 —— 之前就会出现 React #418 hydration 不一致，
- * 表现为首屏闪烁、分栏宽度偶尔卡在默认值、甚至局部不渲染。
+ * 使用 dynamic(ssr:false) 仅客户端挂载，确保静态导出与浏览器会话/主题状态一致。
+ * 旧版 w4 保留在 /w4 隔离观察，/admin 管理台不受影响。
  */
 
 import dynamic from "next/dynamic";
 
-const App = dynamic(() => import("@/w4/App").then((m) => m.App), {
+const App = dynamic(() => import("@/sonder-v2/App").then((m) => m.App), {
   ssr: false,
   loading: () => null,
 });

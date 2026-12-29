@@ -6,7 +6,7 @@ import { THEME_BOOTSTRAP_SCRIPT } from "../../theme/bootstrap";
 
 export const metadata: Metadata = {
   title: "Sonder · Every life is a world",
-  description: "Sonder：异步语音条的 AI 语伴。捏一个外国朋友，用语音条聊天，顺手把表达变地道。",
+  description: "Sonder：亲手捏出你的唯一一位 AI 外国笔友，在真实生活对话里把外语说出口。",
   applicationName: "Sonder",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
@@ -26,7 +26,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#f3f1fa",
+  themeColor: "#fbf9f5",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
