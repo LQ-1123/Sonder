@@ -2,9 +2,9 @@ export type VrmPresetId = "vita" | "male_casual" | "shino" | "victoria" | "custo
 export type VrmAccessoryId = "none" | "round_glasses" | "square_glasses" | "headphones";
 export type VrmMoodState = "idle" | "thinking" | "speaking" | "sleeping" | "woken" | "poked";
 export type DaylightPhase = "dawn" | "day" | "dusk" | "night";
+export type VrmStageMode = "desk" | "panorama" | "call" | "studio";
 
 export interface VrmAppearanceConfig {
-  renderMode: "3d" | "2d";
   presetId: VrmPresetId;
   hairTint: string;
   outfitTint: string;
@@ -154,7 +154,6 @@ export function defaultAppearanceForFriend(friend: {
     presetId = VRM_PRESETS[h % VRM_PRESETS.length].id;
   }
   return {
-    renderMode: "3d",
     presetId,
     hairTint: "",
     outfitTint: "",

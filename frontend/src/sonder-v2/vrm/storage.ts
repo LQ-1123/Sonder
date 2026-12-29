@@ -36,7 +36,6 @@ export function loadAppearance(
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<VrmAppearanceConfig>;
     return {
-      renderMode: parsed.renderMode === "2d" ? "2d" : "3d",
       presetId:
         typeof parsed.presetId === "string" && VALID_PRESETS.has(parsed.presetId)
           ? (parsed.presetId as VrmPresetId)

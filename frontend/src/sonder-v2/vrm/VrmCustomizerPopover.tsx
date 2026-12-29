@@ -16,7 +16,7 @@ interface VrmCustomizerProps {
   storageKey: string;
   appearance: VrmAppearanceConfig;
   onChange: (next: VrmAppearanceConfig) => void;
-  /** Render inline inside PenpalStudio or as a floating popover inside LivingWindowPane */
+  /** Render inline inside PenpalStudio or as a floating popover over the 3D panoramic stage */
   mode?: "popover" | "inline";
   onClose?: () => void;
 }
@@ -48,7 +48,6 @@ export function VrmCustomizer({
       await saveCustomVrmBlob(storageKey, buf);
       onChange({
         ...appearance,
-        renderMode: "3d",
         presetId: "custom",
         customFileName: file.name,
       });
@@ -72,13 +71,13 @@ export function VrmCustomizer({
     <div
       className={mode === "popover" ? "sv2-customizer-popover sv2-settle" : "sv2-customizer-inline"}
       role={mode === "popover" ? "dialog" : undefined}
-      aria-label="笔友形象定制"
+      aria-label="笔友 3D 形象定制"
     >
       {mode === "popover" ? (
         <div className="sv2-customizer-head">
           <div>
-            <strong>形象与外观</strong>
-            <span>实时生效，仅调整视觉呈现</span>
+            <strong>3D 形象与换装</strong>
+            <span>实时更新全景形象与 3D 肖像</span>
           </div>
           {onClose ? (
             <button
@@ -93,30 +92,9 @@ export function VrmCustomizer({
         </div>
       ) : null}
 
-      {/* 3D / 2D power-saving toggle */}
+      {/* Base 3D VRM Presets */}
       <div className="sv2-customizer-group">
-        <div className="sv2-customizer-label">显示模式</div>
-        <div className="sv2-segmented" role="group" aria-label="渲染模式切换">
-          <button
-            type="button"
-            className={appearance.renderMode === "3d" ? "is-active" : ""}
-            onClick={() => patch({ renderMode: "3d" })}
-          >
-            3D 活态窗景
-          </button>
-          <button
-            type="button"
-            className={appearance.renderMode === "2d" ? "is-active" : ""}
-            onClick={() => patch({ renderMode: "2d" })}
-          >
-            2D 省电模式
-          </button>
-        </div>
-      </div>
-
-      {/* Base VRM Presets */}
-      <div className="sv2-customizer-group">
-        <div className="sv2-customizer-label">基础形象</div>
+        <div className="sv2-customizer-label">基础 3D 形象</div>
         <div className="sv2-preset-grid">
           {VRM_PRESETS.map((preset) => {
             const active = appearance.presetId === preset.id;
@@ -125,7 +103,7 @@ export function VrmCustomizer({
                 key={preset.id}
                 type="button"
                 className={`sv2-preset-pill ${active ? "is-active" : ""}`}
-                onClick={() => patch({ presetId: preset.id, renderMode: "3d" })}
+                onClick={() => patch({ presetId: preset.id })}
               >
                 <span
                   className="sv2-preset-dot"
@@ -185,7 +163,7 @@ export function VrmCustomizer({
       {/* Procedural 3D Accessories */}
       <div className="sv2-customizer-group">
         <div className="sv2-customizer-label">
-          <Glasses size={12} aria-hidden /> 随身配饰
+          <Glasses size={12} aria-hidden /> 3D 随身配饰
         </div>
         <div className="sv2-chips">
           {ACCESSORY_OPTIONS.map((opt) => (
@@ -203,7 +181,7 @@ export function VrmCustomizer({
 
       {/* Custom local .vrm file import */}
       <div className="sv2-customizer-group">
-        <div className="sv2-customizer-label">自定义 VRM 模型（本地）</div>
+        <div className="sv2-customizer-label">导入自定义 .vrm 模型</div>
         <input
           ref={fileRef}
           type="file"

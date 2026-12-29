@@ -1,18 +1,12 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDown, ChevronUp, Cpu, Mic, MicOff, PhoneOff, Volume2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Mic, MicOff, PhoneOff, Volume2 } from "lucide-react";
 
 import { callSession, type CallPhase } from "../w4/v3/callSession";
 import type { PenpalFriend } from "./types";
 import { vrmSpeechBus } from "./vrm/audioLipSync";
-import {
-  defaultAppearanceForFriend,
-  resolveDaylightPhase,
-  type VrmAppearanceConfig,
-  type VrmMoodState,
-} from "./vrm/types";
-import { VrmCanvas } from "./vrm/VrmCanvas";
+import { VrmPortraitBadge } from "./vrm/portraitStore";
 
 const PHASE_LABEL: Record<CallPhase, string> = {
   idle: "",
@@ -34,22 +28,17 @@ function useCallSnapshot() {
 
 interface CallOverlayV2Props {
   friend: PenpalFriend | null;
-  appearance?: VrmAppearanceConfig;
-  onChangeAppearance?: (next: VrmAppearanceConfig) => void;
-  isSleeping?: boolean;
+  onSimSpeakingChange?: (active: boolean) => void;
 }
 
-export function CallOverlayV2({
-  friend,
-  appearance,
-  onChangeAppearance,
-  isSleeping = false,
-}: CallOverlayV2Props) {
+/**
+ * Translucent, click-through Voice Call HUD layered directly over the single
+ * shared 3D Panoramic VRM stage (which smoothly glides into close-up face-to-face mode).
+ */
+export function CallOverlayV2({ friend, onSimSpeakingChange }: CallOverlayV2Props) {
   const call = useCallSnapshot();
   const captionsRef = useRef<HTMLDivElement>(null);
-  const [poked, setPoked] = useState(false);
   const [simSpeaking, setSimSpeaking] = useState(false);
-  const pokeTimerRef = useRef<number | null>(null);
 
   const captionCount = call?.captions.length ?? 0;
   useEffect(() => {
@@ -58,46 +47,22 @@ export function CallOverlayV2({
   }, [captionCount]);
 
   useEffect(() => {
+    if (!call) setSimSpeaking(false);
+  }, [call]);
+
+  useEffect(() => {
     vrmSpeechBus.setSimulatedSpeaking(simSpeaking);
+    onSimSpeakingChange?.(simSpeaking);
     return () => {
       vrmSpeechBus.setSimulatedSpeaking(false);
-      if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current);
+      onSimSpeakingChange?.(false);
     };
-  }, [simSpeaking]);
+  }, [simSpeaking, onSimSpeakingChange]);
 
   if (!call) return null;
 
-  const resolvedAppearance =
-    appearance ??
-    defaultAppearanceForFriend({
-      id: friend?.id || call.friendId || "call-peer",
-      gender: friend?.gender,
-    });
-
-  const daylightInfo = resolveDaylightPhase(friend?.timezone, isSleeping);
   const isPreview = call.callId === "preview-call";
-
-  const callMood: VrmMoodState =
-    simSpeaking || call.phase === "speaking"
-      ? "speaking"
-      : poked
-        ? "poked"
-        : call.phase === "responding"
-          ? "thinking"
-          : "idle";
-
-  const handleToggleRenderMode = () => {
-    onChangeAppearance?.({
-      ...resolvedAppearance,
-      renderMode: resolvedAppearance.renderMode === "3d" ? "2d" : "3d",
-    });
-  };
-
-  const handlePoke = () => {
-    setPoked(true);
-    if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current);
-    pokeTimerRef.current = window.setTimeout(() => setPoked(false), 1800);
-  };
+  const storageKey = friend?.id || call.friendId || "call-peer";
 
   if (call.minimized) {
     return (
@@ -107,6 +72,7 @@ export function CallOverlayV2({
           className="sv2-btn sv2-btn-ghost sv2-btn-sm"
           onClick={() => callSession.expand()}
         >
+          <VrmPortraitBadge storageKey={storageKey} name={call.friendName} size={24} />
           <span className="sv2-rec-dot" aria-hidden />
           <span>{call.friendName}</span>
           <span className="sv2-ai-badge">AI</span>
@@ -128,7 +94,7 @@ export function CallOverlayV2({
 
   return (
     <section
-      className={`sv2-call-overlay sv2-sky-${daylightInfo.phase} sv2-settle`}
+      className="sv2-call-overlay sv2-settle"
       role="dialog"
       aria-modal="true"
       aria-label="语音通话"
@@ -155,7 +121,7 @@ export function CallOverlayV2({
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 64, justifyContent: "flex-end" }}>
           {isPreview ? (
             <button
               type="button"
@@ -166,54 +132,10 @@ export function CallOverlayV2({
               <span>{simSpeaking ? "停止口型" : "试口型"}</span>
             </button>
           ) : null}
-          {onChangeAppearance ? (
-            <button
-              type="button"
-              className="sv2-glass-btn"
-              onClick={handleToggleRenderMode}
-              aria-label="切换通话 3D/2D 视图"
-            >
-              <Cpu size={13} />
-              <span>{resolvedAppearance.renderMode === "3d" ? "3D" : "2D"}</span>
-            </button>
-          ) : null}
         </div>
       </header>
 
-      <main className="sv2-call-body">
-        <div className="sv2-call-stage">
-          {resolvedAppearance.renderMode === "3d" ? (
-            <VrmCanvas
-              appearance={resolvedAppearance}
-              storageKey={friend?.id || call.friendId || "call-peer"}
-              mood={callMood}
-              daylight={daylightInfo.phase}
-              variant="call"
-              fallbackAvatar={friend?.avatar || ""}
-              friendName={call.friendName}
-              onPoke={handlePoke}
-            />
-          ) : (
-            <div className="sv2-call-2d-stage">
-              <div
-                className={`sv2-window-2d-halo is-large ${
-                  callMood === "speaking" ? "is-speaking" : ""
-                }`}
-              >
-                {friend?.avatar ? (
-                  <img
-                    className="sv2-window-2d-avatar"
-                    src={friend.avatar}
-                    alt={call.friendName}
-                    width={136}
-                    height={136}
-                  />
-                ) : null}
-              </div>
-            </div>
-          )}
-        </div>
-
+      <div className="sv2-call-body">
         <div className="sv2-call-captions" ref={captionsRef} aria-live="polite">
           {call.captions.length === 0 ? (
             <p className="sv2-call-caption-empty">
@@ -228,7 +150,7 @@ export function CallOverlayV2({
             ))
           )}
         </div>
-      </main>
+      </div>
 
       <footer className="sv2-call-controls">
         <button

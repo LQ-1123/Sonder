@@ -15,6 +15,7 @@ import {
   type PenpalLockState,
   type ThemeMode,
 } from "./types";
+import { VrmPortraitBadge } from "./vrm/portraitStore";
 
 interface PenpalDossierProps {
   friend: PenpalFriend;
@@ -104,13 +105,7 @@ export function PenpalDossier({
   return (
     <section aria-label="笔友档案">
       <div className="sv2-dossier-head">
-        <img
-          className="sv2-avatar"
-          src={friend.avatar}
-          alt={friend.name}
-          width={52}
-          height={52}
-        />
+        <VrmPortraitBadge storageKey={friend.id} name={friend.name} size={54} />
         <div style={{ minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <strong

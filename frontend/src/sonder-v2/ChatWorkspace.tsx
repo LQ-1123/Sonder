@@ -9,7 +9,7 @@ import {
   Brain,
   ChevronDown,
   ChevronUp,
-  Cpu,
+  EyeOff,
   Image as ImageIcon,
   Languages,
   Mic,
@@ -19,6 +19,7 @@ import {
   Phone,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Sun,
@@ -52,13 +53,8 @@ import {
   type WorkbenchTab,
 } from "./types";
 import { vrmSpeechBus } from "./vrm/audioLipSync";
-import {
-  defaultAppearanceForFriend,
-  resolveDaylightPhase,
-  type VrmAppearanceConfig,
-  type VrmMoodState,
-} from "./vrm/types";
-import { VrmCanvas } from "./vrm/VrmCanvas";
+import { VrmPortraitBadge } from "./vrm/portraitStore";
+import { resolveDaylightPhase } from "./vrm/types";
 
 interface ChatWorkspaceProps {
   friend: PenpalFriend;
@@ -69,19 +65,17 @@ interface ChatWorkspaceProps {
   onOpenDrawerTab?: (tab: WorkbenchTab) => void;
   onTurnComplete: () => void;
   onSaveExpression: (better: string, original: string, why: string) => Promise<void>;
-  appearance?: VrmAppearanceConfig;
-  onChangeAppearance?: (next: VrmAppearanceConfig) => void;
-  vrmMood?: VrmMoodState;
   personaProfile?: PersonaProfile | null;
-  pokeCaption?: string;
-  onPoke?: () => void;
   onSleepStateChange?: (state: SleepState | null) => void;
   onSpeakingChange?: (speaking: boolean) => void;
   onThinkingChange?: (thinking: boolean) => void;
   onWoken?: () => void;
   externalWakeSignal?: number;
-  pauseMobileVrm?: boolean;
   hasNewMemory?: boolean;
+  onToggleCustomizer?: () => void;
+  onHideChat?: () => void;
+  mobileSheetMode?: "half" | "expanded" | "collapsed";
+  onChangeMobileSheetMode?: (mode: "half" | "expanded" | "collapsed") => void;
   /** Optional fixtures for deterministic SSR / unit tests */
   initialMessages?: ChatMessage[];
   initialSleepState?: SleepState | null;
@@ -158,19 +152,17 @@ export function ChatWorkspace({
   onOpenDrawerTab,
   onTurnComplete,
   onSaveExpression,
-  appearance,
-  onChangeAppearance,
-  vrmMood = "idle",
   personaProfile = null,
-  pokeCaption = "",
-  onPoke,
   onSleepStateChange,
   onSpeakingChange,
   onThinkingChange,
   onWoken,
   externalWakeSignal = 0,
-  pauseMobileVrm = false,
   hasNewMemory = false,
+  onToggleCustomizer,
+  onHideChat,
+  mobileSheetMode = "half",
+  onChangeMobileSheetMode,
   initialMessages,
   initialSleepState = null,
 }: ChatWorkspaceProps) {
@@ -179,7 +171,6 @@ export function ChatWorkspace({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasOlder, setHasOlder] = useState(false);
   const [threadError, setThreadError] = useState("");
-  const [mobilePeekOpen, setMobilePeekOpen] = useState(false);
 
   const [sleepState, setSleepState] = useState<SleepState | null>(initialSleepState);
   const [waking, setWaking] = useState(false);
@@ -729,28 +720,29 @@ export function ChatWorkspace({
     return rows;
   }, [messages]);
 
-  const resolvedAppearance =
-    appearance ?? defaultAppearanceForFriend({ id: friend.id, gender: friend.gender });
   const daylightInfo = resolveDaylightPhase(friend.timezone, isSleeping);
   const currentActivity = isSleeping
     ? "深夜睡眠中"
     : personaProfile?.schedule?.current?.title || friend.localActivity || daylightInfo.label;
+
+  const cycleMobileSheet = () => {
+    if (!onChangeMobileSheetMode) return;
+    if (mobileSheetMode === "half") onChangeMobileSheetMode("collapsed");
+    else if (mobileSheetMode === "collapsed") onChangeMobileSheetMode("expanded");
+    else onChangeMobileSheetMode("half");
+  };
 
   return (
     <section
       className={`sv2-chat ${isSleeping ? "is-sleeping-mode" : ""}`}
       aria-label={`与 ${friend.name} 的对话`}
     >
-      {/* Top minimal correspondence header */}
+      {/* Top minimal frosted correspondence header */}
       <header className="sv2-chat-header">
         <div className="sv2-chat-peer">
-          <img
-            className="sv2-avatar sv2-mobile-only"
-            src={friend.avatar}
-            alt={friend.name}
-            width={34}
-            height={34}
-          />
+          <span className="sv2-mobile-only">
+            <VrmPortraitBadge storageKey={friend.id} name={friend.name} size={32} />
+          </span>
           <div className="sv2-chat-peer-info">
             <div className="sv2-chat-peer-title">
               <span className="sv2-chat-peer-name">{friend.name}</span>
@@ -771,17 +763,36 @@ export function ChatWorkspace({
         </div>
 
         <div className="sv2-chat-header-actions">
-          <button
-            type="button"
-            className={`sv2-btn sv2-btn-secondary sv2-btn-sm sv2-mobile-only ${
-              mobilePeekOpen ? "is-peek-open" : ""
-            }`}
-            onClick={() => setMobilePeekOpen((prev) => !prev)}
-            aria-expanded={mobilePeekOpen}
-          >
-            <span>{mobilePeekOpen ? "收起窗景" : "看 TA"}</span>
-            {mobilePeekOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-          </button>
+          {onToggleCustomizer ? (
+            <button
+              type="button"
+              className="sv2-icon-btn sv2-mobile-only"
+              onClick={onToggleCustomizer}
+              aria-label="调整笔友 3D 外观"
+              title="换装"
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+          ) : null}
+
+          {onChangeMobileSheetMode ? (
+            <button
+              type="button"
+              className="sv2-btn sv2-btn-secondary sv2-btn-sm sv2-mobile-only"
+              onClick={cycleMobileSheet}
+              aria-label="调整聊天面板高度"
+            >
+              {mobileSheetMode === "collapsed" ? (
+                <>
+                  <ChevronUp size={13} /> 展开
+                </>
+              ) : (
+                <>
+                  <ChevronDown size={13} /> {mobileSheetMode === "expanded" ? "半屏" : "全景"}
+                </>
+              )}
+            </button>
+          ) : null}
 
           {isSleeping ? (
             <button
@@ -815,6 +826,18 @@ export function ChatWorkspace({
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
           </button>
 
+          {onHideChat ? (
+            <button
+              type="button"
+              className="sv2-icon-btn sv2-desktop-only"
+              onClick={onHideChat}
+              aria-label="隐藏对话看 3D 全景"
+              title="隐藏对话看 3D 全景"
+            >
+              <EyeOff size={16} />
+            </button>
+          ) : null}
+
           <button
             type="button"
             className="sv2-icon-btn sv2-desktop-only"
@@ -833,66 +856,6 @@ export function ChatWorkspace({
           </button>
         </div>
       </header>
-
-      {/* Mobile collapsible Living Window Peek (<1024px) */}
-      {mobilePeekOpen ? (
-        <div
-          className={`sv2-mobile-peek sv2-sky-${daylightInfo.phase} ${
-            isSleeping ? "is-sleeping" : ""
-          } sv2-settle`}
-        >
-          <div className="sv2-mobile-peek-stage">
-            {resolvedAppearance.renderMode === "3d" ? (
-              <VrmCanvas
-                appearance={resolvedAppearance}
-                storageKey={friend.id}
-                mood={vrmMood}
-                daylight={daylightInfo.phase}
-                paused={pauseMobileVrm}
-                variant="window"
-                fallbackAvatar={friend.avatar}
-                friendName={friend.name}
-                onPoke={onPoke}
-              />
-            ) : (
-              <div className="sv2-window-2d-stage" onClick={onPoke}>
-                <div className="sv2-window-2d-halo">
-                  <img
-                    className="sv2-window-2d-avatar"
-                    src={friend.avatar}
-                    alt={friend.name}
-                    width={84}
-                    height={84}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-          <div className="sv2-mobile-peek-meta">
-            <div>
-              <div className="sv2-mobile-peek-clock">
-                {localClock || "--:--"} · {daylightInfo.label}
-              </div>
-              <div className="sv2-mobile-peek-act">{pokeCaption || currentActivity}</div>
-            </div>
-            {onChangeAppearance ? (
-              <button
-                type="button"
-                className="sv2-glass-btn"
-                onClick={() =>
-                  onChangeAppearance({
-                    ...resolvedAppearance,
-                    renderMode: resolvedAppearance.renderMode === "3d" ? "2d" : "3d",
-                  })
-                }
-              >
-                <Cpu size={12} />
-                <span>{resolvedAppearance.renderMode === "3d" ? "3D" : "2D"}</span>
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
 
       {/* Correspondence message stream */}
       <div className="sv2-chat-stream" ref={streamElRef}>

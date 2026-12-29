@@ -709,53 +709,238 @@
   gap: 10px;
 }
 
-/* =============================================================== WORKBENCH */
+/* ======================================================= FULL-VIEWPORT 3D */
 
-.sv2-workbench {
+.sv2-stage-shell {
   position: relative;
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: 356px minmax(0, 1fr);
-  background: var(--sv2-bg);
+  width: 100%;
+  height: 100%;
   overflow: hidden;
-}
-
-@media (min-width: 1380px) {
-  .sv2-workbench {
-    grid-template-columns: 384px minmax(0, 1fr);
-  }
-}
-
-.sv2-presence-slot {
-  min-width: 0;
-  min-height: 0;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--sv2-line);
-  background: var(--sv2-surface);
 }
 
-.sv2-chat-slot {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
+.sv2-pano-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background: #171a26;
+}
+
+.sv2-pano-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 42% at 14% 12%, rgba(14, 15, 22, 0.42), transparent 72%),
+    radial-gradient(64% 38% at 18% 96%, rgba(14, 15, 22, 0.46), transparent 74%);
+  z-index: 2;
 }
 
 .sv2-mobile-only {
   display: none !important;
 }
 
-/* =================================================== LIVING PRESENCE PANE */
+/* 3D Headshot Portrait Badge & Typographic Monogram (zero 2D cartoon avatars) */
+.sv2-portrait-badge {
+  display: inline-block;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid var(--sv2-line-strong);
+  background: var(--sv2-surface-subtle);
+  flex-shrink: 0;
+}
 
-.sv2-presence-pane {
-  flex: 1;
-  min-height: 0;
+.sv2-portrait-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: linear-gradient(145deg, var(--sv2-accent), #6b4c42);
+  color: #ffffff;
+  font-family: var(--sv2-font-serif);
+  font-weight: 600;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+/* ========================================================= PANORAMIC HUD */
+
+.sv2-pano-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+}
+
+.sv2-hud-top {
+  position: absolute;
+  top: 20px;
+  left: 22px;
+  max-width: 340px;
+  pointer-events: auto;
+  color: #ffffff;
+}
+
+.sv2-hud-identity {
   display: flex;
   flex-direction: column;
-  background: var(--sv2-surface);
+  gap: 4px;
 }
+
+.sv2-hud-lang-chip {
+  padding: 1px 7px;
+  border-radius: var(--sv2-radius-pill);
+  background: rgba(18, 17, 22, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(8px);
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.sv2-hud-clock-line {
+  margin-top: 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.sv2-hud-next-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.78);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+.sv2-hud-dock {
+  position: absolute;
+  left: 20px;
+  bottom: 18px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-width: calc(100vw - min(590px, 49vw));
+  pointer-events: auto;
+}
+
+.sv2-glass-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: var(--sv2-radius-pill);
+  background: rgba(18, 18, 24, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(14px);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.sv2-glass-dock-btn:hover {
+  background: rgba(18, 18, 24, 0.72);
+  border-color: rgba(255, 255, 255, 0.38);
+  transform: translateY(-1px);
+}
+
+.sv2-glass-dock-btn.is-active {
+  background: rgba(184, 82, 51, 0.92);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.sv2-glass-count {
+  font-style: normal;
+  font-family: var(--sv2-font-mono);
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: var(--sv2-radius-pill);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.sv2-hud-customizer-wrap {
+  position: absolute;
+  left: 20px;
+  bottom: 64px;
+  width: min(332px, calc(100vw - 32px));
+  max-height: calc(100dvh - 150px);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.sv2-hud-customizer-wrap .sv2-customizer-popover {
+  position: static;
+  max-height: calc(100dvh - 150px);
+}
+
+.sv2-sleep-zzz.is-pano {
+  top: 24%;
+  left: 34%;
+  right: auto;
+}
+
+.sv2-mobile-orbit-reset {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  pointer-events: auto;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.sv2-vrm-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  border-top-color: #ffffff;
+  animation: sv2-spin 850ms linear infinite;
+}
+
+@keyframes sv2-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ======================================== FLOATING FROSTED CHAT OVERLAY */
+
+.sv2-chat-float {
+  position: relative;
+  z-index: 16;
+  width: min(560px, 46vw);
+  height: calc(100dvh - 28px);
+  margin: 14px 14px 14px auto;
+  border-radius: 22px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: rgba(251, 249, 245, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(22px) saturate(1.25);
+  box-shadow: 0 22px 54px rgba(14, 13, 18, 0.24);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+}
+
+:root[data-theme="dark"] .sv2-chat-float {
+  background: rgba(20, 19, 17, 0.82);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+}
+
+.sv2-chat-float.is-desktop-hidden {
+  transform: translateX(calc(100% + 28px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* =================================================== SHARED WINDOW ATOMS */
 
 .sv2-living-window {
   position: relative;
@@ -1500,11 +1685,11 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--sv2-bg);
+  background: transparent;
 }
 
 .sv2-chat.is-sleeping-mode .sv2-composer-wrap {
-  background: color-mix(in srgb, var(--sv2-bg) 88%, var(--sv2-sleep) 12%);
+  background: color-mix(in srgb, var(--sv2-bg) 76%, var(--sv2-sleep) 24%);
 }
 
 .sv2-header-lang-pill {
@@ -1518,14 +1703,14 @@
 
 .sv2-chat-header {
   height: 58px;
-  padding: 0 20px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--sv2-line);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
-  background: var(--sv2-bg);
+  background: transparent;
 }
 
 .sv2-chat-peer {
@@ -1869,9 +2054,13 @@
 /* Composer (F9 prominent voice input, safe at 320px+) */
 .sv2-composer-wrap {
   border-top: 1px solid var(--sv2-line);
-  background: var(--sv2-bg);
+  background: rgba(251, 249, 245, 0.56);
   padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
   flex-shrink: 0;
+}
+
+:root[data-theme="dark"] .sv2-composer-wrap {
+  background: rgba(20, 19, 17, 0.5);
 }
 
 .sv2-composer-inner {
@@ -1919,6 +2108,13 @@
   resize: none;
   line-height: 1.45;
   font-size: 14.5px;
+  overflow-y: auto;
+}
+
+.sv2-composer-input:placeholder-shown {
+  overflow-y: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .sv2-send-btn {
@@ -2321,13 +2517,14 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  pointer-events: none;
 }
 
 .sv2-call-scrim-top {
   position: absolute;
   inset: 0 0 auto 0;
   height: 120px;
-  background: linear-gradient(180deg, rgba(14, 13, 18, 0.6) 0%, transparent 100%);
+  background: linear-gradient(180deg, rgba(14, 13, 18, 0.56) 0%, transparent 100%);
   pointer-events: none;
   z-index: 2;
 }
@@ -2335,8 +2532,8 @@
 .sv2-call-scrim-bottom {
   position: absolute;
   inset: auto 0 0 0;
-  height: 290px;
-  background: linear-gradient(0deg, rgba(12, 12, 16, 0.82) 0%, rgba(12, 12, 16, 0.34) 55%, transparent 100%);
+  height: 280px;
+  background: linear-gradient(0deg, rgba(12, 12, 16, 0.78) 0%, rgba(12, 12, 16, 0.28) 56%, transparent 100%);
   pointer-events: none;
   z-index: 2;
 }
@@ -2350,6 +2547,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  pointer-events: auto;
 }
 
 .sv2-call-title-block {
@@ -2370,11 +2568,12 @@
   font-size: 19px;
   font-weight: 600;
   color: #ffffff;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.35);
 }
 
 .sv2-call-phase-sub {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.82);
+  color: rgba(255, 255, 255, 0.84);
 }
 
 .sv2-call-body {
@@ -2387,21 +2586,7 @@
   align-items: center;
   justify-content: flex-end;
   padding: 0 18px 8px;
-}
-
-.sv2-call-stage {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-}
-
-.sv2-call-2d-stage {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding-bottom: 110px;
+  pointer-events: none;
 }
 
 .sv2-call-captions {
@@ -2412,12 +2597,13 @@
   overflow-y: auto;
   padding: 12px 16px;
   border-radius: var(--sv2-radius-md);
-  background: rgba(16, 15, 20, 0.44);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(12px);
+  background: rgba(16, 15, 20, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(14px);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  pointer-events: auto;
 }
 
 .sv2-call-caption-empty {
@@ -2447,6 +2633,7 @@
   align-items: center;
   justify-content: center;
   gap: 16px;
+  pointer-events: auto;
 }
 
 .sv2-call-ctrl-btn {
@@ -2525,22 +2712,74 @@
     position: static;
   }
 
-  .sv2-presence-slot {
-    display: none !important;
-  }
-
   .sv2-mobile-only {
     display: inline-flex !important;
   }
 
-  .sv2-workbench {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
+  .sv2-hud-top {
+    top: 10px;
+    left: 12px;
+    max-width: 170px;
+    padding: 6px 10px;
+    border-radius: 14px;
+    background: rgba(16, 16, 22, 0.34);
+    backdrop-filter: blur(10px);
   }
 
-  .sv2-chat-slot {
-    grid-column: 1;
-    grid-row: 1;
+  .sv2-hud-top .sv2-window-name-row,
+  .sv2-hud-top .sv2-window-city,
+  .sv2-hud-top .sv2-hud-next-slot {
+    display: none;
+  }
+
+  .sv2-hud-top .sv2-hud-clock-line {
+    margin-top: 0;
+  }
+
+  .sv2-hud-top .sv2-window-clock {
+    font-size: 19px;
+  }
+
+  .sv2-hud-customizer-wrap {
+    left: 12px;
+    right: 12px;
+    bottom: 66px;
+    width: auto;
+    max-height: 68dvh;
+    z-index: 32;
+  }
+
+  .sv2-chat-float {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    margin: 0;
+    border-radius: 20px;
+    height: 52dvh;
+    z-index: 20;
+    transition: height 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .sv2-chat-float.is-mobile-expanded {
+    height: calc(100dvh - 82px - env(safe-area-inset-bottom, 0px));
+  }
+
+  .sv2-chat-float.is-mobile-collapsed {
+    height: 58px;
+  }
+
+  .sv2-chat-float.is-mobile-collapsed .sv2-chat-stream,
+  .sv2-chat-float.is-mobile-collapsed .sv2-composer-wrap,
+  .sv2-chat-float.is-mobile-collapsed .sv2-sleep-banner {
+    display: none;
+  }
+
+  .sv2-chat-float.is-desktop-hidden {
+    transform: none;
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .sv2-drawer-backdrop {
@@ -2548,10 +2787,13 @@
   }
 
   .sv2-drawer {
-    position: static;
-    grid-column: 1;
-    grid-row: 1;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: calc(54px + env(safe-area-inset-bottom, 0px));
     width: 100%;
+    z-index: 30;
     border-left: none;
     box-shadow: none;
     animation: none;
@@ -2566,14 +2808,22 @@
   }
 
   .sv2-mobile-nav {
-    grid-column: 1;
-    grid-row: 2;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 35;
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     border-top: 1px solid var(--sv2-line);
-    background: var(--sv2-surface-elevated);
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(18px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     flex-shrink: 0;
+  }
+
+  :root[data-theme="dark"] .sv2-mobile-nav {
+    background: rgba(24, 22, 20, 0.92);
   }
 
   .sv2-mobile-nav button {

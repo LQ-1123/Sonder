@@ -3,7 +3,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Lock, Moon, Sun } from "lucide-react";
 
-import { resolveAvatar } from "../w4/avatar";
 import type {
   PenpalApiError,
   PenpalDraftPayload,
@@ -12,6 +11,7 @@ import type {
 } from "../w4/v3/clientApi";
 import { penpalStudioApi } from "./api";
 import { formatLocalClock, type ThemeMode } from "./types";
+import { promoteDraftPortrait, VrmPortraitBadge } from "./vrm/portraitStore";
 import { loadAppearance, promoteDraftAppearance, saveAppearance } from "./vrm/storage";
 import {
   resolveDaylightPhase,
@@ -171,17 +171,6 @@ export function PenpalStudio({
     [options, draft.language],
   );
 
-  const liveAvatar = useMemo(
-    () =>
-      resolveAvatar({
-        id: `preview-${draft.nickname || "penpal"}-${draft.city || "world"}`,
-        name: draft.nickname || "Penpal",
-        gender: draft.gender || "",
-        country: draft.country || "",
-      }),
-    [draft.nickname, draft.city, draft.country, draft.gender],
-  );
-
   const handlePreview = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setErrorMsg("");
@@ -260,6 +249,7 @@ export function PenpalStudio({
       saveAppearance("draft", appearance);
       if (createdRes?.penpal?.friend_id) {
         await promoteDraftAppearance(createdRes.penpal.friend_id);
+        promoteDraftPortrait(createdRes.penpal.friend_id);
       }
       setConfirmOpen(false);
       await onCreated();
@@ -686,29 +676,14 @@ export function PenpalStudio({
                   </span>
                 </div>
                 <div className="sv2-studio-window-stage">
-                  {appearance.renderMode === "3d" ? (
-                    <VrmCanvas
-                      appearance={appearance}
-                      storageKey="draft"
-                      mood="idle"
-                      daylight={resolveDaylightPhase(draft.timezone || undefined).phase}
-                      variant="studio"
-                      fallbackAvatar={liveAvatar}
-                      friendName={draft.nickname.trim() || "笔友"}
-                    />
-                  ) : (
-                    <div className="sv2-window-2d-stage">
-                      <div className="sv2-window-2d-halo">
-                        <img
-                          className="sv2-window-2d-avatar"
-                          src={liveAvatar}
-                          alt={draft.nickname || "笔友预览头像"}
-                          width={96}
-                          height={96}
-                        />
-                      </div>
-                    </div>
-                  )}
+                  <VrmCanvas
+                    appearance={appearance}
+                    storageKey="draft"
+                    mood="idle"
+                    daylight={resolveDaylightPhase(draft.timezone || undefined).phase}
+                    stageMode="studio"
+                    friendName={draft.nickname.trim() || "笔友"}
+                  />
                 </div>
                 <div className="sv2-studio-window-bottom">
                   <div className="sv2-window-name">
@@ -779,19 +754,10 @@ export function PenpalStudio({
             {previewData ? (
               <div className="sv2-passport" style={{ position: "static", marginBottom: 20 }}>
                 <div className="sv2-passport-head">
-                  <img
-                    className="sv2-avatar"
-                    src={resolveAvatar({
-                      id: previewData.avatar_seed || previewData.nickname,
-                      name: previewData.nickname,
-                      gender: previewData.gender,
-                      country: previewData.country,
-                      avatar_seed: previewData.avatar_seed,
-                      avatar_style: previewData.avatar_style,
-                    })}
-                    alt={previewData.nickname}
-                    width={62}
-                    height={62}
+                  <VrmPortraitBadge
+                    storageKey="draft"
+                    name={previewData.nickname}
+                    size={62}
                   />
                   <div>
                     <div className="sv2-passport-name">

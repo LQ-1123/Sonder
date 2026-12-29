@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CallOverlayV2 } from "./CallOverlayV2";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ExpressionsPanel } from "./ExpressionsPanel";
-import { LivingWindowPane } from "./LivingWindowPane";
 import { MemoryInspector } from "./MemoryInspector";
+import { PanoramicHud } from "./PanoramicHud";
 import { PenpalDossier } from "./PenpalDossier";
 import { PenpalStudio } from "./PenpalStudio";
 import { speakMessageOnDemand, streamChatText, wakePenpal } from "./api";
@@ -316,13 +316,12 @@ describe("Sonder v2 UI views", () => {
     expect(VRM_PRESETS.every((p) => p.url.startsWith("/vrm/") && p.url.endsWith(".vrm"))).toBe(true);
   });
 
-  it("renders LivingWindowPane in SSR safely with AI badge, 3D/2D switch, customizer, drawer rows, and wake CTA when sleeping", () => {
+  it("renders PanoramicHud in SSR safely with AI badge, 3D customizer, drawer dock, wake CTA, and ZERO 2D toggle", () => {
     const html = renderToStaticMarkup(
-      <LivingWindowPane
+      <PanoramicHud
         friend={SAMPLE_FRIEND}
         appearance={defaultAppearanceForFriend(SAMPLE_FRIEND)}
         onChangeAppearance={() => undefined}
-        mood="sleeping"
         sleepState={{ state: "waiting_sleep", next_wake_at: null, wake_until: null }}
         personaProfile={null}
         memoryCount={4}
@@ -331,35 +330,35 @@ describe("Sonder v2 UI views", () => {
         practiceSummary={null}
         activeDrawer={null}
         onOpenDrawer={() => undefined}
-        onPoke={() => undefined}
+        chatHidden={false}
+        onToggleChatHidden={() => undefined}
+        customizerOpen={false}
+        onToggleCustomizer={() => undefined}
+        isOrbitOffCenter={false}
+        onResetOrbit={() => undefined}
         onWake={() => undefined}
       />,
     );
     expect(html).toContain("Tim");
     expect(html).toContain("AI");
-    expect(html).toContain("3D");
     expect(html).toContain("换装");
     expect(html).toContain("轻敲叫醒");
     expect(html).toContain("TA 眼里的你");
     expect(html).toContain("表达本");
     expect(html).toContain("笔友档案");
     expect(html).toContain("有新记忆");
+    expect(html).not.toContain("2D 省电");
   });
 
-  it("renders CallOverlayV2 cleanly in active preview mode", async () => {
+  it("renders CallOverlayV2 cleanly in active preview mode without 2D fallback toggle", async () => {
     vi.stubGlobal("window", globalThis);
     callSession.startPreview({ id: "friend-tim", name: "Tim" }, "speaking");
-    const html = renderToStaticMarkup(
-      <CallOverlayV2
-        friend={SAMPLE_FRIEND}
-        appearance={defaultAppearanceForFriend(SAMPLE_FRIEND)}
-        onChangeAppearance={() => undefined}
-      />,
-    );
+    const html = renderToStaticMarkup(<CallOverlayV2 friend={SAMPLE_FRIEND} />);
     expect(html).toContain("Tim");
     expect(html).toContain("AI");
     expect(html).toContain("挂断");
     expect(html).toContain("试口型");
+    expect(html).not.toContain("2D");
     await callSession.end();
   });
 });

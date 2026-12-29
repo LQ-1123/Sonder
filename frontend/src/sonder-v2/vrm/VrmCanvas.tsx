@@ -6,12 +6,15 @@ import type { VRM } from "@pixiv/three-vrm";
 
 import { buildAccessoryGroup, disposeObject3D, type HeadMetrics } from "./accessories";
 import { vrmSpeechBus } from "./audioLipSync";
+import { setVrmPortrait } from "./portraitStore";
+import { buildPanoramicRoom, type PanoramicRoomHandle } from "./roomScene";
 import { loadCustomVrmBlob } from "./storage";
 import {
   resolvePresetUrl,
   type DaylightPhase,
   type VrmAppearanceConfig,
   type VrmMoodState,
+  type VrmStageMode,
 } from "./types";
 
 interface VrmCanvasProps {
@@ -19,12 +22,12 @@ interface VrmCanvasProps {
   storageKey: string;
   mood: VrmMoodState;
   daylight: DaylightPhase;
+  stageMode: VrmStageMode;
   paused?: boolean;
-  variant: "window" | "studio" | "call";
-  fallbackAvatar: string;
   friendName: string;
   onPoke?: () => void;
-  onFallback2D?: (reason: string) => void;
+  onOrbitChange?: (isOffCenter: boolean) => void;
+  resetOrbitSignal?: number;
 }
 
 interface OriginalMaterialSnapshot {
@@ -91,7 +94,6 @@ function applyMaterialTints(
     const mat = snap.material as THREE_TYPE.Material & {
       color?: THREE_TYPE.Color;
       shadeColorFactor?: THREE_TYPE.Color;
-      uniforms?: Record<string, { value?: unknown }>;
     };
     const tint = snap.category === "hair" ? hairCol : outfitCol;
     const blend = snap.category === "hair" ? 0.62 : 0.56;
@@ -116,7 +118,6 @@ function applyMaterialTints(
 }
 
 function configureLightingForDaylight(
-  THREE: typeof THREE_TYPE,
   lights: {
     hemi: THREE_TYPE.HemisphereLight;
     key: THREE_TYPE.DirectionalLight;
@@ -124,10 +125,11 @@ function configureLightingForDaylight(
   },
   daylight: DaylightPhase,
   isSleeping: boolean,
+  isWoken: boolean,
 ): void {
   if (daylight === "dawn") {
     lights.hemi.color.setHex(0xffe7d6);
-    lights.hemi.groundColor.setHex(0x8c7b88);
+    lights.hemi.groundColor.setHex(0x7a6a78);
     lights.hemi.intensity = 1.05;
     lights.key.color.setHex(0xffd7b5);
     lights.key.intensity = 1.45;
@@ -135,22 +137,21 @@ function configureLightingForDaylight(
     lights.rim.intensity = 0.6;
   } else if (daylight === "dusk") {
     lights.hemi.color.setHex(0xffd8b8);
-    lights.hemi.groundColor.setHex(0x52445a);
+    lights.hemi.groundColor.setHex(0x4a3d52);
     lights.hemi.intensity = 0.92;
     lights.key.color.setHex(0xffb882);
-    lights.key.intensity = 1.5;
+    lights.key.intensity = 1.45;
     lights.rim.color.setHex(0x9a8ab8);
-    lights.rim.intensity = 0.7;
+    lights.rim.intensity = 0.72;
   } else if (daylight === "night") {
     lights.hemi.color.setHex(0x7c8db8);
-    lights.hemi.groundColor.setHex(0x241f2a);
-    lights.hemi.intensity = isSleeping ? 0.48 : 0.72;
+    lights.hemi.groundColor.setHex(0x211c28);
+    lights.hemi.intensity = isWoken ? 0.78 : isSleeping ? 0.48 : 0.68;
     lights.key.color.setHex(0xffd3a3);
-    lights.key.intensity = isSleeping ? 0.62 : 1.15;
+    lights.key.intensity = isWoken ? 1.25 : isSleeping ? 0.65 : 1.08;
     lights.rim.color.setHex(0x6e85c2);
     lights.rim.intensity = isSleeping ? 0.35 : 0.65;
   } else {
-    // day
     lights.hemi.color.setHex(0xf9f6f0);
     lights.hemi.groundColor.setHex(0x9c8f80);
     lights.hemi.intensity = 1.12;
@@ -166,31 +167,50 @@ export function VrmCanvas({
   storageKey,
   mood,
   daylight,
+  stageMode,
   paused = false,
-  variant,
-  fallbackAvatar,
   friendName,
   onPoke,
-  onFallback2D,
+  onOrbitChange,
+  resetOrbitSignal = 0,
 }: VrmCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "fallback">("loading");
-  const [fallbackReason, setFallbackReason] = useState("");
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [errorDetail, setErrorDetail] = useState("");
 
   // Live reactive refs read inside rAF without rebuilding renderer/model
   const moodRef = useRef<VrmMoodState>(mood);
   const daylightRef = useRef<DaylightPhase>(daylight);
+  const stageModeRef = useRef<VrmStageMode>(stageMode);
   const pausedRef = useRef<boolean>(paused);
   const appearanceRef = useRef<VrmAppearanceConfig>(appearance);
+  const storageKeyRef = useRef<string>(storageKey);
   const pointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const pokeImpulseRef = useRef<number>(0);
 
+  // Interactive camera orbit & zoom targets
+  const orbitTargetRef = useRef<{ yaw: number; pitch: number; zoom: number }>({
+    yaw: 0,
+    pitch: 0,
+    zoom: 0,
+  });
+  const dragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    movedPx: number;
+  }>({ active: false, startX: 0, startY: 0, lastX: 0, lastY: 0, movedPx: 0 });
+  const offCenterNotifiedRef = useRef<boolean>(false);
+
   moodRef.current = mood;
   daylightRef.current = daylight;
+  stageModeRef.current = stageMode;
   pausedRef.current = paused;
   appearanceRef.current = appearance;
+  storageKeyRef.current = storageKey;
 
-  // Imperative handles to apply tint / accessory / light changes immediately without reloading VRM
   const liveRigRef = useRef<{
     THREE: typeof THREE_TYPE;
     vrm: VRM;
@@ -203,9 +223,19 @@ export function VrmCanvas({
       key: THREE_TYPE.DirectionalLight;
       rim: THREE_TYPE.DirectionalLight;
     };
+    requestPortraitCapture: () => void;
   } | null>(null);
 
-  // Sync tint & accessory dynamically on already-loaded VRM
+  // Reset orbit smoothly when user clicks "重置视角" or enters call mode
+  useEffect(() => {
+    orbitTargetRef.current = { yaw: 0, pitch: 0, zoom: 0 };
+    if (offCenterNotifiedRef.current) {
+      offCenterNotifiedRef.current = false;
+      onOrbitChange?.(false);
+    }
+  }, [resetOrbitSignal, stageMode, onOrbitChange]);
+
+  // Apply hair/outfit tint & 3D accessory immediately on already-loaded VRM + recapture 3D headshot
   useEffect(() => {
     const rig = liveRigRef.current;
     if (!rig) return;
@@ -228,16 +258,21 @@ export function VrmCanvas({
         rig.accessoryGroup = nextAcc;
       }
     }
+    rig.requestPortraitCapture();
   }, [appearance.hairTint, appearance.outfitTint, appearance.accessory]);
 
-  // Sync daylight & sleeping light immediately
+  // Sync daylight & sleeping/woken lighting
   useEffect(() => {
     const rig = liveRigRef.current;
     if (!rig) return;
-    configureLightingForDaylight(rig.THREE, rig.lights, daylight, mood === "sleeping");
+    configureLightingForDaylight(
+      rig.lights,
+      daylight,
+      mood === "sleeping",
+      mood === "woken",
+    );
   }, [daylight, mood]);
 
-  // Main WebGL + VRM lifecycle (re-runs only when model source or variant changes)
   const modelKey =
     appearance.presetId === "custom"
       ? `custom:${storageKey}:${appearance.customFileName || ""}`
@@ -253,11 +288,12 @@ export function VrmCanvas({
     let resizeObs: ResizeObserver | null = null;
     let renderer: THREE_TYPE.WebGLRenderer | null = null;
     let currentVrm: VRM | null = null;
+    let roomHandle: PanoramicRoomHandle | null = null;
     let vrmUtilsRef: { deepDispose: (obj: THREE_TYPE.Object3D) => void } | null = null;
     let objectUrlToRevoke: string | null = null;
 
     setStatus("loading");
-    setFallbackReason("");
+    setErrorDetail("");
 
     const boot = async () => {
       try {
@@ -270,19 +306,19 @@ export function VrmCanvas({
 
         vrmUtilsRef = threeVrm.VRMUtils;
 
-        const width = Math.max(160, container.clientWidth || 340);
-        const height = Math.max(180, container.clientHeight || 400);
+        let viewW = Math.max(200, container.clientWidth || window.innerWidth || 960);
+        let viewH = Math.max(200, container.clientHeight || window.innerHeight || 680);
 
         renderer = new THREE.WebGLRenderer({
-          alpha: true,
+          alpha: false,
           antialias: true,
-          powerPreference: "low-power",
+          powerPreference: "high-performance",
         });
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-        renderer.setSize(width, height);
+        renderer.setSize(viewW, viewH);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.05;
+        renderer.toneMappingExposure = 1.06;
         renderer.domElement.className = "sv2-vrm-webgl";
         renderer.domElement.setAttribute("aria-hidden", "true");
 
@@ -290,27 +326,32 @@ export function VrmCanvas({
         container.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(26, width / height, 0.1, 20);
+        const camera = new THREE.PerspectiveCamera(28, viewW / viewH, 0.1, 32);
 
         // 3-point atmospheric lighting
         const hemi = new THREE.HemisphereLight(0xf9f6f0, 0x9c8f80, 1.1);
         scene.add(hemi);
 
         const key = new THREE.DirectionalLight(0xfff5e8, 1.45);
-        key.position.set(1.2, 1.8, 2.2);
+        key.position.set(1.2, 1.9, 2.3);
         scene.add(key);
 
-        const rim = new THREE.DirectionalLight(0xd6e6f5, 0.55);
-        rim.position.set(-1.4, 1.5, -1.6);
+        const rim = new THREE.DirectionalLight(0xd6e6f5, 0.58);
+        rim.position.set(-1.4, 1.6, -1.6);
         scene.add(rim);
 
         const lights = { hemi, key, rim };
-        configureLightingForDaylight(THREE, lights, daylightRef.current, moodRef.current === "sleeping");
+        configureLightingForDaylight(
+          lights,
+          daylightRef.current,
+          moodRef.current === "sleeping",
+          moodRef.current === "woken",
+        );
 
         // Resolve source URL (preset or IndexedDB custom .vrm)
         let loadUrl = resolvePresetUrl(appearanceRef.current.presetId);
         if (appearanceRef.current.presetId === "custom") {
-          const customBuf = await loadCustomVrmBlob(storageKey);
+          const customBuf = await loadCustomVrmBlob(storageKeyRef.current);
           if (disposed) return;
           if (customBuf) {
             objectUrlToRevoke = URL.createObjectURL(
@@ -343,7 +384,7 @@ export function VrmCanvas({
         scene.add(vrm.scene);
         vrm.scene.updateMatrixWorld(true);
 
-        // Compute normalized bones for animation, plus RAW head/eye bones for attaching rendered 3D accessories!
+        // Normalized bones for procedural animation + RAW bones for 3D accessories
         const humanoid = vrm.humanoid;
         const headBone = humanoid?.getNormalizedBoneNode("head") ?? null;
         const rawHeadBone = humanoid?.getRawBoneNode("head") ?? headBone;
@@ -362,15 +403,10 @@ export function VrmCanvas({
         const rawLeftEye = humanoid?.getRawBoneNode("leftEye") ?? null;
         const rawRightEye = humanoid?.getRawBoneNode("rightEye") ?? null;
 
-        // Detect arm direction sign in world space (left arm extends toward +X in VRM 1.0 / rotated VRM 0.0)
+        // Auto-detect downward arm drop sign so we NEVER show T-pose
         let leftArmDropSign = -1;
         let rightArmDropSign = 1;
         if (leftUpperArm && leftLowerArm) {
-          const uW = new THREE.Vector3();
-          const lW = new THREE.Vector3();
-          leftUpperArm.getWorldPosition(uW);
-          leftLowerArm.getWorldPosition(lW);
-          // Test which Z rotation lowers the world Y of leftLowerArm
           leftUpperArm.rotation.z = -1.15;
           vrm.scene.updateMatrixWorld(true);
           const testNeg = new THREE.Vector3();
@@ -400,9 +436,13 @@ export function VrmCanvas({
         }
         vrm.scene.updateMatrixWorld(true);
 
-        // Compute exact head/eye metrics in rawHeadBone's local space (inside vrm.scene!)
+        // Compute head/eye world height & raw local eye metrics
         const headWorld = new THREE.Vector3(0, 1.48, 0);
         if (rawHeadBone) rawHeadBone.getWorldPosition(headWorld);
+
+        // Build 3D Panoramic Study Room anchored cleanly to this character's head height!
+        roomHandle = buildPanoramicRoom(THREE, headWorld.y);
+        scene.add(roomHandle.group);
 
         let headMetrics: HeadMetrics = {
           eyeY: 0.068,
@@ -444,18 +484,7 @@ export function VrmCanvas({
           }
         }
 
-        // Dynamic portrait framing with generous headroom under the top overlay controls
-        const targetY =
-          variant === "call"
-            ? headWorld.y - 0.02
-            : headWorld.y - 0.055;
-        const camDist =
-          variant === "call" ? 1.32 : variant === "studio" ? 1.48 : 1.56;
-        const camY = targetY + 0.035;
-        camera.position.set(0, camY, camDist);
-        camera.lookAt(0, targetY, 0);
-
-        // Create lookAt target object in front of character
+        // LookAt target
         const lookAtTarget = new THREE.Object3D();
         lookAtTarget.position.set(0, headWorld.y, 1.8);
         scene.add(lookAtTarget);
@@ -463,7 +492,7 @@ export function VrmCanvas({
           vrm.lookAt.target = lookAtTarget;
         }
 
-        // Snapshot tintable materials (hair / outfit) so re-tinting never muddies original colors
+        // Snapshot tintable materials
         const snapshots: OriginalMaterialSnapshot[] = [];
         const seenMats = new Set<THREE_TYPE.Material>();
         vrm.scene.traverse((obj) => {
@@ -502,6 +531,43 @@ export function VrmCanvas({
           if (accessoryGroup) rawHeadBone.add(accessoryGroup);
         }
 
+        // Dedicated portrait snapshot camera (captures clean 3D headshot without ever flickering main view)
+        let pendingPortraitFrames = 2;
+        const snapshotCam = new THREE.PerspectiveCamera(22, viewW / viewH, 0.1, 16);
+        const captureHeadshot = () => {
+          if (!renderer || disposed) return;
+          try {
+            snapshotCam.aspect = viewW / viewH;
+            snapshotCam.updateProjectionMatrix();
+            snapshotCam.position.set(0, headWorld.y + 0.03, 0.94);
+            snapshotCam.lookAt(0, headWorld.y + 0.025, 0);
+            renderer.render(scene, snapshotCam);
+
+            const srcCanvas = renderer.domElement;
+            const sw = srcCanvas.width;
+            const sh = srcCanvas.height;
+            if (sw >= 32 && sh >= 32) {
+              const crop = Math.min(sw, sh);
+              const sx = Math.floor((sw - crop) * 0.5);
+              const sy = Math.floor((sh - crop) * 0.5);
+              const out = document.createElement("canvas");
+              out.width = 256;
+              out.height = 256;
+              const ctx = out.getContext("2d");
+              if (ctx) {
+                ctx.drawImage(srcCanvas, sx, sy, crop, crop, 0, 0, 256, 256);
+                let dataUrl = out.toDataURL("image/webp", 0.86);
+                if (!dataUrl.startsWith("data:image/webp")) {
+                  dataUrl = out.toDataURL("image/png");
+                }
+                setVrmPortrait(storageKeyRef.current, dataUrl);
+              }
+            }
+          } catch {
+            /* ignore canvas export errors in restricted environments */
+          }
+        };
+
         liveRigRef.current = {
           THREE,
           vrm,
@@ -510,20 +576,23 @@ export function VrmCanvas({
           headMetrics,
           accessoryGroup,
           lights,
+          requestPortraitCapture: () => {
+            pendingPortraitFrames = 2;
+          },
         };
 
-        // Observe container resize
         resizeObs = new ResizeObserver((entries) => {
           if (!renderer || disposed) return;
           const rect = entries[0]?.contentRect;
           if (!rect || rect.width < 10 || rect.height < 10) return;
-          camera.aspect = rect.width / rect.height;
+          viewW = rect.width;
+          viewH = rect.height;
+          camera.aspect = viewW / viewH;
           camera.updateProjectionMatrix();
-          renderer.setSize(rect.width, rect.height);
+          renderer.setSize(viewW, viewH);
         });
         resizeObs.observe(container);
 
-        // Expression helper supporting both VRM 1.0 and VRM 0.0 mapped preset names
         const setExpr = (name: string, val: number) => {
           const em = vrm.expressionManager;
           if (!em) return;
@@ -534,17 +603,80 @@ export function VrmCanvas({
           }
         };
 
-        // Smooth animation state
+        // Smooth camera & expression state
+        const computeDesiredCamera = () => {
+          const mode = stageModeRef.current;
+          const isDesktop = viewW >= 1024;
+          if (mode === "call") {
+            return {
+              offsetX: 0,
+              targetY: headWorld.y - 0.02,
+              dist: 1.32,
+              fov: 26,
+            };
+          }
+          if (mode === "panorama") {
+            return {
+              offsetX: 0,
+              targetY: headWorld.y - 0.14,
+              dist: isDesktop ? 1.88 : 1.72,
+              fov: 32,
+            };
+          }
+          if (mode === "studio") {
+            return {
+              offsetX: 0,
+              targetY: headWorld.y - 0.08,
+              dist: 1.56,
+              fov: 28,
+            };
+          }
+          // "desk" mode: offset penpal gracefully into left 44% on desktop, upper half on mobile!
+          if (isDesktop) {
+            return {
+              offsetX: 0.34,
+              targetY: headWorld.y - 0.11,
+              dist: 1.72,
+              fov: 30,
+            };
+          }
+          return {
+            offsetX: 0,
+            targetY: headWorld.y - 0.22,
+            dist: 1.9,
+            fov: 31,
+          };
+        };
+
+        const initCam = computeDesiredCamera();
+        const curCam = {
+          offsetX: initCam.offsetX,
+          targetY: initCam.targetY,
+          dist: initCam.dist,
+          fov: initCam.fov,
+          yaw: 0,
+          pitch: 0,
+        };
+
         let lastTime = performance.now();
         let elapsed = 0;
         let nextBlinkAt = 2.4 + Math.random() * 2.4;
         let blinkProgress = 0;
         let isBlinking = false;
-        const curExpr = { aa: 0, ih: 0, oh: 0, ee: 0, ou: 0, happy: 0, angry: 0, sad: 0, relaxed: 0 };
+        const curExpr = {
+          aa: 0,
+          ih: 0,
+          oh: 0,
+          ee: 0,
+          ou: 0,
+          happy: 0,
+          angry: 0,
+          sad: 0,
+          relaxed: 0,
+        };
         const damp = (cur: number, target: number, lambda: number, dt: number) =>
           cur + (target - cur) * (1 - Math.exp(-lambda * dt));
 
-        // Frame once immediately so even paused/first-paint looks alive and not T-posed
         const renderFrame = (dt: number) => {
           elapsed += dt;
           const curMood = moodRef.current;
@@ -559,7 +691,10 @@ export function VrmCanvas({
           const speech = vrmSpeechBus.sampleSpeech(elapsed);
           const speaking = curMood === "speaking" || speech.level > 0.04;
 
-          // 1. Relaxed arms (never T-pose) + subtle shoulder breathing
+          // Update 3D panoramic room sky, desk lamp, steam, and dust motes
+          roomHandle?.update(daylightRef.current, sleeping, woken, elapsed);
+
+          // 1. Relaxed arms + breathing
           const breathSpeed = sleeping ? 1.15 : 1.85;
           const breath = Math.sin(elapsed * breathSpeed);
           if (leftUpperArm) {
@@ -581,10 +716,15 @@ export function VrmCanvas({
           if (leftShoulder) leftShoulder.rotation.z = leftArmDropSign * (0.04 + breath * 0.012);
           if (rightShoulder) rightShoulder.rotation.z = rightArmDropSign * (0.04 + breath * 0.012);
 
-          // 2. Torso breathing & subtle living sway
+          // 2. Torso sway & breathing
           const sway = Math.sin(elapsed * 0.72) * (sleeping ? 0.008 : 0.022);
           if (spineBone) {
-            spineBone.rotation.x = damp(spineBone.rotation.x, (sleeping ? 0.05 : 0) + breath * 0.016, 4, dt);
+            spineBone.rotation.x = damp(
+              spineBone.rotation.x,
+              (sleeping ? 0.05 : 0) + breath * 0.016,
+              4,
+              dt,
+            );
             spineBone.rotation.z = damp(spineBone.rotation.z, sway, 3, dt);
           }
           if (chestBone) {
@@ -593,8 +733,8 @@ export function VrmCanvas({
 
           // 3. Head, neck & eye gaze
           const ptr = pointerRef.current;
-          let targetHeadYaw = sleeping ? 0.06 : ptr.x * 0.16 + Math.sin(elapsed * 0.45) * 0.03;
-          let targetHeadPitch = sleeping ? 0.22 : -ptr.y * 0.09 + Math.sin(elapsed * 0.65) * 0.018;
+          let targetHeadYaw = sleeping ? 0.06 : ptr.x * 0.15 + Math.sin(elapsed * 0.45) * 0.03;
+          let targetHeadPitch = sleeping ? 0.22 : -ptr.y * 0.08 + Math.sin(elapsed * 0.65) * 0.018;
           let targetHeadRoll = sleeping ? 0.08 : Math.sin(elapsed * 0.52) * 0.025;
 
           if (thinking) {
@@ -614,7 +754,6 @@ export function VrmCanvas({
             targetHeadPitch += Math.sin(elapsed * 5.2) * (0.025 + speech.level * 0.04);
             targetHeadYaw += Math.sin(elapsed * 2.1) * 0.035;
           } else if (speech.userMicLevel > 0.08 && !sleeping) {
-            // Attentive listening micro-nod during voice call
             targetHeadPitch += Math.sin(elapsed * 4.4) * 0.05 * speech.userMicLevel;
           }
 
@@ -629,7 +768,6 @@ export function VrmCanvas({
             headBone.rotation.z = damp(headBone.rotation.z, targetHeadRoll * 0.6, 6, dt);
           }
 
-          // Smooth eye lookAt target
           lookAtTarget.position.x = damp(lookAtTarget.position.x, sleeping ? 0 : ptr.x * 0.45, 6, dt);
           lookAtTarget.position.y = damp(
             lookAtTarget.position.y,
@@ -661,7 +799,8 @@ export function VrmCanvas({
           setExpr("blink", blinkVal);
 
           // 5. Mood & Lip-sync expressions
-          const tHappy = poked && !sleeping ? 0.68 : speaking ? 0.16 : !sleeping && !woken ? 0.08 : 0;
+          const tHappy =
+            poked && !sleeping ? 0.68 : speaking ? 0.16 : !sleeping && !woken ? 0.09 : 0;
           const tAngry = woken ? 0.46 : 0;
           const tSad = woken ? 0.24 : 0;
           const tRelaxed = sleeping ? 0.32 : thinking ? 0.12 : 0;
@@ -688,9 +827,47 @@ export function VrmCanvas({
           setExpr("ee", curExpr.ee);
 
           vrm.update(dt);
+
+          // 6. Smooth panoramic camera choreography + drag orbit + gentle parallax
+          const desired = computeDesiredCamera();
+          const orbit = orbitTargetRef.current;
+          const targetDist = Math.max(1.12, Math.min(2.2, desired.dist + orbit.zoom));
+
+          curCam.offsetX = damp(curCam.offsetX, desired.offsetX, 4.5, dt);
+          curCam.targetY = damp(curCam.targetY, desired.targetY, 4.5, dt);
+          curCam.dist = damp(curCam.dist, targetDist, 5.5, dt);
+          curCam.fov = damp(curCam.fov, desired.fov, 4.5, dt);
+          curCam.yaw = damp(curCam.yaw, orbit.yaw + ptr.x * 0.032, 6, dt);
+          curCam.pitch = damp(curCam.pitch, orbit.pitch - ptr.y * 0.022, 6, dt);
+
+          if (Math.abs(camera.fov - curCam.fov) > 0.05) {
+            camera.fov = curCam.fov;
+            camera.updateProjectionMatrix();
+          }
+
+          const pivotX = curCam.offsetX;
+          const pivotY = curCam.targetY;
+          const cosP = Math.cos(curCam.pitch);
+          const camX = pivotX + Math.sin(curCam.yaw) * cosP * curCam.dist;
+          const camY = pivotY + 0.03 + Math.sin(curCam.pitch) * curCam.dist;
+          const camZ = Math.cos(curCam.yaw) * cosP * curCam.dist;
+
+          camera.position.set(camX, camY, camZ);
+          camera.lookAt(pivotX, pivotY, 0);
+
+          // Capture crisp 3D headshot when requested, then immediately render main camera (zero flicker)
+          if (pendingPortraitFrames > 0) {
+            pendingPortraitFrames -= 1;
+            if (pendingPortraitFrames === 0) {
+              captureHeadshot();
+            }
+          }
+
           renderer?.render(scene, camera);
         };
 
+        // Prime two frames so pose, room lighting, and initial 3D headshot are ready immediately
+        renderFrame(0.016);
         renderFrame(0.016);
         setStatus("ready");
 
@@ -707,10 +884,9 @@ export function VrmCanvas({
         rafId = window.requestAnimationFrame(loop);
       } catch (err) {
         if (disposed) return;
-        const msg = err instanceof Error ? err.message : "3D 场景初始化失败";
-        setFallbackReason(msg);
-        setStatus("fallback");
-        onFallback2D?.(msg);
+        const msg = err instanceof Error ? err.message : "3D 全景空间初始化失败";
+        setErrorDetail(msg);
+        setStatus("error");
       }
     };
 
@@ -722,6 +898,13 @@ export function VrmCanvas({
       if (rafId) window.cancelAnimationFrame(rafId);
       if (resizeObs) resizeObs.disconnect();
       if (objectUrlToRevoke) URL.revokeObjectURL(objectUrlToRevoke);
+      if (roomHandle) {
+        try {
+          roomHandle.dispose();
+        } catch {
+          /* ignore */
+        }
+      }
       if (currentVrm && vrmUtilsRef) {
         try {
           vrmUtilsRef.deepDispose(currentVrm.scene);
@@ -734,41 +917,110 @@ export function VrmCanvas({
         renderer.domElement.remove();
       }
     };
-  }, [modelKey, storageKey, variant, onFallback2D]);
+  }, [modelKey]);
+
+  const notifyOrbitIfNeeded = () => {
+    const o = orbitTargetRef.current;
+    const isOff =
+      Math.abs(o.yaw) > 0.04 || Math.abs(o.pitch) > 0.04 || Math.abs(o.zoom) > 0.06;
+    if (isOff !== offCenterNotifiedRef.current) {
+      offCenterNotifiedRef.current = isOff;
+      onOrbitChange?.(isOff);
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      movedPx: 0,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
-    pointerRef.current = {
-      x: Math.max(-1, Math.min(1, nx)),
-      y: Math.max(-1, Math.min(1, ny)),
-    };
+    if (rect.width > 0 && rect.height > 0) {
+      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+      pointerRef.current = {
+        x: Math.max(-1, Math.min(1, nx)),
+        y: Math.max(-1, Math.min(1, ny)),
+      };
+    }
+
+    if (dragRef.current.active) {
+      const dx = e.clientX - dragRef.current.lastX;
+      const dy = e.clientY - dragRef.current.lastY;
+      dragRef.current.lastX = e.clientX;
+      dragRef.current.lastY = e.clientY;
+      dragRef.current.movedPx += Math.hypot(dx, dy);
+
+      orbitTargetRef.current.yaw = Math.max(
+        -0.52,
+        Math.min(0.52, orbitTargetRef.current.yaw - dx * 0.0042),
+      );
+      orbitTargetRef.current.pitch = Math.max(
+        -0.18,
+        Math.min(0.2, orbitTargetRef.current.pitch + dy * 0.0032),
+      );
+      notifyOrbitIfNeeded();
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const wasTap = dragRef.current.active && dragRef.current.movedPx <= 6;
+    dragRef.current.active = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    if (wasTap) {
+      pokeImpulseRef.current = 1.8;
+      onPoke?.();
+    }
   };
 
   const handlePointerLeave = () => {
     pointerRef.current = { x: 0, y: 0 };
   };
 
-  const handleTap = () => {
-    pokeImpulseRef.current = 1.8;
-    onPoke?.();
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    orbitTargetRef.current.zoom = Math.max(
+      -0.25,
+      Math.min(0.45, orbitTargetRef.current.zoom + e.deltaY * 0.00055),
+    );
+    notifyOrbitIfNeeded();
   };
 
   return (
     <div
-      className={`sv2-vrm-stage is-${variant} ${status === "ready" ? "is-ready" : ""}`}
+      className={`sv2-vrm-stage is-${stageMode} ${status === "ready" ? "is-ready" : ""}`}
+      onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={() => {
+        dragRef.current.active = false;
+      }}
       onPointerLeave={handlePointerLeave}
-      onClick={handleTap}
-      role="button"
+      onWheel={handleWheel}
+      role="application"
       tabIndex={0}
-      aria-label={`与 ${friendName} 的 3D 形象互动`}
+      aria-label={`${friendName} 的 3D 全景空间（可拖动环视、滚轮缩放、轻点互动）`}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          handleTap();
+          pokeImpulseRef.current = 1.8;
+          onPoke?.();
         }
       }}
     >
@@ -776,27 +1028,14 @@ export function VrmCanvas({
 
       {status === "loading" ? (
         <div className="sv2-vrm-loading" aria-live="polite">
-          <img
-            className="sv2-vrm-fallback-img is-breathing"
-            src={fallbackAvatar}
-            alt={friendName}
-            width={76}
-            height={76}
-          />
-          <span>正在点亮 {friendName} 的窗景…</span>
+          <div className="sv2-vrm-spinner" aria-hidden />
+          <span>正在点亮 {friendName} 的 3D 全景空间…</span>
         </div>
       ) : null}
 
-      {status === "fallback" ? (
-        <div className="sv2-vrm-fallback" title={fallbackReason || "已自动切换至 2D 视图"}>
-          <img
-            className={`sv2-vrm-fallback-img ${mood === "speaking" ? "is-speaking" : "is-breathing"}`}
-            src={fallbackAvatar}
-            alt={friendName}
-            width={92}
-            height={92}
-          />
-          <span className="sv2-vrm-fallback-cap">2D 省电窗景</span>
+      {status === "error" ? (
+        <div className="sv2-vrm-loading" role="alert">
+          <span>{errorDetail || "当前浏览器未能启用 WebGL 3D 场景"}</span>
         </div>
       ) : null}
     </div>
