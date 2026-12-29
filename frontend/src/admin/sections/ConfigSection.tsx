@@ -25,6 +25,7 @@ import { Badge, Button, ErrorState, Field, LoadingState, TextInput, useToasts, T
 import { PROVIDER_LABELS, PROVIDERS, type ProviderModes, type ResourceDraft, type ResourceProvider } from "../providerResources";
 import ProviderResources from "./ProviderResources";
 import SearchConfigCard from "./SearchConfigCard";
+import ApiAccessPanel from "./ApiAccessPanel";
 import { hasUnsavedAdminChanges, useAdminUnsavedChanges } from "../unsaved";
 
 /* -------------------------------------------------------------------------- */
@@ -376,6 +377,7 @@ export default function ConfigSection() {
           </div>}
         </details> : null}
         {service==="jpush" ? query.isPending ? <LoadingState /> : query.isError ? <ErrorState message={String(query.error)} /> : <><p className="admin-muted">此应用绑定一组 AppKey 与 MasterSecret。修改后由当前应用发送推送。</p><ConfigCard target="jpush" data={data?.jpush} onSaved={() => void query.refetch()} /></> : null}
+        <ApiAccessPanel />
       </div>
 
       <p className="admin-muted" style={{ fontSize: 12 }}>

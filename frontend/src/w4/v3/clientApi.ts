@@ -65,6 +65,54 @@ export const clientApi = {
   retryAudio: (messageId: string) => request<{ message?: Record<string, unknown> }>(
     `/api/v2/messages/${encodeURIComponent(messageId)}/audio/retry`, { method: "POST", signal: AbortSignal.timeout(35_000) },
   ),
+  speakMessage: async (messageId: string): Promise<{
+    message?: Record<string, unknown>;
+    audio_url?: string | null;
+    cache_hit?: boolean;
+    adapter?: string;
+    model?: string;
+    voice_id?: string;
+    tts_ms?: number;
+  }> => {
+    let response: Response;
+    try {
+      response = await fetch(`${API_ORIGIN}/api/v2/messages/${encodeURIComponent(messageId)}/speak`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...sleepHeaders },
+        cache: "no-store",
+        signal: AbortSignal.timeout(35_000),
+      });
+    } catch {
+      throw new Error("连接未完成，请检查网络后重试。");
+    }
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = (await response.json()) as { detail?: unknown; message?: unknown };
+        if (typeof body.detail === "string") detail = body.detail;
+        else if (typeof body.message === "string") detail = body.message;
+      } catch {
+        /* ignore non-json error body */
+      }
+      const fallback = response.status === 401
+        ? "账户验证已过期，请重试。"
+        : response.status === 403
+          ? "当前账户无法执行此操作。"
+          : response.status === 429
+            ? "操作较频繁，请稍后再试。"
+            : "朗读生成失败，请稍后重试。";
+      throw new Error(detail || fallback);
+    }
+    return (await response.json()) as {
+      message?: Record<string, unknown>;
+      audio_url?: string | null;
+      cache_hit?: boolean;
+      adapter?: string;
+      model?: string;
+      voice_id?: string;
+      tts_ms?: number;
+    };
+  },
   bootstrap: () => request<ClientBootstrap>("/api/v3/client/bootstrap"),
   messages: (friendId: string, cursor?: string) => {
     const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";

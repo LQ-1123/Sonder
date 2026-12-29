@@ -38,7 +38,6 @@ import { clockTime, dayOf } from "../format";
 import "../styles/chat.css";
 import type { Friend, Message, Route } from "../model";
 import { API_ORIGIN } from "../api";
-import { selectVoicePrefetch } from "../voicePrefetch";
 import { canRequestSuggestion } from "../messageActions";
 import { adEvent } from "../v3/accountClient";
 import { safeLandingUrl } from "../v3/adEvents";
@@ -149,6 +148,7 @@ export function ChatPane({
     sendText,
     retryMessage,
     retryAudio,
+    speakMessage,
     requestSuggestion,
     sendVoiceBlob,
     sendImage,
@@ -161,7 +161,7 @@ export function ChatPane({
     translateAll,
     showToast,
     deleteFriend,
-  } = useApp(useShallow((state) => ({ friends: state.friends, friendById: state.friendById, loadThread: state.loadThread, messagesOf: state.messagesOf, typing: state.typing, markRead: state.markRead, sendText: state.sendText, retryMessage: state.retryMessage, retryAudio: state.retryAudio, requestSuggestion: state.requestSuggestion, sendVoiceBlob: state.sendVoiceBlob, sendImage: state.sendImage, zhOpen: state.zhOpen, toggleZh: state.toggleZh, translateMessage: state.translateMessage, toggleShownText: state.toggleShownText, saveSuggestion: state.saveSuggestion, dismissSuggestion: state.dismissSuggestion, translateAll: state.translateAll, showToast: state.showToast, deleteFriend: state.deleteFriend })));
+  } = useApp(useShallow((state) => ({ friends: state.friends, friendById: state.friendById, loadThread: state.loadThread, messagesOf: state.messagesOf, typing: state.typing, markRead: state.markRead, sendText: state.sendText, retryMessage: state.retryMessage, retryAudio: state.retryAudio, speakMessage: state.speakMessage, requestSuggestion: state.requestSuggestion, sendVoiceBlob: state.sendVoiceBlob, sendImage: state.sendImage, zhOpen: state.zhOpen, toggleZh: state.toggleZh, translateMessage: state.translateMessage, toggleShownText: state.toggleShownText, saveSuggestion: state.saveSuggestion, dismissSuggestion: state.dismissSuggestion, translateAll: state.translateAll, showToast: state.showToast, deleteFriend: state.deleteFriend })));
 
   const friend = friendById(friendId);
   const msgs = messagesOf(friendId);
@@ -341,8 +341,35 @@ export function ChatPane({
     },
     [],
   );
-  /* 语音消息一出现就预取：点击时播放本地 blob，避免 <audio src> 等待网络/鉴权。
-     服务端还在合成（audioPending）的条目由轮询补上 audio 后再次触发。 */
+  const playAudioUrl = useCallback(
+    async (messageId: string, url: string, request: number) => {
+      const local = prefetchedVoiceUrl(url) ?? await prefetchVoiceUrl(url);
+      if (request !== playbackRequest.current) return;
+      if (!local) {
+        setPlayingId(null);
+        showToast("语音暂时无法播放，请重试", "error");
+        return;
+      }
+      audioRef.current?.pause();
+      const audio = new Audio(local);
+      audioRef.current = audio;
+      setPlayingId(messageId);
+      audio.onended = () => setPlayingId((cur) => (cur === messageId ? null : cur));
+      audio.onerror = () => {
+        forgetPrefetchedVoice(url);
+        setPlayingId((cur) => (cur === messageId ? null : cur));
+        showToast("语音暂时无法播放，请重试", "error");
+      };
+      try {
+        await audio.play();
+      } catch {
+        setPlayingId((cur) => (cur === messageId ? null : cur));
+      }
+    },
+    [showToast],
+  );
+
+  /* 按需播放：点击时才拉取/合成音频（绝不在消息到达时推测性预取）。 */
   const togglePlay = useCallback(
     (m: Message) => {
       const request = ++playbackRequest.current;
@@ -352,61 +379,48 @@ export function ChatPane({
         setPlayingId(null);
         return;
       }
-      /* 真后端给了音频就播真的；mock 数据没有 audio，退回原来的节奏动画 */
+      if (m.id.startsWith("stream-")) return;
       if (m.audio) {
         audioRef.current?.pause();
         setPlayingId(m.id);
+        void playAudioUrl(m.id, m.audio, request);
+        return;
+      }
+      if (m.audioStatus === "generating" || m.audioPending) {
+        showToast("语音还在生成，稍等一下");
+        return;
+      }
+      if (m.from === "friend") {
+        audioRef.current?.pause();
         void (async () => {
-          const local = prefetchedVoiceUrl(m.audio!) ?? await prefetchVoiceUrl(m.audio!);
+          const audioUrl = await speakMessage(m.id);
           if (request !== playbackRequest.current) return;
-          if (!local) { setPlayingId(null); showToast("语音暂时无法播放，请重试", "error"); return; }
-          const audio = new Audio(local);
-          audioRef.current = audio;
-          audio.onended = () => setPlayingId(null);
-          audio.onerror = () => { forgetPrefetchedVoice(m.audio!); setPlayingId(null); showToast("语音暂时无法播放，请重试", "error"); };
-          try { await audio.play(); } catch { setPlayingId(null); }
+          if (!audioUrl) {
+            setPlayingId((cur) => (cur === m.id ? null : cur));
+            return;
+          }
+          await playAudioUrl(m.id, audioUrl, request);
         })();
         return;
       }
       if (m.audioStatus === "failed") { retryAudio(m.id); return; }
-      if (m.audioPending) {
-        /* 音频还在合成：不要触发又一轮慢合成，等后台补全（轮询会更新这条消息） */
-        showToast("语音还在生成，稍等一下");
-        return;
-      }
       setPlayingId(m.id);
-      // 一条消息没有音频文件（本地模式只存了文字）→ 现场合成一条再播
-      void (async () => {
-        const key = `${friendId}:${m.text}`;
-        const cached = ttsCache.current.get(key);
-        const synth = cached ?? (m.text ? await synthesizeVoice(m.text, friendId) : null);
-        if (request !== playbackRequest.current) { if (synth && !cached) URL.revokeObjectURL(synth); return; }
-        if (synth) {
-          if (!cached) ttsCache.current.set(key, synth);
-          audioRef.current?.pause();
-          const played = await playVoiceUrl(synth);
-          if (played) {
-            window.setTimeout(() => setPlayingId(null), Math.min(12000, (m.durationMs ?? 4000) * 1.05));
-            return;
-          }
-        }
-        if (playingTimer.current) window.clearTimeout(playingTimer.current);
-        playingTimer.current = window.setTimeout(
-          () => setPlayingId(null),
-          Math.min(9000, (m.durationMs ?? 3000) * 1.05),
-        );
-      })();
+      if (playingTimer.current) window.clearTimeout(playingTimer.current);
+      playingTimer.current = window.setTimeout(
+        () => setPlayingId(null),
+        Math.min(9000, (m.durationMs ?? 3000) * 1.05),
+      );
     },
-    [friendId, playingId, showToast, retryAudio],
+    [playingId, playAudioUrl, showToast, retryAudio, speakMessage],
   );
 
   /**
-   * AI 文本消息朗读：真实后端走 /tts/sample（friend_id 绑定角色音色）；
+   * F2 文本消息按需朗读：真实后端走 POST /api/v2/messages/{id}/speak（带完整缓存键与失败重试）；
    * 本地预览 fixture 没有服务端 TTS，用浏览器语音做验收兜底。
    */
   const readAloud = useCallback(
     (m: Message) => {
-      if (!m.text.trim()) return;
+      if (!m.text.trim() || m.id.startsWith("stream-")) return;
       if (isPreviewMode() && typeof window !== "undefined" && "speechSynthesis" in window) {
         if (playingId === m.id) {
           window.speechSynthesis.cancel();
@@ -551,11 +565,6 @@ export function ChatPane({
     return out;
   }, [msgs]);
   const messageVirtualizer = useVirtualizer({ count: msgs.length, getScrollElement: () => scrollRef.current, estimateSize: () => 120, overscan: 5, getItemKey: (index) => msgs[index].id, scrollMargin: messageListOffset });
-  const visibleVoiceUrls = selectVoicePrefetch(msgs, messageVirtualizer.getVirtualItems().map((item) => item.index)).map((message) => message.audio!).join("\n");
-  useEffect(() => {
-    if (document.visibilityState === "hidden") return;
-    for (const url of visibleVoiceUrls.split("\n")) if (url) void prefetchVoiceUrl(url);
-  }, [friendId, visibleVoiceUrls]);
 
   useLayoutEffect(() => {
     const list = messageListRef.current;
@@ -757,7 +766,7 @@ export function ChatPane({
                 <div className="se-chat-empty">
                   <Avatar friend={friend} size={64} round />
                   <div className="se-chat-empty-title">和 {friend.name} 打个招呼</div>
-                  <p>从一句 hello 开始，TA 会用语音回你。</p>
+                  <p>从一句 hello 开始，点击回复文字可随时朗读。</p>
                 </div>
               ) : null}
               <div ref={messageListRef} style={{ position: "relative", height: messageVirtualizer.getTotalSize() }}>
@@ -1326,7 +1335,10 @@ function MessageRow({
 
   const isVoice = message.kind === "voice";
   const isImage = message.kind === "image";
-  const readable = !mine && !isVoice && !isImage && message.text.trim().length > 0;
+  const isStreaming = message.id.startsWith("stream-");
+  const isAudioGenerating = message.audioStatus === "generating" || Boolean(message.audioPending);
+  const isAudioFailed = message.audioStatus === "failed";
+  const readable = !mine && !isVoice && !isImage && !isStreaming && message.text.trim().length > 0;
 
   const handleBubbleClick = () => {
     if (longPressed.current) {
@@ -1460,10 +1472,23 @@ function MessageRow({
             }}>{suggesting ? "润色中…" : "润色"}</button>
           ) : null}
           {readable ? (
-            <span className={`w4-read-cue ${playing ? "on" : ""}`} aria-hidden>
+            <button
+              type="button"
+              className={`w4-mini-btn w4-read-cue ${playing ? "on" : ""} ${isAudioFailed ? "is-retry" : ""}`}
+              disabled={isAudioGenerating}
+              aria-busy={isAudioGenerating || undefined}
+              title={isAudioFailed ? (message.audioError || "点击重试朗读") : undefined}
+              onClick={() => onRead()}
+            >
               <Volume2 size={12} strokeWidth={2} />
-              {playing ? "朗读中" : "点按朗读"}
-            </span>
+              {isAudioGenerating
+                ? "生成语音中…"
+                : playing
+                  ? "停止朗读"
+                  : isAudioFailed
+                    ? "朗读失败 · 重试"
+                    : "朗读"}
+            </button>
           ) : null}
           {/* 语音的「转文字 / 翻译」已经在气泡右侧，这里不再重复 */}
           {!isVoice && message.translation ? (

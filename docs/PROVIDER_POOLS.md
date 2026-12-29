@@ -135,3 +135,39 @@ python scripts/perf/smoke.py --out-dir .tmp/pool-soak-new --users 100 --history 
 音频是可解码的模拟 WAV，验证链路和吞吐，不验证真实音色质量。
 所有测试均使用合成凭据和回环网络，真实供应商支出为 0；真实账户额度及 2C2G
 Linux 上线验收仍需单独确认。测试与浏览器辅助进程已清理。
+
+## 通用 API 接入层（Sonder v2 · M1）
+
+为支持无厂商锁定的模型与语音测试，管理台 **Admin → API 与密钥** 新增折叠面板
+「**通用 API 接入层（与厂商无关 · 支持代理与热切换）**」，对应后端模块
+`backend/app/providers/api_access.py` 与接口 `/api/admin/api-access`。
+
+### 配置优先级与加密
+
+- **生效优先级**：**管理台保存配置（`admin`，SQLite `api_access_configs`） > 服务端环境变量（`env`） > 未配置（`unconfigured`）**。
+- 未配置任何厂商时返回明确错误，不静默回退到写死的厂商域名、模型或音色。
+- API Key 使用 `CredentialCipher`（Fernet）加密落库，界面与接口仅返回脱敏指纹（`api_key_masked`），不回显明文。
+- 在管理台保存 `llm` / `tts` / `stt` / `quality` 配置后热生效，无需改代码或重启；删除后台覆盖（`DELETE /api/admin/api-access/{kind}`）立即回退至环境变量。
+- 连通性测试（`POST /api/admin/api-access/{kind}/test`）仅由管理员手动触发，启动与保存时不自动探测真实外部 API。
+
+### 网络代理与绕过规则
+
+LLM、TTS、STT 均可独立配置代理：
+
+| 字段 | 环境变量兜底 | 说明 |
+| --- | --- | --- |
+| `use_proxy` | `SE_<KIND>_USE_PROXY` / `SE_USE_PROXY` | 是否启用代理（默认关闭，直连） |
+| `proxy_url` | `SE_<KIND>_PROXY_URL` / `HTTP_PROXY` / `HTTPS_PROXY` | 显式代理地址；为空且启用代理时沿用系统代理环境变量 |
+| `no_proxy` | `SE_<KIND>_NO_PROXY` / `NO_PROXY` | 逗号分隔绕过域名（如 `localhost,127.0.0.1,.internal`），命中时自动直连 |
+
+### 可插拔适配器与扩展参数
+
+- **LLM**：`openai_compat`（支持任意 OpenAI 兼容 `base_url`、`model`、`extra_params` 透传，以及流式输出 `POST /api/v2/chat/{friend_id}/text/stream`）。
+- **TTS**：可插拔适配器注册表（`backend/app/voice/tts_adapters.py`），内置 `openai_compat`、`fish`、`edge`，按需点击朗读（`POST /api/v2/messages/{message_id}/speak`）统一走适配器并以 `(text, voice_id, adapter, base_url, model)` 完整缓存键复用音频；角色 `voice_preference` 通过通用音色解析映射到当前配置音色。Fish `latency` 等厂商参数改为从 `extra_params` 读取，不再写死。
+- **STT**：可插拔适配器注册表（`backend/app/voice/stt_adapters.py`），内置 `openai_compat`、`siliconflow`、`local`。
+
+### 聊天质量审查与回滚开关
+
+- 默认模式为 `async_sample`（异步抽样审查，默认抽样率 `0.2`，环境变量 `SE_QUALITY_CHAT_MODE` / `SE_QUALITY_SAMPLE_RATE`），不阻塞前台首字输出；合规审查（`automatic_moderation.py`）始终保持开启。
+- 运维可在管理台「通用 API 接入层 → 质量审查模式」或通过 `SE_QUALITY_CHAT_MODE=sync` 随时热回滚到同步串行审查，无需回滚代码。
+

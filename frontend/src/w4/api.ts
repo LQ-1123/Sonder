@@ -352,6 +352,107 @@ export function mapClientBootstrap(boot: import("./v3/clientApi").ClientBootstra
   return { friends, messages, profile, requests, expressions: (boot.expressions ?? []).map(mapExpression) };
 }
 
+/** 流式发一条文字（NDJSON）：首字增量回调 + 完成后返回最新消息 */
+export async function sendTextStream(
+  friendId: string,
+  text: string,
+  clientMessageId?: string,
+  callbacks?: {
+    onUserMessage?: (msg: Message) => void;
+    onDelta?: (delta: string) => void;
+  },
+): Promise<Message[] | null> {
+  const cid = clientMessageId || crypto.randomUUID();
+  const payload: Record<string, unknown> = { text, context: null, client_message_id: cid };
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/chat/${encodeURIComponent(friendId)}/text/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Chat-Protocol": "sleep-v1" },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+    });
+  } catch {
+    return null;
+  }
+  if (response.status === 404 || response.status === 405 || !response.body) {
+    return sendText(friendId, text, cid);
+  }
+  if (!response.ok) {
+    return null;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let donePayload: {
+    user_message?: RawMessage;
+    friend_messages?: RawMessage[];
+    ad_message?: RawMessage;
+  } | null = null;
+
+  const processLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    const etype = String(event.type ?? "");
+    if (etype === "user_message" && event.user_message && typeof event.user_message === "object") {
+      const mapped = mapMessage(event.user_message as RawMessage, friendId);
+      if (mapped) callbacks?.onUserMessage?.(mapped);
+    } else if (etype === "delta" && typeof event.text === "string" && event.text) {
+      callbacks?.onDelta?.(event.text);
+    } else if (etype === "done") {
+      donePayload = {
+        user_message: event.user_message as RawMessage | undefined,
+        friend_messages: Array.isArray(event.friend_messages) ? (event.friend_messages as RawMessage[]) : undefined,
+        ad_message: event.ad_message as RawMessage | undefined,
+      };
+    } else if (etype === "error") {
+      throw new Error(String(event.detail || "send_failed"));
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx = buffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx);
+        buffer = buffer.slice(newlineIdx + 1);
+        processLine(line);
+        newlineIdx = buffer.indexOf("\n");
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) processLine(buffer);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (!donePayload) return null;
+  const doneObj = donePayload as {
+    user_message?: RawMessage;
+    friend_messages?: RawMessage[];
+    ad_message?: RawMessage;
+  };
+  const acknowledged = [doneObj.user_message, ...(doneObj.friend_messages ?? []), doneObj.ad_message]
+    .filter((message): message is RawMessage => Boolean(message))
+    .map((m) => mapMessage(m, friendId))
+    .filter((m): m is Message => m !== null);
+  return acknowledged.length ? acknowledged : null;
+}
+
 /** 发一条文字；返回该好友的最新消息（用于替换本地状态） */
 export async function sendText(
   friendId: string,
@@ -393,6 +494,17 @@ export async function fetchMessages(friendId: string, before?: string): Promise<
 export async function retryMessageAudio(messageId: string, friendId: string): Promise<Message | null> {
   const result = await clientApi.retryAudio(messageId);
   return result?.message ? mapMessage(result.message, friendId) : null;
+}
+
+export async function speakMessage(
+  messageId: string,
+  friendId: string,
+): Promise<{ message: Message | null; audioUrl: string | null }> {
+  const result = await clientApi.speakMessage?.(messageId);
+  if (!result) return { message: null, audioUrl: null };
+  const mapped = result.message ? mapMessage(result.message, friendId) : null;
+  const audioUrl = mapped?.audio ?? mediaUrl(result.audio_url ?? undefined) ?? null;
+  return { message: mapped, audioUrl };
 }
 
 export async function requestMessageSuggestion(messageId: string, friendId: string): Promise<Message | null> {

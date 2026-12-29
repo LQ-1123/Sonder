@@ -24,6 +24,7 @@ import { createClientId, mergeMessages, reconcileThread } from "./messageCache";
 import { useNavigation } from "./navigationStore";
 
 
+import * as apiFacade from "./apiFacade";
 import {
   loadAll as apiLoadAll,
   retryMessageAudio as apiRetryMessageAudio,
@@ -81,6 +82,8 @@ interface Store {
   /** 重发失败的文字或语音：复用原 clientId，服务端幂等不会重复落库 */
   retryMessage: (messageId: string) => void;
   retryAudio: (messageId: string) => void;
+  /** F2：按需点击朗读（失败保留文字并标记 failed，可重试） */
+  speakMessage: (messageId: string) => Promise<string | null>;
   requestSuggestion: (messageId: string) => Promise<void>;
   /** 真实录音发送（走后端 STT + LLM + TTS） */
   sendVoiceBlob: (
@@ -389,30 +392,70 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (inFlightSends.current.has(clientId)) return;
       inFlightSends.current.set(clientId,friendId);
       setTyping((state) => ({ ...state, [friendId]: true }));
-      const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+      const startedAt = nowMs();
+      const streamId = `stream-${clientId}`;
+      let firstTokenAt: number | null = null;
+      let streamedText = "";
       try {
-        const fresh = await apiSendText(friendId, text, clientId);
+        let fresh: Message[] | null;
+        const streamFn = Object.prototype.hasOwnProperty.call(apiFacade, "sendTextStream")
+          ? apiFacade.sendTextStream
+          : undefined;
+        if (typeof streamFn === "function") {
+          fresh = await streamFn(friendId, text, clientId, {
+            onDelta: (delta) => {
+              if (!delta) return;
+              if (firstTokenAt === null) firstTokenAt = nowMs();
+              streamedText += delta;
+              setTyping((state) => (state[friendId] ? { ...state, [friendId]: false } : state));
+              const streamMsg: Message = {
+                id: streamId,
+                friendId,
+                from: "friend",
+                kind: "text",
+                text: streamedText,
+                time: new Date().toISOString(),
+                read: true,
+              };
+              setMessages((list) => {
+                const idx = list.findIndex((m) => m.id === streamId);
+                if (idx >= 0) {
+                  const next = [...list];
+                  next[idx] = { ...next[idx], text: streamedText };
+                  return next;
+                }
+                return [...list, streamMsg];
+              });
+            },
+          });
+        } else {
+          fresh = await apiSendText(friendId, text, clientId);
+        }
         if (!fresh) throw new Error("send_failed");
-        const elapsedMs = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt);
+        const clientTotalMs = Math.max(0, nowMs() - startedAt);
+        const clientTtftMs = firstTokenAt !== null ? Math.max(0, firstTokenAt - startedAt) : clientTotalMs;
         const hasReply = fresh.some((m) => m.from !== "me" && m.kind !== "ad" && m.kind !== "system");
         if (hasReply) {
           void clientApi.latency?.({
             turn_ref: clientId,
             channel: "chat_text",
-            client_ttft_ms: Math.round(elapsedMs * 100) / 100,
-            client_total_ms: Math.round(elapsedMs * 100) / 100,
+            client_ttft_ms: Math.round(clientTtftMs * 100) / 100,
+            client_total_ms: Math.round(clientTotalMs * 100) / 100,
           })?.catch(() => undefined);
         }
-        setMessages((list) => mergeMessages(list, fresh, [tempId]));
+        setMessages((list) => mergeMessages(list, fresh, [tempId, streamId]));
         scheduleAudioRefresh(friendId, fresh);
         const active=useNavigation.getState().route;
         if (active.name==='chat' && active.friendId===friendId) {
           setFriends((list) => list.map((friend) => friend.id === friendId ? { ...friend, unread: 0 } : friend));
         }
       } catch {
-        /* 失败不再无限「发送中」：保留气泡并标 failed，点重试复用同一 clientId */
+        /* 失败不再无限「发送中」：移除半截流式气泡，保留用户气泡并标 failed，点重试复用同一 clientId */
         setMessages((list) =>
-          list.map((m) => (m.clientId === clientId ? { ...m, failed: true } : m)),
+          list
+            .filter((m) => m.id !== streamId)
+            .map((m) => (m.clientId === clientId ? { ...m, failed: true } : m)),
         );
         showToast("消息发送失败，点气泡旁的「重试」", "error");
       } finally {
@@ -452,7 +495,50 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [postText]);
 
   const retryingAudio = useRef(new Set<string>());
+  const speakingMessages = useRef(new Set<string>());
   const requestingSuggestions = useRef(new Set<string>());
+
+  const speakMessage = useCallback(async (messageId: string): Promise<string | null> => {
+    const target = messages.find((message) => message.id === messageId);
+    if (!target) return null;
+    if (target.audio) return target.audio;
+    if (speakingMessages.current.has(messageId)) return null;
+    const speakFn = Object.prototype.hasOwnProperty.call(apiFacade, "speakMessage")
+      ? apiFacade.speakMessage
+      : undefined;
+    if (typeof speakFn !== "function") return null;
+    speakingMessages.current.add(messageId);
+    setMessages((list) => list.map((m) =>
+      m.id === messageId ? { ...m, audioStatus: "generating", audioPending: true, audioError: undefined } : m,
+    ));
+    try {
+      const result = await speakFn(messageId, target.friendId);
+      const audioUrl = result?.audioUrl ?? result?.message?.audio ?? null;
+      if (!audioUrl) throw new Error("朗读生成失败，请重试");
+      const updated: Message = {
+        ...target,
+        ...(result?.message ?? {}),
+        text: target.text || result?.message?.text || "",
+        audio: audioUrl,
+        audioStatus: "ready",
+        audioPending: false,
+        audioError: undefined,
+      };
+      setMessages((list) => mergeMessages(list, [updated]));
+      return audioUrl;
+    } catch (error) {
+      const errMsg = error instanceof Error && error.message ? error.message : "朗读失败，请重试";
+      setMessages((list) => list.map((m) =>
+        m.id === messageId
+          ? { ...m, text: m.text || target.text, audioStatus: "failed", audioPending: false, audioError: errMsg }
+          : m,
+      ));
+      showToast(errMsg, "error");
+      return null;
+    } finally {
+      speakingMessages.current.delete(messageId);
+    }
+  }, [messages, showToast]);
   const requestSuggestion = useCallback(async (messageId: string) => {
     const target = messages.find((message) => message.id === messageId);
     if (!target || !canRequestSuggestion(target) || requestingSuggestions.current.has(messageId)) return;
@@ -873,6 +959,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sendText,
       retryMessage,
       retryAudio,
+      speakMessage,
       requestSuggestion,
       sendVoiceBlob,
       sendImage,
@@ -920,6 +1007,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sendText,
       retryMessage,
       retryAudio,
+      speakMessage,
       requestSuggestion,
       sendVoiceBlob,
       sendImage,
