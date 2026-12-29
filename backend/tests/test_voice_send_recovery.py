@@ -95,6 +95,7 @@ async def test_retry_of_completed_voice_returns_existing_reply_without_stt(voice
 
 
 async def test_retry_after_audio_timeout_preserves_both_messages_and_releases_capacity(voice_chat, monkeypatch):
+    monkeypatch.setenv("SE_CHAT_TEXT_DEFAULT", "0")
     chat, friend, db = voice_chat
     synthesis_started = asyncio.Event()
 
@@ -139,6 +140,7 @@ async def test_quality_failures_log_codes_and_metrics_without_private_content(
     chat, friend, db = voice_chat
     chat.engines.llm.uses_mock = False
     monkeypatch.setenv("SE_CHARACTER_QUALITY", "1")
+    monkeypatch.setenv("SE_QUALITY_CHAT_MODE", "sync")
     monkeypatch.setattr(chat, "_turn_plan", lambda *a, **k: SimpleNamespace())
     monkeypatch.setattr(chat, "_after_reply_hooks", lambda *a, **k: None)
     monkeypatch.setattr(chat, "_quality_context", lambda *a, **k: {

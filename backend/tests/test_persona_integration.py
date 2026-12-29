@@ -497,7 +497,8 @@ def test_life_facts_are_bounded_and_not_a_data_dump(db):
 # --------------------------------------------------------------------------- #
 # F. 性能 / 成本
 # --------------------------------------------------------------------------- #
-def test_one_chat_turn_generates_candidates_then_reviews_once(db):
+def test_one_chat_turn_generates_candidates_then_reviews_once(db, monkeypatch):
+    monkeypatch.setenv("SE_QUALITY_CHAT_MODE", "sync")
     llm = _CountingLLM(reply="Yeah, same here.")
     responses = iter([
         {"decision": "reply", "candidates": [{"content": "Yeah, same here.", "proposed_facts": []},

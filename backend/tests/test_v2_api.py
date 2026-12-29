@@ -111,7 +111,8 @@ def _wav_bytes(seconds: float = 0.4, sr: int = 16000) -> bytes:
 
 
 @pytest.fixture()
-def client(tmp_path):
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("SE_CHAT_TEXT_DEFAULT", "0")
     db = DB(str(tmp_path / "v2.db"))
     db.init()
     audio = AudioStore(str(tmp_path))
@@ -581,7 +582,8 @@ async def test_friend_replying_status_and_list_flag(client):
     assert status["replying"] is False and status["started_at"] is None
 
 
-async def test_call_summary_not_replayed_into_chat_context(client):
+async def test_call_summary_not_replayed_into_chat_context(client, monkeypatch):
+    monkeypatch.setenv("SE_QUALITY_CHAT_MODE", "sync")
     http, services = client
     friend = await _make_friend(services)
     services.db.add_message(

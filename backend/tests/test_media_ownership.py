@@ -142,7 +142,8 @@ def test_email_mode_signed_audio_bypasses_header_gate_but_not_archived_owner(env
 # fixture：真实 DB + v2 路由 + 媒体令牌路由，离线引擎
 # --------------------------------------------------------------------------- #
 @pytest.fixture()
-def env(tmp_path):
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("SE_CHAT_TEXT_DEFAULT", "0")
     db = DB(str(tmp_path / "v2.db"))
     db.init()
     ensure_schema(db, seed=False)  # v3_users（身份）等表

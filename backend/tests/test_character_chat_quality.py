@@ -22,6 +22,7 @@ def quality_chat(tmp_path, monkeypatch):
     chat = ChatService(SimpleNamespace(llm=SimpleNamespace(uses_mock=False)), database,
                        SimpleNamespace(build_context=lambda *a, **k: ""), None, None, None)
     monkeypatch.setenv("SE_CHARACTER_QUALITY", "1")
+    monkeypatch.setenv("SE_QUALITY_CHAT_MODE", "sync")
     from app.v3 import quality_engine as module
     monkeypatch.setattr(module, "record_trace", lambda *a, **k: None)
     monkeypatch.setattr(module, "generate", None)
@@ -129,6 +130,7 @@ async def test_saved_text_details_are_committed_before_waiting_for_audio(quality
         return None, 0
 
     engine.generate = generate
+    monkeypatch.setenv("SE_CHAT_TEXT_DEFAULT", "0")
     monkeypatch.setattr(chat, "_synth_friend_audio", synth)
     monkeypatch.setattr(chat, "_maybe_refer", lambda *a: _empty())
     monkeypatch.setattr(chat, "_maybe_ad_message", lambda *a: _empty())
@@ -461,6 +463,7 @@ async def test_conflicting_generated_details_are_rechecked_before_saving_either_
         return None, 0
 
     engine.generate = generate
+    monkeypatch.setenv("SE_CHAT_TEXT_DEFAULT", "0")
     monkeypatch.setattr(chat, "_synth_friend_audio", synth)
     first = await chat._llm_reply(friend, "What did you drink?", [], [])
     second = await chat._llm_reply(friend, "What did you drink?", [], [])

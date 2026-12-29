@@ -36,6 +36,7 @@ class FakeDB:
 @pytest.mark.asyncio
 async def test_deferred_voice_returns_text_then_updates_audio(monkeypatch, tmp_path) -> None:
     from app.v2.db import DB
+    monkeypatch.setenv("SE_CHAT_TEXT_DEFAULT", "0")
     monkeypatch.setenv("SE_TTS_DEFER_AUDIO", "1")
     db = DB(str(tmp_path / 'deferred.db'))
     db.init()

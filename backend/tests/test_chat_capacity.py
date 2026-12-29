@@ -143,6 +143,7 @@ def test_usage_budget_is_persistent_atomic_and_day_scoped(tmp_path):
 @pytest.mark.asyncio
 async def test_failed_audio_is_visible_and_retry_does_not_repeat_llm(tmp_path, monkeypatch):
     from backend.tests.test_chat_idempotency import _client
+    monkeypatch.setenv('SE_CHAT_TEXT_DEFAULT', '0')
     monkeypatch.setenv('SE_TTS_DEFER_AUDIO', '0')
     client, services, db = _client(tmp_path)
     friend = db.create_friend({'name': 'Niamh'})
@@ -207,9 +208,10 @@ async def test_llm_reserves_each_actual_attempt_before_network(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_audio_timeout_is_terminal_and_does_not_leave_slots(tmp_path):
+async def test_audio_timeout_is_terminal_and_does_not_leave_slots(tmp_path, monkeypatch):
     from backend.tests.test_chat_idempotency import _client
     from app.capacity import CapacityError
+    monkeypatch.setenv('SE_CHAT_TEXT_DEFAULT', '0')
     client, services, db = _client(tmp_path)
     friend = db.create_friend({'name': 'Niamh'})
     started = asyncio.Event()
@@ -246,9 +248,10 @@ async def test_retry_old_client_id_only_returns_its_own_reply(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_cancel_during_message_insert_cannot_leave_queued_audio(tmp_path):
+async def test_cancel_during_message_insert_cannot_leave_queued_audio(tmp_path, monkeypatch):
     import threading
     from backend.tests.test_chat_idempotency import _client
+    monkeypatch.setenv('SE_CHAT_TEXT_DEFAULT', '0')
     client, services, db = _client(tmp_path)
     friend = db.create_friend({'name': 'Niamh'})
     entered, release = threading.Event(), threading.Event()
@@ -364,6 +367,7 @@ async def test_background_waiting_for_llm_slot_yields_it_to_foreground(monkeypat
 async def test_cancel_after_deferred_voice_spawn_drains_turn_audio(tmp_path, monkeypatch):
     from backend.tests.test_chat_idempotency import _client
     from app.capacity import CapacityError
+    monkeypatch.setenv('SE_CHAT_TEXT_DEFAULT', '0')
     monkeypatch.setenv('SE_TTS_DEFER_AUDIO', '1')
     client, services, db = _client(tmp_path)
     friend = db.create_friend({'name': 'Niamh'})

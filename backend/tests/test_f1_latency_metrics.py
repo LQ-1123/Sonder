@@ -218,6 +218,8 @@ def test_chat_service_records_server_latency_for_quality_and_streaming_paths(tmp
     monkeypatch.setenv("SE_VOICE_STRICT", "0")
     monkeypatch.setenv("SE_LATENCY_PHASE", "m0_before")
     monkeypatch.setenv("SE_CHARACTER_QUALITY", "1")
+    monkeypatch.setenv("SE_QUALITY_CHAT_MODE", "sync")
+    monkeypatch.setenv("SE_CHAT_TEXT_DEFAULT", "0")
     monkeypatch.setenv("SE_TTS_DEFER_AUDIO", "0")
 
     db = _make_db(tmp_path)
