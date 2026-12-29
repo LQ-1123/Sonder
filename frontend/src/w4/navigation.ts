@@ -24,6 +24,7 @@ export function sectionOf(route: Route): Section {
     case "moments":
       return "discover";
     case "expressions":
+    case "memories":
     case "me":
     case "settings":
       return "me";
@@ -54,6 +55,7 @@ export function parseRoute(hash: string): Route {
     case "persona": return parts[1] ? { name: "persona", personaId: parts[1] } : { name: "discover" };
     case "events": return { name: "events" };
     case "expressions": return { name: "expressions" };
+    case "memories": return { name: "memories" };
     case "me": return { name: "me" };
     case "settings": return { name: "settings", section: parts[1] };
     case "requests": return { name: "requests" };
@@ -79,6 +81,7 @@ export function backRoute(route: Route): Route {
     case "events": return { name: "discover" };
     case "settings": return route.section ? { name: "settings" } : { name: "me" };
     case "expressions": return { name: "me" };
+    case "memories": return { name: "me" };
     case "requests": return { name: "discover" };
     default: return route;
   }
@@ -129,6 +132,7 @@ export function isInternalNotificationRoute(route: string): boolean {
     case "chats":
     case "events":
     case "expressions":
+    case "memories":
     case "me":
     case "requests":
       return single;

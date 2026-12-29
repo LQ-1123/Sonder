@@ -21,6 +21,7 @@ export type Route =
   | { name: "contacts" }
   | { name: "contact"; friendId: string }
   | { name: "expressions" }
+  | { name: "memories" }
   | { name: "me" }
   | { name: "settings"; section?: string }
   | { name: "requests" };

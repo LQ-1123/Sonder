@@ -1137,7 +1137,14 @@ export function ChatPane({
               </button>
             </div>
             <div className="w4-info-scroll">
-              <FriendInfo friend={friend} />
+              <FriendInfo
+                friend={friend}
+                onOpenMemories={() => {
+                  setInfoOpen(false);
+                  setMobileInfo(false);
+                  navigate({ name: "memories" });
+                }}
+              />
               <div className="w4-info-actions">
                 {!singlePenpalMode ? (
                   <button

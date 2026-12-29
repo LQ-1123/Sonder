@@ -47,6 +47,7 @@ import { ContactDetailPane } from "./components/ContactDetailPane";
 import { PeopleView } from "./components/DiscoverPane";
 import { DiscoverIndex } from "./components/DiscoverIndex";
 import { NotesPane } from "./components/NotesPane";
+import { MemoryBookPane } from "./components/MemoryBookPane";
 import { MePane } from "./components/MePane";
 import { SettingsPane } from "./components/SettingsPane";
 import { EmptyState } from "./components/EmptyState";
@@ -227,7 +228,7 @@ function Shell() {
     const allowedInSingle =
       route.name === "chat"
         ? route.friendId === lockedPenpalId
-        : route.name === "expressions" || route.name === "me" || route.name === "settings";
+        : route.name === "expressions" || route.name === "memories" || route.name === "me" || route.name === "settings";
     if (!allowedInSingle) {
       navigateTo({ name: "chat", friendId: lockedPenpalId });
     }
@@ -244,6 +245,7 @@ function Shell() {
   const main = (() => {
     if (lockedPenpalId) {
       if (route.name === "expressions") return <NotesPane />;
+      if (route.name === "memories") return <MemoryBookPane onBack={back} />;
       if (route.name === "me") return <MePane navigate={navigate} />;
       if (route.name === "settings") return <SettingsPane section={route.section} navigate={navigate} />;
       return <ChatPane friendId={lockedPenpalId} onBack={back} navigate={navigate} />;
@@ -275,6 +277,8 @@ function Shell() {
         return <PersonaProfileView personaId={route.personaId} navigate={navigate} />;
       case "expressions":
         return <NotesPane />;
+      case "memories":
+        return <MemoryBookPane onBack={back} />;
       case "me":
         return <MePane navigate={navigate} />;
       case "settings":

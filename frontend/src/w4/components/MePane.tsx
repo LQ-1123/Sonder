@@ -11,6 +11,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useState } from "react";
 import {
   BookMarked,
+  Brain,
   ChevronRight,
   Pencil,
   ShieldCheck,
@@ -119,8 +120,16 @@ export function MePane({ navigate }: { navigate: (r: Route) => void }) {
           </header>
 
           <section className="w4-me-group" aria-label="练习">
-            <h2 className="w4-me-group-title">练习</h2>
+            <h2 className="w4-me-group-title">练习与记忆</h2>
             <div className="w4-me-card">
+              <button className="w4-me-row" onClick={() => navigate({ name: "memories" })}>
+                <span className="w4-me-row-icon">
+                  <Brain size={18} strokeWidth={1.8} />
+                </span>
+                <span className="w4-me-row-label">TA 眼里的你</span>
+                <span className="w4-me-row-value">查看 · 修改 · 删除记忆</span>
+                <ChevronRight size={16} className="w4-me-row-chevron" />
+              </button>
               <button className="w4-me-row" onClick={() => navigate({ name: "expressions" })}>
                 <span className="w4-me-row-icon">
                   <BookMarked size={18} strokeWidth={1.8} />

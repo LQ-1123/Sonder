@@ -1,0 +1,158 @@
+/* ===========================================================================
+   F4 记忆本「TA 眼里的你」（只用 --md-* 语义变量）
+   =========================================================================== */
+
+.se-mem-wrap {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--space-5) var(--space-4) calc(var(--space-8) + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.se-mem-intro {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.65;
+  color: var(--md-on-surface-variant);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--shape-lg);
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--material-hairline);
+}
+
+.se-mem-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--shape-lg);
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--material-hairline);
+}
+
+.se-mem-select {
+  flex: 0 0 auto;
+  padding: 8px 10px;
+  border-radius: var(--shape-md);
+  border: 1px solid var(--material-hairline);
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: var(--text-xs);
+}
+
+.se-mem-input {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: var(--shape-md);
+  border: 1px solid var(--material-hairline);
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.se-mem-input:focus,
+.se-mem-select:focus {
+  outline: none;
+  border-color: var(--md-primary);
+}
+
+.se-mem-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.se-mem-tab {
+  padding: 6px 12px;
+  border-radius: var(--shape-full);
+  border: 1px solid var(--material-hairline);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface-variant);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.se-mem-tab.is-on {
+  border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary) 14%, transparent);
+  color: var(--md-primary);
+  font-weight: var(--weight-medium);
+}
+
+.se-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.se-mem-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--shape-lg);
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--material-hairline);
+}
+
+.se-mem-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.se-mem-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.se-mem-tag {
+  padding: 2px 8px;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-primary) 12%, transparent);
+  color: var(--md-primary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+}
+
+.se-mem-source {
+  font-size: 11px;
+  color: var(--md-on-surface-variant);
+}
+
+.se-mem-content {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--md-on-surface);
+  word-break: break-word;
+}
+
+.se-mem-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.se-mem-edit-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.se-mem-empty {
+  padding: var(--space-7) var(--space-4);
+  text-align: center;
+  color: var(--md-on-surface-variant);
+  font-size: var(--text-sm);
+  border-radius: var(--shape-lg);
+  border: 1px dashed var(--material-hairline);
+}

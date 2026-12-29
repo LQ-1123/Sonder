@@ -79,6 +79,29 @@ export interface PenpalApiError extends Error {
   code?: string;
 }
 
+export type MemoryCategory = "profile" | "interest" | "weakness" | "recent_event" | "episode" | "open_loop";
+
+export interface MemoryItem {
+  id: string;
+  friend_id: string;
+  category: MemoryCategory;
+  slot_key: string;
+  content: string;
+  follow_up_after: string;
+  loop_status: string;
+  source: "auto" | "user" | string;
+  user_edited: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryListResponse {
+  friend_id: string;
+  friend_name: string;
+  items: MemoryItem[];
+  tombstone_count: number;
+}
+
 export interface CallTicket {
   call_id: string;
   ticket: string;
@@ -279,6 +302,24 @@ export const clientApi = {
     request<{ expression: Record<string, unknown> }>("/api/v2/expressions", {
       method: "POST",
       body: JSON.stringify(fields),
+    }),
+  listMemories: (friendId?: string) => {
+    const q = friendId ? `?friend_id=${encodeURIComponent(friendId)}` : "";
+    return request<MemoryListResponse>(`/api/v3/memories${q}`);
+  },
+  createMemory: (payload: { friend_id?: string; category: MemoryCategory; content: string; slot_key?: string }) =>
+    request<{ item: MemoryItem }>("/api/v3/memories", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateMemory: (itemId: string, payload: { content: string; loop_status?: string }) =>
+    request<{ item: MemoryItem }>(`/api/v3/memories/${encodeURIComponent(itemId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteMemory: (itemId: string) =>
+    request<{ ok: boolean; deleted_id: string }>(`/api/v3/memories/${encodeURIComponent(itemId)}`, {
+      method: "DELETE",
     }),
   registerDevice: (registration_id: string, vendor?: string) =>
     request<void>("/api/v3/client/devices", {

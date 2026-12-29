@@ -11,7 +11,13 @@ import type { Friend } from "../model";
 import { useApp } from "../store";
 import { Avatar } from "../ui";
 
-export function FriendInfo({ friend }: { friend: Friend }) {
+export function FriendInfo({
+  friend,
+  onOpenMemories,
+}: {
+  friend: Friend;
+  onOpenMemories?: () => void;
+}) {
   const { expressions } = useApp(useShallow((state) => ({ expressions: state.expressions })));
   const fromThisFriend = expressions.filter((e) => e.sourceFriendId === friend.id).length;
 
@@ -76,6 +82,16 @@ export function FriendInfo({ friend }: { friend: Friend }) {
             <Sparkles size={12} strokeWidth={1.8} />
             {friend.openLoops[0]}
           </div>
+        ) : null}
+        {onOpenMemories ? (
+          <button
+            type="button"
+            className="w4-info-btn"
+            style={{ marginTop: 10, width: "100%" }}
+            onClick={onOpenMemories}
+          >
+            管理 TA 眼里的你
+          </button>
         ) : null}
       </div>
 
