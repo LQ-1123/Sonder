@@ -573,6 +573,9 @@ async def add_persona_friend(
     body: FriendBody | None = None,
     user_id: str = Depends(bind_current_user),
 ) -> dict:
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="当前为单一笔友模式，不支持从广场添加好友")
     service = _v3(request)
     try:
         result = await _run(
@@ -588,6 +591,9 @@ async def add_persona_friend(
 async def remove_persona_friend(
     request: Request, persona_id: str, user_id: str = Depends(bind_current_user)
 ) -> dict:
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="笔友已锁定，无法解除或更换")
     service = _v3(request)
     removed = await _run(service.remove_friend, user_id, persona_id)
     if not removed:
@@ -743,6 +749,9 @@ async def read_event(
 async def accept_event(
     request: Request, event_id: str, user_id: str = Depends(bind_current_user)
 ) -> dict:
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="当前为单一笔友模式，不支持好友申请操作")
     service = _v3(request)
     result = await _run(service.respond_friend_request, user_id, event_id, accept=True)
     if result is None:
@@ -754,6 +763,9 @@ async def accept_event(
 async def decline_event(
     request: Request, event_id: str, user_id: str = Depends(bind_current_user)
 ) -> dict:
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="当前为单一笔友模式，不支持好友申请操作")
     service = _v3(request)
     result = await _run(service.respond_friend_request, user_id, event_id, accept=False)
     if result is None:

@@ -3010,6 +3010,9 @@ class ChatService:
     # 裂变推荐
     # ------------------------------------------------------------------ #
     async def _maybe_refer(self, friend: dict) -> dict | None:
+        from app.v3 import penpal as penpal_mod
+        if penpal_mod.single_penpal_mode():
+            return None
         try:
             if not social.should_refer(friend):
                 return None

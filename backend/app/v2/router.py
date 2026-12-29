@@ -965,6 +965,9 @@ TARGET_LANG_SKIP_RATE = 0.3
 
 @router.post("/friends/discover")
 async def discover_friend(request: Request, body: DiscoverBody | None = None) -> dict:
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="当前为单一笔友模式，广场与偶遇已关闭，请通过「捏出你的笔友」创建唯一笔友")
     services = _services(request)
     body = body or DiscoverBody()
     has_filters = bool(
@@ -1041,6 +1044,9 @@ async def change_friend_voice(request: Request, friend_id: str, body: VoiceChang
 
     改的是 voice_id + rate/pitch —— 只改 voice_id 会让语速/音高沿用旧原型，听感不到位。
     """
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="笔友设定已锁定，无法修改")
     if os.getenv("SE_VOICE_STRICT", "0").lower() in ("1", "true", "yes"):
         raise HTTPException(status_code=403, detail="人物声线由管理端统一绑定")
     services = _services(request)
@@ -1234,6 +1240,9 @@ async def get_friend(request: Request, friend_id: str) -> dict:
 
 @router.post("/friends/{friend_id}/accept")
 async def accept_friend(request: Request, friend_id: str) -> dict:
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="当前为单一笔友模式，不支持好友申请操作")
     services = _services(request)
     from app.v3.friendship_decisions import decide_friend
     result = await _thread(decide_friend, services.db, current_user_id(), friend_id, accept=True)
@@ -1270,6 +1279,9 @@ async def accept_friend(request: Request, friend_id: str) -> dict:
 
 @router.post("/friends/{friend_id}/decline")
 async def decline_friend(request: Request, friend_id: str) -> dict:
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="当前为单一笔友模式，不支持好友申请操作")
     services = _services(request)
     from app.v3.friendship_decisions import decide_friend
     result = await _thread(decide_friend, services.db, current_user_id(), friend_id, accept=False)
@@ -1281,6 +1293,9 @@ async def decline_friend(request: Request, friend_id: str) -> dict:
 @router.delete("/friends/{friend_id}")
 async def delete_friend(request: Request, friend_id: str) -> dict:
     """删除好友：级联删除聊天记录/朋友圈，并清理对应音频文件。"""
+    from app.v3 import penpal as penpal_mod
+    if penpal_mod.single_penpal_mode():
+        raise HTTPException(status_code=403, detail="笔友已锁定，无法删除或更换")
     services = _services(request)
     friend = await _thread(services.db.get_friend, friend_id)
     if friend is None:

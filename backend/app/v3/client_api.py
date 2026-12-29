@@ -90,6 +90,11 @@ async def set_preferences(body: PreferencePatch, request: Request):
 
 
 def bootstrap_data(db, user):
+    from app.v3 import penpal as penpal_mod
+
+    penpal_mod.ensure_schema(db)
+    sp_mode = penpal_mod.single_penpal_mode()
+    lock_row = penpal_mod.get_lock_row(db, user)
     with db._lock:
         rows = db.conn.execute("SELECT * FROM friends WHERE owner_user_id=? AND status IN ('active','pending_request') ORDER BY last_interaction_at DESC,created_at DESC", (user,)).fetchall()
         # 每个好友一次索引定位取最后一条；旧写法是「对好友的每条消息各跑一次子查询」，
@@ -107,23 +112,41 @@ def bootstrap_data(db, user):
         active, pending, conversations = [], [], []
         for row in rows:
             friend = db._row_to_dict(row, 'friends')
+            if sp_mode:
+                if not lock_row or friend['id'] != lock_row['friend_id']:
+                    continue
             state = local_state(friend.get('timezone') or 'UTC')
             last = _message_public(last_by_id.get(friend['id']))
             friend.update(unread=unread.get(friend['id'], 0), last_message=last,
                           local_time=state['local_time'], local_period=state['period'],
                           local_activity=state['activity'], replying=False,
+                          is_ai=True,
+                          locked_at=(lock_row['locked_at'] if lock_row and friend['id'] == lock_row['friend_id'] else None),
                           greeting=str((last or {}).get('transcript') or ''),
                           greeting_audio=(last or {}).get('audio_url'))
             if friend['status'] == 'active':
                 active.append(friend)
                 if last:
                     conversations.append({'friend_id': friend['id'], 'last_message': last, 'unread': friend['unread']})
-            else:
+            elif not sp_mode:
                 pending.append(friend)
         expressions = [_expression_public(e) for e in db.list_expressions()]
-    return {'profile': profile, 'friends': active, 'requests': pending,
-            'conversations': conversations, 'expressions': expressions, 'unread_events': unread_events,
-            'capabilities': {'call_protocol': 1, 'event_protocol': 1, 'chat_protocol': 'sleep-v1', 'min_client_version': '4.0.0'}}
+    return {
+        'profile': profile,
+        'friends': active,
+        'requests': [] if sp_mode else pending,
+        'conversations': conversations,
+        'expressions': expressions,
+        'unread_events': 0 if sp_mode else unread_events,
+        'penpal': {
+            'single_penpal_mode': sp_mode,
+            'locked': lock_row is not None,
+            'friend_id': lock_row['friend_id'] if lock_row else None,
+            'persona_id': lock_row['persona_id'] if lock_row else None,
+            'locked_at': lock_row['locked_at'] if lock_row else None,
+        },
+        'capabilities': {'call_protocol': 1, 'event_protocol': 1, 'chat_protocol': 'sleep-v1', 'min_client_version': '4.0.0', 'single_penpal': sp_mode},
+    }
 
 
 @router.get('/notifications')

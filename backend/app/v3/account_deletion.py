@@ -38,11 +38,12 @@ def ensure_schema(db: Any) -> None:
     from app.v3.character_reservations import ensure_tables
     from app.v3.character_memory import ensure_tables as ensure_memories
     from app.v3.quality_engine import ensure_trace_schema
-    from app.v3 import latency_metrics
+    from app.v3 import latency_metrics, penpal
     ensure_tables(db)
     ensure_memories(db)
     ensure_trace_schema(db)
     latency_metrics.ensure_schema(db)
+    penpal.ensure_schema(db)
     with db._lock, db.conn:
         db.conn.execute("CREATE TABLE IF NOT EXISTS account_deletion_challenges (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, "
                         "code_hash TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, "
@@ -287,6 +288,17 @@ def status(db: Any, receipt: str) -> dict:
 
 def _erase_rows(db, uid: str) -> None:
     tables = _tables(db.conn)
+    if "user_penpals" in tables and "personas" in tables:
+        private_personas = [
+            row[0]
+            for row in db.conn.execute("SELECT persona_id FROM user_penpals WHERE user_id=?", (uid,)).fetchall()
+        ]
+        for pid in private_personas:
+            if "role_daily_schedules" in tables:
+                db.conn.execute("DELETE FROM role_daily_schedules WHERE persona_id=?", (pid,))
+            if "role_schedule_planning" in tables:
+                db.conn.execute("DELETE FROM role_schedule_planning WHERE persona_id=?", (pid,))
+            db.conn.execute("DELETE FROM personas WHERE id=? AND status='private_penpal'", (pid,))
     if "friend_message_counts" in tables:
         db.conn.execute("DELETE FROM friend_message_counts WHERE friend_id IN (SELECT friend_id FROM account_deleted_friends WHERE user_id=?)", (uid,))
     if "web_search_cache" in tables:
