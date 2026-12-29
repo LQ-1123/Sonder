@@ -258,6 +258,8 @@ describe("Sonder v2 UI views", () => {
     expect(html).toContain("朗读");
     expect(html).toContain("TTS 尚未配置，请稍后重试");
     expect(html).toContain("重试");
+    expect(html).toContain("sv2-phone-statusbar");
+    expect(html).toContain("sv2-phone-island");
   });
 
   it("renders ExpressionsPanel with saved items, weekly practice summary, and filter tabs", () => {

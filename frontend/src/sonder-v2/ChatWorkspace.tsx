@@ -69,6 +69,7 @@ interface ChatWorkspaceProps {
   onSleepStateChange?: (state: SleepState | null) => void;
   onSpeakingChange?: (speaking: boolean) => void;
   onThinkingChange?: (thinking: boolean) => void;
+  onTextingChange?: (texting: boolean) => void;
   onWoken?: () => void;
   externalWakeSignal?: number;
   hasNewMemory?: boolean;
@@ -76,9 +77,22 @@ interface ChatWorkspaceProps {
   onHideChat?: () => void;
   mobileSheetMode?: "half" | "expanded" | "collapsed";
   onChangeMobileSheetMode?: (mode: "half" | "expanded" | "collapsed") => void;
+  previewTexting?: boolean;
   /** Optional fixtures for deterministic SSR / unit tests */
   initialMessages?: ChatMessage[];
   initialSleepState?: SleepState | null;
+}
+
+function formatUserClock(): string {
+  try {
+    return new Intl.DateTimeFormat("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(new Date());
+  } catch {
+    return "09:41";
+  }
 }
 
 function makeClientId(): string {
@@ -156,6 +170,7 @@ export function ChatWorkspace({
   onSleepStateChange,
   onSpeakingChange,
   onThinkingChange,
+  onTextingChange,
   onWoken,
   externalWakeSignal = 0,
   hasNewMemory = false,
@@ -163,6 +178,7 @@ export function ChatWorkspace({
   onHideChat,
   mobileSheetMode = "half",
   onChangeMobileSheetMode,
+  previewTexting = false,
   initialMessages,
   initialSleepState = null,
 }: ChatWorkspaceProps) {
@@ -181,6 +197,7 @@ export function ChatWorkspace({
   const [localClock, setLocalClock] = useState(() =>
     formatLocalClock(friend.timezone, friend.localTime),
   );
+  const [userClock, setUserClock] = useState(() => formatUserClock());
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -207,11 +224,13 @@ export function ChatWorkspace({
   const composingRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Live local clock
+  // Live local clock (penpal timezone + user phone status bar clock)
   useEffect(() => {
     setLocalClock(formatLocalClock(friend.timezone, friend.localTime));
+    setUserClock(formatUserClock());
     const timer = window.setInterval(() => {
       setLocalClock(formatLocalClock(friend.timezone, friend.localTime));
+      setUserClock(formatUserClock());
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [friend.timezone, friend.localTime]);
@@ -289,6 +308,10 @@ export function ChatWorkspace({
   useEffect(() => {
     onThinkingChange?.(sending && !streamingText);
   }, [sending, streamingText, onThinkingChange]);
+
+  useEffect(() => {
+    onTextingChange?.(sending);
+  }, [sending, onTextingChange]);
 
   useEffect(() => {
     onSpeakingChange?.(playingId !== null);
@@ -732,11 +755,63 @@ export function ChatWorkspace({
     else onChangeMobileSheetMode("half");
   };
 
+  const isTextingActive = sending || previewTexting;
+  const islandExpanded = isTextingActive || playingId !== null || isSleeping;
+
   return (
     <section
       className={`sv2-chat ${isSleeping ? "is-sleeping-mode" : ""}`}
       aria-label={`与 ${friend.name} 的对话`}
     >
+      {/* Desktop Light-Skeuomorphic Smartphone Status Bar + Interactive Dynamic Island */}
+      <div className="sv2-phone-statusbar sv2-desktop-only" aria-hidden="true">
+        <span className="sv2-phone-time">{userClock || "09:41"}</span>
+        <div className={`sv2-phone-island ${islandExpanded ? "is-expanded" : ""}`}>
+          {isTextingActive ? (
+            <span className="sv2-island-state">
+              <span className="sv2-island-dots">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span>正在回复…</span>
+            </span>
+          ) : playingId !== null ? (
+            <span className="sv2-island-state is-speaking">
+              <span className="sv2-eq">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span>朗读中</span>
+            </span>
+          ) : isSleeping ? (
+            <span className="sv2-island-state is-sleep">
+              <Moon size={10} />
+              <span>睡眠中</span>
+            </span>
+          ) : (
+            <span className="sv2-island-lens" />
+          )}
+        </div>
+        <span className="sv2-phone-indicators">
+          <svg width="15" height="10" viewBox="0 0 15 10" fill="currentColor">
+            <rect x="0" y="6.5" width="2.5" height="3.5" rx="0.8" />
+            <rect x="4" y="4.5" width="2.5" height="5.5" rx="0.8" />
+            <rect x="8" y="2.2" width="2.5" height="7.8" rx="0.8" />
+            <rect x="12" y="0" width="2.5" height="10" rx="0.8" opacity="0.45" />
+          </svg>
+          <svg width="20" height="10" viewBox="0 0 22 11" fill="none">
+            <rect x="0.75" y="1" width="17.5" height="9" rx="2.6" stroke="currentColor" strokeWidth="1.2" opacity="0.75" />
+            <rect x="2.6" y="2.8" width="12.6" height="5.4" rx="1.2" fill="currentColor" />
+            <rect x="19.5" y="3.6" width="1.6" height="3.8" rx="0.8" fill="currentColor" opacity="0.55" />
+          </svg>
+        </span>
+      </div>
+
+      {/* Mobile subtle sheet drag handle */}
+      <div className="sv2-mobile-sheet-pill sv2-mobile-only" aria-hidden="true" />
+
       {/* Top minimal frosted correspondence header */}
       <header className="sv2-chat-header">
         <div className="sv2-chat-peer">
@@ -754,8 +829,8 @@ export function ChatWorkspace({
             <div className="sv2-chat-peer-meta">
               <span className={`sv2-dot ${isSleeping ? "is-sleeping" : ""}`} aria-hidden />
               <span>
-                {[friend.city, friend.country].filter(Boolean).join(", ")}
-                {localClock ? ` · 当地 ${localClock}` : ""}
+                {friend.city || friend.country}
+                {localClock ? ` · ${localClock}` : ""}
                 {` · ${currentActivity}`}
               </span>
             </div>
@@ -1218,8 +1293,8 @@ export function ChatWorkspace({
                 value={draft}
                 placeholder={
                   isSleeping
-                    ? `给 ${friend.name} 留言（醒来后查看）…`
-                    : `给 ${friend.name} 发消息（${friend.languageLabel}或中文）…`
+                    ? `给 ${friend.name} 留言…`
+                    : `给 ${friend.name} 发消息…`
                 }
                 onChange={(e) => {
                   setDraft(e.target.value);
@@ -1252,6 +1327,11 @@ export function ChatWorkspace({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Desktop Light-Skeuomorphic Smartphone Home Indicator Bar */}
+      <div className="sv2-phone-homebar sv2-desktop-only" aria-hidden="true">
+        <span />
       </div>
 
       {lightboxUrl ? (

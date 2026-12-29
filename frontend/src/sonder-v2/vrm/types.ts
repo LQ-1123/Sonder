@@ -1,6 +1,13 @@
 export type VrmPresetId = "vita" | "male_casual" | "shino" | "victoria" | "custom";
 export type VrmAccessoryId = "none" | "round_glasses" | "square_glasses" | "headphones";
-export type VrmMoodState = "idle" | "thinking" | "speaking" | "sleeping" | "woken" | "poked";
+export type VrmMoodState =
+  | "idle"
+  | "thinking"
+  | "texting"
+  | "speaking"
+  | "sleeping"
+  | "woken"
+  | "poked";
 export type DaylightPhase = "dawn" | "day" | "dusk" | "night";
 export type VrmStageMode = "desk" | "panorama" | "call" | "studio";
 

@@ -909,35 +909,229 @@
   to { transform: rotate(360deg); }
 }
 
-/* ======================================== FLOATING FROSTED CHAT OVERLAY */
+/* ============================ LIGHT-SKEUOMORPHIC SMARTPHONE CHAT CHASSIS */
 
 .sv2-chat-float {
   position: relative;
   z-index: 16;
-  width: min(560px, 46vw);
-  height: calc(100dvh - 28px);
-  margin: 14px 14px 14px auto;
-  border-radius: 22px;
-  overflow: hidden;
+  width: clamp(394px, 34vw, 444px);
+  height: min(812px, calc(100dvh - 28px));
+  margin: auto 24px auto auto;
+  padding: 9px;
+  border-radius: 46px;
   display: flex;
   flex-direction: column;
-  background: rgba(251, 249, 245, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.55);
-  backdrop-filter: blur(22px) saturate(1.25);
-  box-shadow: 0 22px 54px rgba(14, 13, 18, 0.24);
+  /* Brushed warm titanium ceramic chassis */
+  background: linear-gradient(155deg, #eeeae1 0%, #d4cdc1 48%, #bbb3a5 100%);
+  box-shadow:
+    0 28px 64px rgba(14, 13, 18, 0.34),
+    0 5px 16px rgba(14, 13, 18, 0.16),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.8),
+    inset 0 -1.5px 2px rgba(45, 40, 34, 0.24);
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
 }
 
+/* Machined metallic side hardware buttons (volume rocker left, power button right) */
+.sv2-chat-float::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: 118px;
+  width: 3px;
+  height: 44px;
+  border-radius: 3px 0 0 3px;
+  background: linear-gradient(180deg, #dcd5c9, #b4aba0);
+  box-shadow:
+    0 56px 0 0 #c6beb2,
+    -1px 0 2px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}
+
+.sv2-chat-float::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: 152px;
+  width: 3px;
+  height: 62px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, #dcd5c9, #b4aba0);
+  box-shadow: 1px 0 2px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}
+
 :root[data-theme="dark"] .sv2-chat-float {
-  background: rgba(20, 19, 17, 0.82);
-  border-color: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(155deg, #433f3a 0%, #272421 52%, #181614 100%);
+  box-shadow:
+    0 30px 68px rgba(0, 0, 0, 0.56),
+    0 5px 16px rgba(0, 0, 0, 0.32),
+    inset 0 1px 1px rgba(255, 255, 255, 0.22),
+    inset 0 -1.5px 2px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="dark"] .sv2-chat-float::before,
+:root[data-theme="dark"] .sv2-chat-float::after {
+  background: linear-gradient(180deg, #4e4943, #2b2824);
+  box-shadow: 0 56px 0 0 #37332e;
+}
+
+:root[data-theme="dark"] .sv2-chat-float::after {
+  box-shadow: none;
 }
 
 .sv2-chat-float.is-desktop-hidden {
-  transform: translateX(calc(100% + 28px));
+  transform: translateX(calc(100% + 42px));
   opacity: 0;
   pointer-events: none;
+}
+
+/* Inner Smartphone Glass Display */
+.sv2-chat-float > .sv2-chat {
+  border-radius: 37px;
+  overflow: hidden;
+  background: rgba(251, 249, 245, 0.91);
+  backdrop-filter: blur(22px) saturate(1.25);
+  box-shadow:
+    inset 0 0 0 1px rgba(28, 26, 23, 0.14),
+    inset 0 2px 6px rgba(255, 255, 255, 0.65);
+}
+
+:root[data-theme="dark"] .sv2-chat-float > .sv2-chat {
+  background: rgba(21, 20, 18, 0.89);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    inset 0 1px 4px rgba(255, 255, 255, 0.05);
+}
+
+/* Smartphone Top Status Bar & Interactive Dynamic Island */
+.sv2-phone-statusbar {
+  height: 36px;
+  padding: 8px 22px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  color: var(--sv2-ink);
+  user-select: none;
+}
+
+.sv2-phone-time {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  min-width: 44px;
+}
+
+.sv2-phone-island {
+  height: 22px;
+  min-width: 82px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #141312;
+  color: #f7f4ee;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.25),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: min-width 220ms cubic-bezier(0.22, 1, 0.36, 1), padding 220ms ease;
+}
+
+.sv2-phone-island.is-expanded {
+  min-width: 126px;
+  padding: 0 12px;
+}
+
+.sv2-island-lens {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-left: auto;
+  background: radial-gradient(circle at 35% 35%, #3d5270 0%, #171d29 55%, #090a0d 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.sv2-island-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.sv2-island-state.is-speaking {
+  color: #f4b698;
+}
+
+.sv2-island-state.is-sleep {
+  color: #c2bce6;
+}
+
+.sv2-island-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.sv2-island-dots i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #df8262;
+  animation: sv2-pulse 1.05s ease-in-out infinite;
+}
+
+.sv2-island-dots i:nth-child(2) {
+  animation-delay: 180ms;
+}
+
+.sv2-island-dots i:nth-child(3) {
+  animation-delay: 360ms;
+}
+
+.sv2-phone-indicators {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 44px;
+  justify-content: flex-end;
+  color: var(--sv2-ink);
+  opacity: 0.82;
+}
+
+.sv2-phone-homebar {
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(251, 249, 245, 0.56);
+}
+
+:root[data-theme="dark"] .sv2-phone-homebar {
+  background: rgba(20, 19, 17, 0.5);
+}
+
+.sv2-phone-homebar span {
+  width: 116px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sv2-ink);
+  opacity: 0.22;
+}
+
+.sv2-mobile-sheet-pill {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sv2-line-strong);
+  margin: 7px auto 0;
+  flex-shrink: 0;
 }
 
 /* =================================================== SHARED WINDOW ATOMS */
@@ -1858,16 +2052,39 @@
 }
 
 .sv2-msg-row.is-friend .sv2-msg-bubble {
-  background: var(--sv2-penpal-bubble);
-  border: 1px solid var(--sv2-line);
+  background: linear-gradient(180deg, #ffffff 0%, #f9f6f0 100%);
+  border: 1px solid rgba(28, 26, 23, 0.08);
   color: var(--sv2-ink);
-  border-top-left-radius: 5px;
+  border-top-left-radius: 6px;
+  box-shadow:
+    0 2px 7px rgba(28, 26, 23, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+:root[data-theme="dark"] .sv2-msg-row.is-friend .sv2-msg-bubble {
+  background: linear-gradient(180deg, #25221e 0%, #1e1c19 100%);
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .sv2-msg-row.is-me .sv2-msg-bubble {
-  background: var(--sv2-user-bubble);
+  background: linear-gradient(180deg, #f0eae0 0%, #e5ddd0 100%);
+  border: 1px solid rgba(28, 26, 23, 0.07);
   color: var(--sv2-user-ink);
-  border-top-right-radius: 5px;
+  border-top-right-radius: 6px;
+  box-shadow:
+    0 2px 6px rgba(28, 26, 23, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+:root[data-theme="dark"] .sv2-msg-row.is-me .sv2-msg-bubble {
+  background: linear-gradient(180deg, #332e28 0%, #292520 100%);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 2px 7px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
 .sv2-stream-cursor {
@@ -2083,14 +2300,24 @@
   height: 40px;
   padding: 0 13px;
   border-radius: var(--sv2-radius-pill);
-  border: 1px solid var(--sv2-accent);
-  background: var(--sv2-accent-soft);
+  border: 1px solid rgba(184, 82, 51, 0.42);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(184, 82, 51, 0.1));
   color: var(--sv2-accent);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
+  box-shadow:
+    0 1px 3px rgba(28, 26, 23, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+:root[data-theme="dark"] .sv2-voice-trigger {
+  background: linear-gradient(180deg, rgba(223, 130, 98, 0.2), rgba(223, 130, 98, 0.1));
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .sv2-voice-trigger:hover:not(:disabled) {
@@ -2109,10 +2336,12 @@
   line-height: 1.45;
   font-size: 14.5px;
   overflow-y: auto;
+  box-shadow: inset 0 1px 3px rgba(28, 26, 23, 0.08);
 }
 
 .sv2-composer-input:placeholder-shown {
-  overflow-y: hidden;
+  overflow: hidden;
+  scrollbar-width: none;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -2121,12 +2350,15 @@
   width: 40px;
   height: 40px;
   border-radius: var(--sv2-radius-pill);
-  background: var(--sv2-accent);
+  background: linear-gradient(180deg, #c65d3d 0%, var(--sv2-accent) 100%);
   color: var(--sv2-accent-ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  box-shadow:
+    0 2px 7px rgba(184, 82, 51, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
 }
 
 .sv2-send-btn:hover:not(:disabled) {
@@ -2756,10 +2988,22 @@
     bottom: calc(60px + env(safe-area-inset-bottom, 0px));
     width: auto;
     margin: 0;
-    border-radius: 20px;
+    padding: 0;
+    border-radius: 24px;
+    background: transparent;
+    box-shadow: 0 14px 36px rgba(14, 13, 18, 0.24);
     height: 52dvh;
     z-index: 20;
     transition: height 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .sv2-chat-float::before,
+  .sv2-chat-float::after {
+    display: none;
+  }
+
+  .sv2-chat-float > .sv2-chat {
+    border-radius: 24px;
   }
 
   .sv2-chat-float.is-mobile-expanded {

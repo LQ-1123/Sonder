@@ -289,6 +289,7 @@ export function VrmCanvas({
     let renderer: THREE_TYPE.WebGLRenderer | null = null;
     let currentVrm: VRM | null = null;
     let roomHandle: PanoramicRoomHandle | null = null;
+    let handPhoneRef: THREE_TYPE.Group | null = null;
     let vrmUtilsRef: { deepDispose: (obj: THREE_TYPE.Object3D) => void } | null = null;
     let objectUrlToRevoke: string | null = null;
 
@@ -400,45 +401,245 @@ export function VrmCanvas({
         const rightLowerArm = humanoid?.getNormalizedBoneNode("rightLowerArm") ?? null;
         const leftShoulder = humanoid?.getNormalizedBoneNode("leftShoulder") ?? null;
         const rightShoulder = humanoid?.getNormalizedBoneNode("rightShoulder") ?? null;
+        const leftHandBone = humanoid?.getNormalizedBoneNode("leftHand") ?? null;
+        const rightHandBone = humanoid?.getNormalizedBoneNode("rightHand") ?? null;
+        const rawLeftHand = humanoid?.getRawBoneNode("leftHand") ?? leftHandBone;
+        const rawRightHand = humanoid?.getRawBoneNode("rightHand") ?? rightHandBone;
         const rawLeftEye = humanoid?.getRawBoneNode("leftEye") ?? null;
         const rawRightEye = humanoid?.getRawBoneNode("rightEye") ?? null;
 
-        // Auto-detect downward arm drop sign so we NEVER show T-pose
+        // Auto-detect downward arm drop sign using vrm.humanoid.update() so raw bones reflect normalized edits!
+        const rawLeftLower = humanoid?.getRawBoneNode("leftLowerArm") ?? leftLowerArm;
+        const rawRightLower = humanoid?.getRawBoneNode("rightLowerArm") ?? rightLowerArm;
+        const rawLeftUpper = humanoid?.getRawBoneNode("leftUpperArm") ?? leftUpperArm;
+        const rawRightUpper = humanoid?.getRawBoneNode("rightUpperArm") ?? rightUpperArm;
+
         let leftArmDropSign = -1;
         let rightArmDropSign = 1;
-        if (leftUpperArm && leftLowerArm) {
-          leftUpperArm.rotation.z = -1.15;
+        if (leftUpperArm && rawLeftLower) {
+          leftUpperArm.rotation.set(0, 0, -1.15);
+          humanoid?.update();
           vrm.scene.updateMatrixWorld(true);
           const testNeg = new THREE.Vector3();
-          leftLowerArm.getWorldPosition(testNeg);
+          rawLeftLower.getWorldPosition(testNeg);
 
-          leftUpperArm.rotation.z = 1.15;
+          leftUpperArm.rotation.set(0, 0, 1.15);
+          humanoid?.update();
           vrm.scene.updateMatrixWorld(true);
           const testPos = new THREE.Vector3();
-          leftLowerArm.getWorldPosition(testPos);
+          rawLeftLower.getWorldPosition(testPos);
 
           leftArmDropSign = testNeg.y < testPos.y ? -1 : 1;
-          leftUpperArm.rotation.z = leftArmDropSign * 1.18;
+          leftUpperArm.rotation.set(0, 0, leftArmDropSign * 1.18);
         }
-        if (rightUpperArm && rightLowerArm) {
-          rightUpperArm.rotation.z = -1.15;
+        if (rightUpperArm && rawRightLower) {
+          rightUpperArm.rotation.set(0, 0, -1.15);
+          humanoid?.update();
           vrm.scene.updateMatrixWorld(true);
           const testNeg = new THREE.Vector3();
-          rightLowerArm.getWorldPosition(testNeg);
+          rawRightLower.getWorldPosition(testNeg);
 
-          rightUpperArm.rotation.z = 1.15;
+          rightUpperArm.rotation.set(0, 0, 1.15);
+          humanoid?.update();
           vrm.scene.updateMatrixWorld(true);
           const testPos = new THREE.Vector3();
-          rightLowerArm.getWorldPosition(testPos);
+          rawRightLower.getWorldPosition(testPos);
 
           rightArmDropSign = testNeg.y < testPos.y ? -1 : 1;
-          rightUpperArm.rotation.z = rightArmDropSign * 1.18;
+          rightUpperArm.rotation.set(0, 0, rightArmDropSign * 1.18);
         }
+        humanoid?.update();
         vrm.scene.updateMatrixWorld(true);
 
-        // Compute head/eye world height & raw local eye metrics
+        // Auto-detect head pitch sign that tilts head/eyes DOWNWARD (never accidentally look up when texting/sleeping!)
+        let headDownSign = -1;
+        if (headBone && rawLeftEye) {
+          headBone.rotation.set(0.32, 0, 0);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          const eyePosX = new THREE.Vector3();
+          rawLeftEye.getWorldPosition(eyePosX);
+
+          headBone.rotation.set(-0.32, 0, 0);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          const eyeNegX = new THREE.Vector3();
+          rawLeftEye.getWorldPosition(eyeNegX);
+
+          headDownSign = eyePosX.y < eyeNegX.y ? 1 : -1;
+          headBone.rotation.set(0, 0, 0);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+        }
+
+        // Compute head/chest world anchor for geometric texting-arm calibration
         const headWorld = new THREE.Vector3(0, 1.48, 0);
         if (rawHeadBone) rawHeadBone.getWorldPosition(headWorld);
+        const chestWorld = new THREE.Vector3(0, headWorld.y - 0.24, 0);
+        const rawChestBone =
+          humanoid?.getRawBoneNode("upperChest") ??
+          humanoid?.getRawBoneNode("chest") ??
+          chestBone;
+        if (rawChestBone) rawChestBone.getWorldPosition(chestWorld);
+
+        // Calibrate exact Euler angles for natural two-handed texting pose
+        // (elbows stay low & slightly forward, hands meet cleanly in front of chest!)
+        interface ArmPoseAngles {
+          uX: number;
+          uY: number;
+          uZ: number;
+          lX: number;
+          lY: number;
+          lZ: number;
+        }
+        const calibrateTextingArm = (
+          upper: THREE_TYPE.Object3D | null,
+          lower: THREE_TYPE.Object3D | null,
+          rawUpper: THREE_TYPE.Object3D | null,
+          rawLower: THREE_TYPE.Object3D | null,
+          rawHand: THREE_TYPE.Object3D | null,
+          dropSign: number,
+          targetHandPos: THREE_TYPE.Vector3,
+        ): ArmPoseAngles => {
+          const fallback: ArmPoseAngles = {
+            uX: 0.35,
+            uY: 0,
+            uZ: dropSign * 1.05,
+            lX: 0,
+            lY: -dropSign * 1.25,
+            lZ: dropSign * 0.25,
+          };
+          if (!upper || !lower || !rawUpper || !rawLower || !rawHand) return fallback;
+
+          let best = fallback;
+          let bestScore = Number.POSITIVE_INFINITY;
+          const handW = new THREE.Vector3();
+          const elbowW = new THREE.Vector3();
+          const shoulderW = new THREE.Vector3();
+          rawUpper.getWorldPosition(shoulderW);
+
+          const uZCands = [dropSign * 0.85, dropSign * 1.05, dropSign * 1.22];
+          const uXCands = [-0.45, -0.2, 0.2, 0.45];
+          const uYCands = [-0.45, 0, 0.45];
+          const lYCands = [-1.45, -1.05, 1.05, 1.45];
+          const lXCands = [-0.85, -0.35, 0, 0.35, 0.85];
+
+          for (const uZ of uZCands) {
+            for (const uX of uXCands) {
+              for (const uY of uYCands) {
+                for (const lY of lYCands) {
+                  for (const lX of lXCands) {
+                    const lZ = dropSign * 0.14;
+                    upper.rotation.set(uX, uY, uZ);
+                    lower.rotation.set(lX, lY, lZ);
+                    humanoid?.update();
+                    vrm.scene.updateMatrixWorld(true);
+                    rawHand.getWorldPosition(handW);
+                    rawLower.getWorldPosition(elbowW);
+
+                    // Enforce anatomical constraints:
+                    // 1) Elbow MUST hang well below shoulder (never raised out to the side!)
+                    // 2) Elbow stays near/in-front-of torso (never behind back!)
+                    // 3) Hand MUST be cleanly in front of chest (+Z)
+                    let penalty = 0;
+                    if (elbowW.y > shoulderW.y - 0.11) penalty += 3.0;
+                    if (elbowW.z < shoulderW.z - 0.08) penalty += 2.5;
+                    if (handW.z < chestWorld.z + 0.19) penalty += 4.0;
+                    if (handW.y > headWorld.y - 0.14) penalty += 2.0;
+
+                    const score = handW.distanceTo(targetHandPos) + penalty;
+                    if (score < bestScore) {
+                      bestScore = score;
+                      best = { uX, uY, uZ, lX, lY, lZ };
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Restore neutral relaxed rest pose after calibration
+          upper.rotation.set(0.06, 0, dropSign * 1.18);
+          lower.rotation.set(0, dropSign * 0.14, dropSign * 0.08);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          return best;
+        };
+
+        // In world space (+Z is forward toward camera, character's right is -X, character's left is +X)
+        const textingRightTarget = new THREE.Vector3(-0.042, chestWorld.y - 0.055, chestWorld.z + 0.27);
+        const textingLeftTarget = new THREE.Vector3(0.042, chestWorld.y - 0.055, chestWorld.z + 0.27);
+        const rightTextPose = calibrateTextingArm(
+          rightUpperArm,
+          rightLowerArm,
+          rawRightUpper,
+          rawRightLower,
+          rawRightHand,
+          rightArmDropSign,
+          textingRightTarget,
+        );
+        const leftTextPose = calibrateTextingArm(
+          leftUpperArm,
+          leftLowerArm,
+          rawLeftUpper,
+          rawLeftLower,
+          rawLeftHand,
+          leftArmDropSign,
+          textingLeftTarget,
+        );
+
+        // Build 3D Hand-Held Smartphone Prop (titanium body, rear twin-lens bump, glowing front screen + chin light!)
+        const handPhoneGroup = new THREE.Group();
+        handPhoneGroup.name = "sv2-hand-phone";
+        const phoneBodyMat = new THREE.MeshStandardMaterial({
+          color: 0xd8d1c5,
+          metalness: 0.56,
+          roughness: 0.3,
+        });
+        const phoneTrimMat = new THREE.MeshStandardMaterial({
+          color: 0x3b3834,
+          metalness: 0.6,
+          roughness: 0.26,
+        });
+        const phoneScreenMat = new THREE.MeshBasicMaterial({
+          color: 0xf4f7ff,
+        });
+        const phoneBody = new THREE.Mesh(
+          new THREE.BoxGeometry(0.074, 0.148, 0.009),
+          phoneBodyMat,
+        );
+        // Front glowing screen faces +Z (toward headWorld via lookAt!)
+        const phoneScreen = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.066, 0.138),
+          phoneScreenMat,
+        );
+        phoneScreen.position.z = 0.0049;
+        // Back camera island faces -Z (clearly visible to viewer while penpal texts!)
+        const camIsland = new THREE.Mesh(
+          new THREE.BoxGeometry(0.028, 0.036, 0.004),
+          phoneTrimMat,
+        );
+        camIsland.position.set(0.016, 0.046, -0.0055);
+        const lensGeo = new THREE.CylinderGeometry(0.0055, 0.0055, 0.003, 14);
+        const lensMat = new THREE.MeshStandardMaterial({
+          color: 0x111318,
+          metalness: 0.85,
+          roughness: 0.15,
+        });
+        const lens1 = new THREE.Mesh(lensGeo, lensMat);
+        lens1.rotation.x = Math.PI / 2;
+        lens1.position.set(0.016, 0.054, -0.0078);
+        const lens2 = new THREE.Mesh(lensGeo, lensMat);
+        lens2.rotation.x = Math.PI / 2;
+        lens2.position.set(0.016, 0.038, -0.0078);
+
+        const phoneGlowLight = new THREE.PointLight(0xdcebff, 0, 1.35, 1.8);
+        phoneGlowLight.position.set(0, 0.01, 0.06);
+
+        handPhoneGroup.add(phoneBody, phoneScreen, camIsland, lens1, lens2, phoneGlowLight);
+        handPhoneGroup.visible = false;
+        handPhoneRef = handPhoneGroup;
+        scene.add(handPhoneGroup);
 
         // Build 3D Panoramic Study Room anchored cleanly to this character's head height!
         roomHandle = buildPanoramicRoom(THREE, headWorld.y);
@@ -631,12 +832,12 @@ export function VrmCanvas({
               fov: 28,
             };
           }
-          // "desk" mode: offset penpal gracefully into left 44% on desktop, upper half on mobile!
+          // "desk" mode: offset penpal gracefully into left ~58% on desktop (beside sleek phone!), upper half on mobile!
           if (isDesktop) {
             return {
-              offsetX: 0.34,
-              targetY: headWorld.y - 0.11,
-              dist: 1.72,
+              offsetX: 0.24,
+              targetY: headWorld.y - 0.14,
+              dist: 1.78,
               fov: 30,
             };
           }
@@ -660,9 +861,14 @@ export function VrmCanvas({
 
         let lastTime = performance.now();
         let elapsed = 0;
+        let phoneBlend = 0;
         let nextBlinkAt = 2.4 + Math.random() * 2.4;
         let blinkProgress = 0;
         let isBlinking = false;
+        const tmpRHand = new THREE.Vector3();
+        const tmpLHand = new THREE.Vector3();
+        const tmpPhonePos = new THREE.Vector3();
+        const tmpEyeLook = new THREE.Vector3();
         const curExpr = {
           aa: 0,
           ih: 0,
@@ -676,12 +882,14 @@ export function VrmCanvas({
         };
         const damp = (cur: number, target: number, lambda: number, dt: number) =>
           cur + (target - cur) * (1 - Math.exp(-lambda * dt));
+        const lerpNum = (a: number, b: number, t: number) => a + (b - a) * t;
 
         const renderFrame = (dt: number) => {
           elapsed += dt;
           const curMood = moodRef.current;
           const sleeping = curMood === "sleeping";
           const thinking = curMood === "thinking";
+          const texting = curMood === "texting" || thinking;
           const woken = curMood === "woken";
           const poked = curMood === "poked" || pokeImpulseRef.current > 0.05;
           if (pokeImpulseRef.current > 0) {
@@ -691,37 +899,76 @@ export function VrmCanvas({
           const speech = vrmSpeechBus.sampleSpeech(elapsed);
           const speaking = curMood === "speaking" || speech.level > 0.04;
 
-          // Update 3D panoramic room sky, desk lamp, steam, and dust motes
-          roomHandle?.update(daylightRef.current, sleeping, woken, elapsed);
+          // Smoothly lift/lower smartphone while texting or replying at night
+          const wantPhone = (texting || woken) && stageModeRef.current !== "call";
+          phoneBlend = damp(phoneBlend, wantPhone ? 1 : 0, 5.2, dt);
 
-          // 1. Relaxed arms + breathing
+          // Update 3D panoramic room sky, desk lamp, steam, desk phone, and dust motes
+          roomHandle?.update(daylightRef.current, sleeping, woken, elapsed, phoneBlend > 0.28);
+
+          // 1. Relaxed arms <-> calibrated two-handed texting posture + subtle typing micro-taps
           const breathSpeed = sleeping ? 1.15 : 1.85;
           const breath = Math.sin(elapsed * breathSpeed);
+          const tapL = phoneBlend * Math.sin(elapsed * 11.4) * 0.028;
+          const tapR = phoneBlend * Math.sin(elapsed * 13.1 + 1.4) * 0.032;
+
           if (leftUpperArm) {
-            leftUpperArm.rotation.z = leftArmDropSign * (1.2 + breath * 0.015);
-            leftUpperArm.rotation.x = 0.06;
+            leftUpperArm.rotation.x = lerpNum(0.06, leftTextPose.uX, phoneBlend);
+            leftUpperArm.rotation.y = lerpNum(0, leftTextPose.uY, phoneBlend);
+            leftUpperArm.rotation.z = lerpNum(
+              leftArmDropSign * (1.2 + breath * 0.015),
+              leftTextPose.uZ,
+              phoneBlend,
+            );
           }
           if (rightUpperArm) {
-            rightUpperArm.rotation.z = rightArmDropSign * (1.2 + breath * 0.015);
-            rightUpperArm.rotation.x = 0.06;
+            rightUpperArm.rotation.x = lerpNum(0.06, rightTextPose.uX, phoneBlend);
+            rightUpperArm.rotation.y = lerpNum(0, rightTextPose.uY, phoneBlend);
+            rightUpperArm.rotation.z = lerpNum(
+              rightArmDropSign * (1.2 + breath * 0.015),
+              rightTextPose.uZ,
+              phoneBlend,
+            );
           }
           if (leftLowerArm) {
-            leftLowerArm.rotation.y = leftArmDropSign * 0.14;
-            leftLowerArm.rotation.z = leftArmDropSign * 0.08;
+            leftLowerArm.rotation.x = lerpNum(0, leftTextPose.lX + tapL, phoneBlend);
+            leftLowerArm.rotation.y = lerpNum(
+              leftArmDropSign * 0.14,
+              leftTextPose.lY,
+              phoneBlend,
+            );
+            leftLowerArm.rotation.z = lerpNum(
+              leftArmDropSign * 0.08,
+              leftTextPose.lZ + tapL * 0.5,
+              phoneBlend,
+            );
           }
           if (rightLowerArm) {
-            rightLowerArm.rotation.y = rightArmDropSign * 0.14;
-            rightLowerArm.rotation.z = rightArmDropSign * 0.08;
+            rightLowerArm.rotation.x = lerpNum(0, rightTextPose.lX + tapR, phoneBlend);
+            rightLowerArm.rotation.y = lerpNum(
+              rightArmDropSign * 0.14,
+              rightTextPose.lY,
+              phoneBlend,
+            );
+            rightLowerArm.rotation.z = lerpNum(
+              rightArmDropSign * 0.08,
+              rightTextPose.lZ + tapR * 0.5,
+              phoneBlend,
+            );
           }
-          if (leftShoulder) leftShoulder.rotation.z = leftArmDropSign * (0.04 + breath * 0.012);
-          if (rightShoulder) rightShoulder.rotation.z = rightArmDropSign * (0.04 + breath * 0.012);
+          if (leftShoulder) {
+            leftShoulder.rotation.z = leftArmDropSign * (0.04 + breath * 0.012);
+          }
+          if (rightShoulder) {
+            rightShoulder.rotation.z = rightArmDropSign * (0.04 + breath * 0.012);
+          }
 
           // 2. Torso sway & breathing
-          const sway = Math.sin(elapsed * 0.72) * (sleeping ? 0.008 : 0.022);
+          const sway = Math.sin(elapsed * 0.72) * (sleeping ? 0.008 : texting ? 0.012 : 0.022);
           if (spineBone) {
             spineBone.rotation.x = damp(
               spineBone.rotation.x,
-              (sleeping ? 0.05 : 0) + breath * 0.016,
+              (sleeping ? 0.05 : texting ? 0.035 : 0) + breath * 0.016,
               4,
               dt,
             );
@@ -731,24 +978,36 @@ export function VrmCanvas({
             chestBone.rotation.x = damp(chestBone.rotation.x, breath * 0.018, 4, dt);
           }
 
-          // 3. Head, neck & eye gaze
+          // 3. Head, neck & eye gaze (uses calibrated headDownSign so head ALWAYS tilts DOWN toward phone/sleep!)
           const ptr = pointerRef.current;
-          let targetHeadYaw = sleeping ? 0.06 : ptr.x * 0.15 + Math.sin(elapsed * 0.45) * 0.03;
-          let targetHeadPitch = sleeping ? 0.22 : -ptr.y * 0.08 + Math.sin(elapsed * 0.65) * 0.018;
-          let targetHeadRoll = sleeping ? 0.08 : Math.sin(elapsed * 0.52) * 0.025;
+          let targetHeadYaw = sleeping
+            ? 0.06
+            : phoneBlend > 0.35
+              ? Math.sin(elapsed * 1.1) * 0.032
+              : ptr.x * 0.15 + Math.sin(elapsed * 0.45) * 0.03;
+          let targetHeadPitch = sleeping
+            ? headDownSign * 0.24
+            : lerpNum(
+                headDownSign * (ptr.y * 0.08) + Math.sin(elapsed * 0.65) * 0.016,
+                headDownSign * (0.28 + Math.sin(elapsed * 2.2) * 0.014),
+                phoneBlend,
+              );
+          let targetHeadRoll = sleeping
+            ? 0.08
+            : lerpNum(Math.sin(elapsed * 0.52) * 0.025, 0.03, phoneBlend);
 
-          if (thinking) {
+          if (thinking && phoneBlend < 0.3) {
             targetHeadRoll += 0.09;
-            targetHeadPitch -= 0.05;
+            targetHeadPitch -= headDownSign * 0.05;
           }
           if (woken) {
-            targetHeadPitch = -0.05;
+            targetHeadPitch = lerpNum(-headDownSign * 0.05, headDownSign * 0.16, phoneBlend);
             targetHeadRoll = -0.06;
           }
-          if (poked) {
+          if (poked && phoneBlend < 0.3) {
             targetHeadYaw = 0;
             targetHeadRoll = sleeping ? 0.12 : 0.09;
-            targetHeadPitch = sleeping ? 0.1 : -0.04;
+            targetHeadPitch = sleeping ? headDownSign * 0.1 : -headDownSign * 0.04;
           }
           if (speaking) {
             targetHeadPitch += Math.sin(elapsed * 5.2) * (0.025 + speech.level * 0.04);
@@ -767,14 +1026,6 @@ export function VrmCanvas({
             headBone.rotation.x = damp(headBone.rotation.x, targetHeadPitch * 0.55, 6, dt);
             headBone.rotation.z = damp(headBone.rotation.z, targetHeadRoll * 0.6, 6, dt);
           }
-
-          lookAtTarget.position.x = damp(lookAtTarget.position.x, sleeping ? 0 : ptr.x * 0.45, 6, dt);
-          lookAtTarget.position.y = damp(
-            lookAtTarget.position.y,
-            sleeping ? headWorld.y - 0.35 : headWorld.y - ptr.y * 0.28,
-            6,
-            dt,
-          );
 
           // 4. Blinking
           let blinkVal = 0;
@@ -800,10 +1051,18 @@ export function VrmCanvas({
 
           // 5. Mood & Lip-sync expressions
           const tHappy =
-            poked && !sleeping ? 0.68 : speaking ? 0.16 : !sleeping && !woken ? 0.09 : 0;
+            poked && !sleeping
+              ? 0.68
+              : texting
+                ? 0.15
+                : speaking
+                  ? 0.16
+                  : !sleeping && !woken
+                    ? 0.09
+                    : 0;
           const tAngry = woken ? 0.46 : 0;
           const tSad = woken ? 0.24 : 0;
-          const tRelaxed = sleeping ? 0.32 : thinking ? 0.12 : 0;
+          const tRelaxed = sleeping ? 0.32 : texting ? 0.14 : 0;
 
           curExpr.happy = damp(curExpr.happy, tHappy, 7, dt);
           curExpr.angry = damp(curExpr.angry, tAngry, 7, dt);
@@ -827,6 +1086,45 @@ export function VrmCanvas({
           setExpr("ee", curExpr.ee);
 
           vrm.update(dt);
+
+          // Update 3D hand-held smartphone position & glowing screen light after vrm.update()!
+          handPhoneGroup.visible = phoneBlend > 0.22;
+          if (handPhoneGroup.visible) {
+            if (rawRightHand && rawLeftHand) {
+              rawRightHand.getWorldPosition(tmpRHand);
+              rawLeftHand.getWorldPosition(tmpLHand);
+              tmpPhonePos.copy(tmpRHand).lerp(tmpLHand, 0.5);
+            } else {
+              tmpPhonePos.set(0, chestWorld.y - 0.02, chestWorld.z + 0.29);
+            }
+            // Hold smartphone cleanly nestled between both hands, screen angled toward character's eyes
+            tmpPhonePos.y += 0.038;
+            tmpPhonePos.z = Math.max(tmpPhonePos.z + 0.012, chestWorld.z + 0.22);
+            handPhoneGroup.position.copy(tmpPhonePos);
+
+            tmpEyeLook.set(0, headWorld.y + 0.01, 0.06);
+            handPhoneGroup.lookAt(tmpEyeLook);
+
+            const baseGlow =
+              daylightRef.current === "night" || daylightRef.current === "dusk" ? 1.15 : 0.52;
+            const pulse = 0.92 + 0.08 * Math.sin(elapsed * 9.0);
+            phoneGlowLight.intensity = baseGlow * phoneBlend * pulse;
+
+            // Aim character's eyes directly down at the smartphone screen!
+            lookAtTarget.position.x = damp(lookAtTarget.position.x, tmpPhonePos.x, 8, dt);
+            lookAtTarget.position.y = damp(lookAtTarget.position.y, tmpPhonePos.y, 8, dt);
+            lookAtTarget.position.z = damp(lookAtTarget.position.z, tmpPhonePos.z, 8, dt);
+          } else {
+            phoneGlowLight.intensity = 0;
+            lookAtTarget.position.x = damp(lookAtTarget.position.x, sleeping ? 0 : ptr.x * 0.45, 6, dt);
+            lookAtTarget.position.y = damp(
+              lookAtTarget.position.y,
+              sleeping ? headWorld.y - 0.35 : headWorld.y - ptr.y * 0.28,
+              6,
+              dt,
+            );
+            lookAtTarget.position.z = damp(lookAtTarget.position.z, 1.8, 6, dt);
+          }
 
           // 6. Smooth panoramic camera choreography + drag orbit + gentle parallax
           const desired = computeDesiredCamera();
@@ -901,6 +1199,13 @@ export function VrmCanvas({
       if (roomHandle) {
         try {
           roomHandle.dispose();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (handPhoneRef) {
+        try {
+          disposeObject3D(handPhoneRef);
         } catch {
           /* ignore */
         }

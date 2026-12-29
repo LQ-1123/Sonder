@@ -70,11 +70,19 @@ function SonderV2Shell() {
   const [sleepState, setSleepState] = useState<SleepState | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const [thinking, setThinking] = useState(false);
+  const [texting, setTexting] = useState(false);
+  const [previewTexting, setPreviewTexting] = useState(false);
   const [callSimSpeaking, setCallSimSpeaking] = useState(false);
   const [wokenUntil, setWokenUntil] = useState(0);
   const [pokedUntil, setPokedUntil] = useState(0);
+  const [glanceSmileUntil, setGlanceSmileUntil] = useState(0);
   const [pokeCaption, setPokeCaption] = useState("");
   const [wakeSignal, setWakeSignal] = useState(0);
+
+  const isPreviewMode =
+    typeof window !== "undefined" &&
+    typeof window.location?.search === "string" &&
+    new URLSearchParams(window.location.search).get("preview") === "1";
 
   // Full-viewport 3D interaction state
   const [chatHidden, setChatHidden] = useState(false);
@@ -93,6 +101,7 @@ function SonderV2Shell() {
   const memoryTimerRef = useRef<number | null>(null);
   const pokeTimerRef = useRef<number | null>(null);
   const wokenTimerRef = useRef<number | null>(null);
+  const glanceTimerRef = useRef<number | null>(null);
   const lastSeenMemoryCountRef = useRef<number | null>(null);
 
   const call = useCallSnapshot();
@@ -105,6 +114,7 @@ function SonderV2Shell() {
       if (memoryTimerRef.current) window.clearTimeout(memoryTimerRef.current);
       if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current);
       if (wokenTimerRef.current) window.clearTimeout(wokenTimerRef.current);
+      if (glanceTimerRef.current) window.clearTimeout(glanceTimerRef.current);
     };
   }, []);
 
@@ -212,6 +222,14 @@ function SonderV2Shell() {
   }, [handleChangeTheme]);
 
   const handleTurnComplete = useCallback(() => {
+    // Penpal finishes texting, glances back up with a brief warm smile, then puts phone down
+    const until = Date.now() + 2400;
+    setGlanceSmileUntil(until);
+    if (glanceTimerRef.current) window.clearTimeout(glanceTimerRef.current);
+    glanceTimerRef.current = window.setTimeout(() => {
+      setGlanceSmileUntil(0);
+    }, 2400);
+
     if (memoryTimerRef.current) window.clearTimeout(memoryTimerRef.current);
     memoryTimerRef.current = window.setTimeout(() => {
       setMemoryRefreshTick((n) => n + 1);
@@ -287,15 +305,17 @@ function SonderV2Shell() {
       ? "speaking"
       : wokenUntil > nowTs
         ? "woken"
-        : isSleeping && !isCallFullScreen
-          ? pokedUntil > nowTs
-            ? "poked"
-            : "sleeping"
-          : pokedUntil > nowTs
-            ? "poked"
-            : thinking || callThinking
-              ? "thinking"
-              : "idle";
+        : texting || previewTexting || callThinking
+          ? "texting"
+          : isSleeping && !isCallFullScreen
+            ? pokedUntil > nowTs
+              ? "poked"
+              : "sleeping"
+            : pokedUntil > nowTs || glanceSmileUntil > nowTs
+              ? "poked"
+              : thinking
+                ? "thinking"
+                : "idle";
 
   const stageMode: VrmStageMode = isCallFullScreen
     ? "call"
@@ -392,11 +412,18 @@ function SonderV2Shell() {
             isOrbitOffCenter={isOrbitOffCenter}
             onResetOrbit={() => setResetOrbitSignal((n) => n + 1)}
             onWake={() => setWakeSignal((n) => n + 1)}
-            pokeCaption={pokeCaption}
+            pokeCaption={
+              texting || previewTexting
+                ? `${friend.name} 正在低头回你消息…`
+                : pokeCaption
+            }
+            showPreviewTexting={isPreviewMode}
+            previewTexting={previewTexting}
+            onTogglePreviewTexting={() => setPreviewTexting((p) => !p)}
           />
         ) : null}
 
-        {/* Floating Frosted Editorial Correspondence Pane (Desktop right / Mobile bottom sheet) */}
+        {/* Floating Light-Skeuomorphic Smartphone Correspondence Pane */}
         {!isCallFullScreen ? (
           <div
             className={`sv2-chat-float is-mobile-${mobileSheetMode} ${
@@ -418,6 +445,7 @@ function SonderV2Shell() {
               onSleepStateChange={setSleepState}
               onSpeakingChange={setSpeaking}
               onThinkingChange={setThinking}
+              onTextingChange={setTexting}
               onWoken={handleWoken}
               externalWakeSignal={wakeSignal}
               hasNewMemory={hasNewMemory}
@@ -425,6 +453,7 @@ function SonderV2Shell() {
               onHideChat={() => setChatHidden(true)}
               mobileSheetMode={mobileSheetMode}
               onChangeMobileSheetMode={setMobileSheetMode}
+              previewTexting={previewTexting}
             />
           </div>
         ) : null}

@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   UserRound,
 } from "lucide-react";
@@ -45,6 +46,9 @@ interface PanoramicHudProps {
   onWake?: () => void;
   waking?: boolean;
   pokeCaption?: string;
+  showPreviewTexting?: boolean;
+  previewTexting?: boolean;
+  onTogglePreviewTexting?: () => void;
 }
 
 export function PanoramicHud({
@@ -68,6 +72,9 @@ export function PanoramicHud({
   onWake,
   waking = false,
   pokeCaption = "",
+  showPreviewTexting = false,
+  previewTexting = false,
+  onTogglePreviewTexting,
 }: PanoramicHudProps) {
   const [localClock, setLocalClock] = useState(() =>
     formatLocalClock(friend.timezone, friend.localTime),
@@ -217,6 +224,17 @@ export function PanoramicHud({
           {chatHidden ? <Eye size={14} /> : <EyeOff size={14} />}
           <span>{chatHidden ? "显示对话" : "看全景"}</span>
         </button>
+
+        {showPreviewTexting && onTogglePreviewTexting ? (
+          <button
+            type="button"
+            className={`sv2-glass-dock-btn ${previewTexting ? "is-active" : ""}`}
+            onClick={onTogglePreviewTexting}
+          >
+            <Smartphone size={14} />
+            <span>{previewTexting ? "放下手机" : "试看玩手机"}</span>
+          </button>
+        ) : null}
 
         {isOrbitOffCenter ? (
           <button

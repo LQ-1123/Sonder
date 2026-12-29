@@ -8,6 +8,7 @@ export interface PanoramicRoomHandle {
     isSleeping: boolean,
     isWoken: boolean,
     elapsedSec: number,
+    holdingPhone?: boolean,
   ) => void;
   dispose: () => void;
 }
@@ -385,6 +386,35 @@ export function buildPanoramicRoom(
   notebook.add(cover, pages);
   group.add(notebook);
 
+  // Sleek 3D Desk Smartphone resting face-up beside the notebook (hidden when penpal picks it up!)
+  const deskPhoneGroup = new THREE.Group();
+  deskPhoneGroup.position.set(-0.06, deskY + 0.032, 0.36);
+  deskPhoneGroup.rotation.y = -0.24;
+  const deskPhoneBodyMat = new THREE.MeshStandardMaterial({
+    color: 0xd4cdc0,
+    metalness: 0.52,
+    roughness: 0.34,
+  });
+  const deskPhoneScreenMat = new THREE.MeshStandardMaterial({
+    color: 0x1e2028,
+    emissive: new THREE.Color(0x9ec5f0),
+    emissiveIntensity: 0.08,
+    roughness: 0.18,
+    metalness: 0.15,
+  });
+  const deskPhoneBody = new THREE.Mesh(
+    new THREE.BoxGeometry(0.074, 0.008, 0.146),
+    deskPhoneBodyMat,
+  );
+  const deskPhoneScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.066, 0.136),
+    deskPhoneScreenMat,
+  );
+  deskPhoneScreen.rotation.x = -Math.PI / 2;
+  deskPhoneScreen.position.y = 0.0046;
+  deskPhoneGroup.add(deskPhoneBody, deskPhoneScreen);
+  group.add(deskPhoneGroup);
+
   // Warm Brass Desk Lamp (on left side of desk / sill) with real dynamic PointLight!
   const brassMat = new THREE.MeshStandardMaterial({
     color: 0xc9a063,
@@ -462,7 +492,10 @@ export function buildPanoramicRoom(
     isSleeping: boolean,
     isWoken: boolean,
     elapsedSec: number,
+    holdingPhone = false,
   ) => {
+    deskPhoneGroup.visible = !holdingPhone;
+    deskPhoneScreenMat.emissiveIntensity = isSleeping ? 0.02 : 0.09;
     const pal = PALETTES[daylight];
     const lerpSpeed = 0.04;
 
