@@ -1756,6 +1756,62 @@ async def chat_voice(
     return _turn_public(result)
 
 
+@router.post("/chat/{friend_id}/text/stream")
+async def chat_text_stream(request: Request, friend_id: str, body: TextTurnBody) -> StreamingResponse:
+    """M1 流式文本回复（NDJSON，关闭代理缓冲保证首字 ≤ 2s）。"""
+    from app.v3.security import bind_current_user
+
+    services = _services(request)
+    user_id = await bind_current_user(request)
+    friend = await _thread(services.db.get_friend, friend_id, owner_user_id=user_id)
+    if friend is None:
+        raise HTTPException(status_code=404, detail="好友不存在")
+    await _teen_gate(request, services, user_id, friend)
+    sleep_proto = sleep_chat.enabled(request)
+
+    async def _gen():
+        from app.v3.identity import reset_current_user, set_current_user
+
+        token = set_current_user(user_id)
+        try:
+            async for event in services.chat.handle_text_stream(
+                friend_id,
+                body.text,
+                body.context,
+                client_message_id=body.client_message_id,
+                sleep_protocol=sleep_proto,
+            ):
+                etype = event.get("type")
+                if etype == "user_message":
+                    payload = {"type": "user_message", "user_message": _message_public(event.get("user_message"))}
+                elif etype == "done":
+                    await _thread(_register_turn_media, services, friend, user_id, event)
+                    payload = {"type": "done", **_turn_public(event)}
+                else:
+                    payload = event
+                yield (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        except QualityUnavailable:
+            yield (json.dumps({"type": "error", "detail": "暂时没能生成合适的回复，请稍后重试"}, ensure_ascii=False) + "\n").encode("utf-8")
+        except CapacityError as exc:
+            yield (json.dumps({"type": "error", "detail": str(exc)}, ensure_ascii=False) + "\n").encode("utf-8")
+        except ValueError as exc:
+            yield (json.dumps({"type": "error", "detail": str(exc)}, ensure_ascii=False) + "\n").encode("utf-8")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("流式聊天失败: %s", type(exc).__name__)
+            yield (json.dumps({"type": "error", "detail": "回复生成失败，请重试"}, ensure_ascii=False) + "\n").encode("utf-8")
+        finally:
+            reset_current_user(token)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.post("/chat/{friend_id}/text")
 async def chat_text(request: Request, friend_id: str, body: TextTurnBody) -> dict:
     services = _services(request)
@@ -1793,18 +1849,58 @@ def _turn_public(result: dict) -> dict:
     return data
 
 
-@router.post('/messages/{message_id}/audio/retry')
-async def retry_message_audio(request: Request, message_id: str) -> dict:
+@router.post('/messages/{message_id}/speak')
+async def speak_message_audio(request: Request, message_id: str) -> dict:
+    """F2：按需点击朗读（统一 TTS 适配器 + 完整缓存键；失败保留文字并返回明确错误）。"""
+    from app.v3.security import bind_current_user
+    from app.voice.tts_adapters import TTSAccessError
+
     services = _services(request)
+    uid = await bind_current_user(request)
     message = await _thread(services.db.get_message, message_id)
-    friend = await _thread(services.db.get_friend, message['friend_id'], owner_user_id=current_user_id()) if message else None
-    if not friend:
+    friend = await _thread(services.db.get_friend, message['friend_id'], owner_user_id=uid) if message else None
+    if not friend or message.get('sender') != 'friend':
         raise HTTPException(status_code=404, detail='消息不存在')
-    await _teen_gate(request, services, current_user_id(), friend)
+    await _teen_gate(request, services, uid, friend)
     try:
-        return {'message': _message_public(await services.chat.retry_audio(message_id))}
+        spoken = await services.chat.speak_message(message_id, owner_user_id=uid)
+        pub_msg = _message_public(spoken['message'])
+        return {
+            'message': pub_msg,
+            'audio_url': pub_msg.get('audio_url'),
+            'cache_hit': bool(spoken.get('cache_hit')),
+            'adapter': spoken.get('adapter', ''),
+            'model': spoken.get('model', ''),
+            'voice_id': spoken.get('voice_id', ''),
+            'tts_ms': spoken.get('tts_ms', 0.0),
+        }
     except KeyError:
         raise HTTPException(status_code=404, detail='消息不存在') from None
+    except TTSAccessError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    except CapacityError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc),
+                            headers={'Retry-After': str(exc.retry_after)}) from None
+
+
+@router.post('/messages/{message_id}/audio/retry')
+async def retry_message_audio(request: Request, message_id: str) -> dict:
+    from app.v3.security import bind_current_user
+    from app.voice.tts_adapters import TTSAccessError
+
+    services = _services(request)
+    uid = await bind_current_user(request)
+    message = await _thread(services.db.get_message, message_id)
+    friend = await _thread(services.db.get_friend, message['friend_id'], owner_user_id=uid) if message else None
+    if not friend:
+        raise HTTPException(status_code=404, detail='消息不存在')
+    await _teen_gate(request, services, uid, friend)
+    try:
+        return {'message': _message_public(await services.chat.retry_audio(message_id, owner_user_id=uid))}
+    except KeyError:
+        raise HTTPException(status_code=404, detail='消息不存在') from None
+    except TTSAccessError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     except QualityUnavailable:
         raise HTTPException(status_code=503, detail="暂时没能生成合适的回复，请稍后重试",
                             headers={"Retry-After": "3"}) from None

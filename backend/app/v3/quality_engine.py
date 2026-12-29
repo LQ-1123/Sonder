@@ -42,6 +42,31 @@ def enabled() -> bool:
     return os.getenv("SE_CHARACTER_QUALITY", "1").strip().lower() not in {"0", "false", "off", "no"}
 
 
+def chat_review_mode(db: Any = None) -> str:
+    """聊天质量审查模式：async_sample（默认）/ sync（回滚旧串行）/ off。"""
+    if not enabled():
+        return "off"
+    try:
+        from app.providers import api_access
+
+        return api_access.load_quality_config(db).chat_mode
+    except Exception:
+        raw = os.getenv("SE_QUALITY_CHAT_MODE", "async_sample").strip().lower()
+        return raw if raw in ("async_sample", "sync", "off") else "async_sample"
+
+
+def chat_sample_rate(db: Any = None) -> float:
+    try:
+        from app.providers import api_access
+
+        return float(api_access.load_quality_config(db).sample_rate)
+    except Exception:
+        try:
+            return max(0.0, min(1.0, float(os.getenv("SE_QUALITY_SAMPLE_RATE", "0.2"))))
+        except ValueError:
+            return 0.2
+
+
 def require_model_or_demo(llm: Any) -> None:
     if enabled() and getattr(llm, "uses_mock", False) and os.getenv("SE_CHARACTER_OFFLINE_DEMO", "0").lower() not in {"1", "true", "yes"}:
         raise QualityUnavailable()
@@ -304,6 +329,66 @@ async def plan_speech(llm: Any, *, context: dict, language: str) -> dict:
         raise
     except Exception as exc:
         return {"status": "unavailable", "directive": "", "facts": [], "reason": type(exc).__name__}
+
+
+SINGLE_AUDIT_RULES = (
+    "Audit this single delivered reply for this fictional AI foreign pen pal.\n"
+    + _EDITORIAL_RULES
+    + '\nJSON only: {"decision":"accept|flag","issues":[],"reason":"brief reason"}.'
+)
+
+
+async def review_single_reply(
+    llm: Any,
+    *,
+    context: dict,
+    reply_text: str,
+    language: str,
+) -> GenerationResult:
+    """后台异步抽样审查单条已发出回复：只记录审计轨迹，不阻塞也不替换前台回复。"""
+    started = time.perf_counter()
+    trace: dict[str, Any] = {
+        "version": VERSION,
+        "channel": "chat_async_sample",
+        "calls": 0,
+        "repaired": False,
+        "models": {},
+        "issues": [],
+    }
+    if llm is None or getattr(llm, "uses_mock", False):
+        trace.update(status="unavailable", elapsed_ms=0)
+        return GenerationResult(status="unavailable", reason="model_unavailable", trace=trace)
+    try:
+        trace["calls"] = 1
+        trace["models"]["reviewer"] = model_for(llm, "reviewer")
+        raw = await for_role(llm, "reviewer").complete_json(
+            [
+                {"role": "system", "content": SINGLE_AUDIT_RULES},
+                _user_message(
+                    {"language": language, "context": context, "reply": str(reply_text or "")[:2000]},
+                    [],
+                ),
+            ],
+            schema_hint='{"decision":"accept|flag","issues":[],"reason":"..."}',
+            temperature=0.1,
+            max_tokens=400,
+            timeout_s=min(12.0, _timeout()),
+        )
+        data = raw if isinstance(raw, dict) else extract_json(raw)
+        if not isinstance(data, dict):
+            raise ValueError("invalid_json")
+        decision = str(data.get("decision") or "accept").strip().lower()
+        issues = data.get("issues") if isinstance(data.get("issues"), list) else []
+        trace["issues"] = [str(x)[:200] for x in issues][:8]
+        status = "accepted" if decision == "accept" else "invalid"
+        reason = str(data.get("reason") or "")[:200]
+        trace.update(status=status, elapsed_ms=round((time.perf_counter() - started) * 1000))
+        return GenerationResult(status=status, text=reply_text, reason=reason, trace=trace)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        trace.update(status="unavailable", elapsed_ms=round((time.perf_counter() - started) * 1000))
+        return GenerationResult(status="unavailable", reason=type(exc).__name__, trace=trace)
 
 
 def ensure_trace_schema(db: Any) -> None:

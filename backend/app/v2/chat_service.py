@@ -495,6 +495,69 @@ def split_emotion(text: str) -> tuple[str, str]:
     return display, f"{prefix} {display}".strip()
 
 
+class EmotionStreamFilter:
+    """流式句首情绪标签剥离器：普通字符零缓冲直出；仅开头为 `[` 时短暂缓冲以剥离白名单标签。"""
+
+    def __init__(self, max_tag_chars: int = 32) -> None:
+        self._max_tag_chars = max_tag_chars
+        self._resolved = False
+        self._buf = ""
+        self._skip_leading_space = False
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        if self._resolved:
+            if self._skip_leading_space:
+                stripped = chunk.lstrip(" \t")
+                if not stripped:
+                    return ""
+                self._skip_leading_space = False
+                return stripped
+            return chunk
+
+        self._buf += chunk
+        out_parts: list[str] = []
+        while self._buf:
+            if self._skip_leading_space:
+                self._buf = self._buf.lstrip(" \t")
+                if not self._buf:
+                    return "".join(out_parts)
+                self._skip_leading_space = False
+            if not self._buf.startswith("["):
+                self._resolved = True
+                out_parts.append(self._buf)
+                self._buf = ""
+                break
+            close_idx = self._buf.find("]")
+            if close_idx == -1:
+                if len(self._buf) > self._max_tag_chars:
+                    self._resolved = True
+                    out_parts.append(self._buf)
+                    self._buf = ""
+                break
+            inner = self._buf[1:close_idx].strip().lower()
+            rest = self._buf[close_idx + 1:]
+            if inner in ALLOWED_EMOTION_TAGS:
+                self._buf = rest
+                self._skip_leading_space = True
+                continue
+            self._resolved = True
+            out_parts.append(self._buf)
+            self._buf = ""
+            break
+        return "".join(out_parts)
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ""
+        rem = self._buf.lstrip(" \t") if self._skip_leading_space else self._buf
+        self._buf = ""
+        self._resolved = True
+        self._skip_leading_space = False
+        return rem
+
+
 def _clean_reply(text: str) -> str:
     """Clean display formatting; the model token budget already bounds reply length.
 
@@ -591,16 +654,18 @@ def _tag_emotion(text: str, emotion: str) -> str:
 
 
 def _tts_defer_audio_enabled() -> bool:
-    """是否把好友语音合成放到后台，先落文字消息再补音频。
-
-    **默认关闭**：产品要求「AI 发来的就是语音，点一下立刻能播」。
-    如果先落文字、再补音频，气泡会先显示文字、几秒后变成语音，而且音频
-    没准备好时点击只能现场再合成一次（更慢）。现在先合成再返回，等待期间
-    由客户端的「正在输入」提示承接；消息出现时音频已经可播。
-
-    仍保留开关，供低延迟/弱网实验显式开启；测试环境同样保持同步语义。
-    """
+    """是否把好友语音合成放到后台，先落文字消息再补音频。"""
     return os.getenv("SE_TTS_DEFER_AUDIO", "0").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _chat_text_default_enabled() -> bool:
+    """F2：默认只返回文字，不自动调用 TTS，用户点击朗读时才按需合成。"""
+    return os.getenv("SE_CHAT_TEXT_DEFAULT", "1").strip().lower() not in (
         "0",
         "false",
         "no",
@@ -845,6 +910,267 @@ class ChatService:
             return await self._settle_audio(result)
         finally:
             self.clear_replying(friend_id)
+
+    async def handle_text_stream(
+        self,
+        friend_id: str,
+        text: str,
+        context: str | None = None,
+        client_message_id: str | None = None,
+        sleep_protocol: bool = False,
+    ):
+        """M1 流式文字聊天生成器：user_message → 逐片段 delta → done（支持幂等与睡眠拦截）。"""
+        from app.v3 import latency_metrics, quality_engine
+        from app.v3.identity import current_user_id
+
+        uid = current_user_id()
+        async with self.foreground_turn(uid, friend_id):
+            self.mark_replying(friend_id)
+            try:
+                friend = await asyncio.to_thread(self.db.get_friend, friend_id)
+                if friend is None:
+                    raise KeyError(friend_id)
+                transcript = (text or "").strip()
+                if not transcript:
+                    raise ValueError("空文本")
+
+                # 幂等命中
+                if client_message_id:
+                    existing = await asyncio.to_thread(self.db.get_message_by_client_id, friend_id, client_message_id)
+                    if existing is not None:
+                        dup = await asyncio.to_thread(self._duplicate_turn, friend, existing)
+                        if sleep_protocol:
+                            from app.v3 import sleep_chat
+                            batch_replies = await asyncio.to_thread(sleep_chat.replies_for, self.db, friend, existing["id"])
+                            if batch_replies:
+                                dup["friend_messages"] = batch_replies
+                        if dup["friend_messages"]:
+                            yield {"type": "done", **dup}
+                            return
+
+                # 睡眠拦截
+                if sleep_protocol:
+                    from app.v3 import sleep_chat
+                    awake = sleep_chat.status(self.db, friend)["state"] == "awake"
+                    if not awake or sleep_chat.pending(self.db, friend):
+                        res = await self._sleep_turn(
+                            friend, transcript, msg_type="text", context=context,
+                            client_message_id=client_message_id, admitted=awake,
+                        )
+                        yield {"type": "done", **res}
+                        return
+                    await asyncio.to_thread(sleep_chat.touch, self.db, friend)
+
+                turn_started = time.perf_counter()
+                turn = await asyncio.to_thread(
+                    self.db.start_chat_turn, friend_id, transcript, msg_type="text",
+                    context=context, client_message_id=client_message_id, history_limit=20,
+                )
+                friend, history, user_msg = turn["friend"], turn["history"], turn["user_message"]
+                if not turn["inserted"]:
+                    dup = await asyncio.to_thread(self._duplicate_turn, friend, user_msg)
+                    if dup["friend_messages"]:
+                        yield {"type": "done", **dup}
+                        return
+
+                await self._moderate_message(friend, user_msg, history)
+                yield {"type": "user_message", "user_message": user_msg}
+
+                total_turns, level = turn["total_turns"], turn["closeness_level"]
+                review_exprs = turn["review_expressions"]
+                mode = quality_engine.chat_review_mode(self.db)
+                plan = await asyncio.to_thread(self._turn_plan, friend, transcript, history=history)
+
+                raw_reply = ""
+                generated_reply: Any = None
+                llm_first_token_ms: float | None = None
+                llm_total_ms: float | None = None
+                quality_ms = 0.0
+                quality_calls = 0
+                llm_adapter = _llm_adapter_name(self.engines.llm)
+                llm_model = _llm_model_name(self.engines.llm)
+
+                try:
+                    if getattr(self.engines.llm, "uses_mock", False):
+                        t_m = time.perf_counter()
+                        quality_engine.require_model_or_demo(self.engines.llm)
+                        raw_reply = self._mock_reply(friend, transcript, plan=plan)
+                        display_mock, _ = split_emotion(raw_reply)
+                        llm_first_token_ms = (time.perf_counter() - t_m) * 1000.0
+                        llm_total_ms = llm_first_token_ms
+                        if display_mock:
+                            yield {"type": "delta", "text": display_mock}
+                    elif quality_engine.enabled() and mode == "sync":
+                        # 显式回滚到同步串行审查
+                        t_q = time.perf_counter()
+                        gen = await self._llm_reply(friend, transcript, history, review_exprs)
+                        generated_reply = gen
+                        raw_reply = str(gen)
+                        display_sync, _ = split_emotion(raw_reply)
+                        quality_ms = (time.perf_counter() - t_q) * 1000.0
+                        llm_first_token_ms = quality_ms
+                        llm_total_ms = quality_ms
+                        if isinstance(gen, _GeneratedReply):
+                            quality_calls = int((gen.result.trace or {}).get("calls") or 0)
+                        if display_sync:
+                            yield {"type": "delta", "text": display_sync}
+                    else:
+                        messages: list[dict[str, str]] = [
+                            {
+                                "role": "system",
+                                "content": await asyncio.to_thread(
+                                    self._system_prompt, friend, review_exprs, user_text=transcript, plan=plan
+                                ),
+                            }
+                        ]
+                        for item in history[-10:]:
+                            if item.get("msg_type") == "call_summary":
+                                continue
+                            role = "user" if item.get("sender") == "user" else "assistant"
+                            content = (item.get("transcript") or "").strip()
+                            if content:
+                                messages.append({"role": role, "content": content})
+                        messages.append({"role": "user", "content": transcript})
+
+                        stream_filter = EmotionStreamFilter()
+                        chunks: list[str] = []
+                        t_stream = time.perf_counter()
+                        async for delta in self.engines.llm.stream_chat(messages, temperature=0.85, max_tokens=600):
+                            if not delta:
+                                continue
+                            chunks.append(delta)
+                            visible = stream_filter.feed(delta)
+                            if visible:
+                                if llm_first_token_ms is None:
+                                    llm_first_token_ms = (time.perf_counter() - t_stream) * 1000.0
+                                yield {"type": "delta", "text": visible}
+                        tail = stream_filter.flush()
+                        if tail:
+                            if llm_first_token_ms is None:
+                                llm_first_token_ms = (time.perf_counter() - t_stream) * 1000.0
+                            yield {"type": "delta", "text": tail}
+                        llm_total_ms = (time.perf_counter() - t_stream) * 1000.0
+                        if llm_first_token_ms is None:
+                            llm_first_token_ms = llm_total_ms
+                        raw_reply = _clean_reply("".join(chunks))
+                        if not raw_reply:
+                            raw_reply = self._mock_reply(friend, transcript, plan=plan)
+                            d_fb, _ = split_emotion(raw_reply)
+                            if d_fb:
+                                yield {"type": "delta", "text": d_fb}
+                finally:
+                    if not (quality_engine.enabled() and mode == "sync"):
+                        await asyncio.to_thread(self._after_reply_hooks, friend, plan, transcript)
+
+                display_text, speech_text = split_emotion(raw_reply)
+                gen_kw = {"generation": generated_reply} if isinstance(generated_reply, _GeneratedReply) else {}
+                friend_msg = await self.store_friend_voice(
+                    friend, display_text, speech_text, reply_to=user_msg["id"], **gen_kw
+                )
+                if isinstance(generated_reply, _GeneratedReply):
+                    await asyncio.to_thread(self._commit_delivered_reply, generated_reply, friend_msg)
+
+                server_total_ms = (time.perf_counter() - turn_started) * 1000.0
+                try:
+                    await asyncio.to_thread(
+                        latency_metrics.record_server_turn,
+                        self.db,
+                        user_id=str(friend.get("owner_user_id") or uid or "local"),
+                        turn_ref=str(client_message_id or user_msg["id"]),
+                        channel="chat_text",
+                        upstream_mode="mock" if getattr(self.engines.llm, "uses_mock", False) else "real",
+                        stt_ms=0.0,
+                        llm_first_token_ms=llm_first_token_ms,
+                        llm_total_ms=llm_total_ms,
+                        quality_ms=quality_ms,
+                        quality_calls=quality_calls,
+                        tts_ms=None,
+                        tts_cache_hit=None,
+                        server_total_ms=server_total_ms,
+                        llm_adapter=llm_adapter,
+                        llm_model=llm_model,
+                        stt_adapter="text",
+                    )
+                except Exception:
+                    log.debug("stream latency metrics skipped", exc_info=True)
+
+                # 异步抽样质量审查（不阻断前台响应）
+                if mode == "async_sample":
+                    self._maybe_schedule_async_quality_review(
+                        friend, transcript, display_text, history, friend_msg, plan, review_exprs
+                    )
+
+                auto_suggestions = os.getenv("SE_CHAT_AUTO_SUGGESTIONS", "0").lower() in ("1", "true", "yes")
+                if auto_suggestions:
+                    self.spawn_bg(self._suggestion_worker(user_msg["id"], friend, transcript, _language_of(friend)))
+                self._schedule_memory(friend_id)
+                self.spawn_bg(self._expression_mastery_worker(transcript))
+
+                yield {
+                    "type": "done",
+                    "user_message": user_msg,
+                    "friend_messages": [friend_msg],
+                    "suggestion_pending": auto_suggestions,
+                    "closeness_level": level,
+                    "total_turns": total_turns,
+                    "memory_updated": False,
+                    "reply_language": self._reply_language(friend),
+                    "stt": {"backend": "text", "latency_ms": 0.0},
+                    "ad_message": None,
+                    "latency": {
+                        "llm_first_token_ms": round(float(llm_first_token_ms or 0.0), 2),
+                        "server_total_ms": round(server_total_ms, 2),
+                    },
+                }
+            finally:
+                self.clear_replying(friend_id)
+
+    def _maybe_schedule_async_quality_review(
+        self,
+        friend: dict,
+        user_text: str,
+        reply_text: str,
+        history: list[dict],
+        friend_msg: dict,
+        plan: Any,
+        review_exprs: list[dict],
+    ) -> None:
+        """异步抽样质量审查：命中抽样率时在后台记录审计轨迹，不阻塞前台回复。"""
+        import random
+        from app.v3 import quality_engine
+
+        if getattr(self.engines.llm, "uses_mock", False):
+            return
+        if quality_engine.chat_review_mode(self.db) != "async_sample":
+            return
+        rate = quality_engine.chat_sample_rate(self.db)
+        if rate <= 0.0 or (rate < 1.0 and random.random() >= rate):
+            return
+
+        async def _worker() -> None:
+            try:
+                context = await asyncio.to_thread(
+                    self._quality_context, friend, user_text, history, plan, review_exprs=review_exprs
+                )
+                result = await quality_engine.review_single_reply(
+                    self.engines.llm,
+                    context=context,
+                    reply_text=reply_text,
+                    language=_language_of(friend),
+                )
+                await asyncio.to_thread(
+                    quality_engine.record_trace,
+                    self.db,
+                    result,
+                    source_ref="chat:" + str(friend_msg["id"]),
+                    persona_id=str(friend.get("persona_id") or friend.get("id") or ""),
+                    user_id=str(friend.get("owner_user_id") or "local"),
+                    channel="chat_async_sample",
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.debug("async quality sample review skipped: %s", exc)
+
+        self.spawn_bg(_worker())
 
     def _duplicate_turn(self, friend: dict, user_message: dict) -> dict:
         """幂等命中时构造与正常回合同形的响应（包含已生成的回复）。"""
@@ -1531,6 +1857,10 @@ class ChatService:
             generation = {"generation": generated_reply} if isinstance(generated_reply, _GeneratedReply) else {}
             friend_msg = await self.store_friend_voice(friend, *split_emotion(reply_text), reply_to=user_msg['id'], **generation)
             await asyncio.to_thread(self._commit_delivered_reply, generated_reply, friend_msg)
+            if not isinstance(generated_reply, _GeneratedReply):
+                self._maybe_schedule_async_quality_review(
+                    friend, transcript, friend_msg.get("transcript") or "", history, friend_msg, None, review_exprs
+                )
             try:
                 from app.v3 import latency_metrics
 
@@ -1729,6 +2059,34 @@ class ChatService:
 
         ``language``：好友回复语言非英语时传给 STT，避免用英语模型硬转写日语/韩语等。
         """
+        # 优先使用管理台/统一接入层显式配置的 STT 适配器（与厂商无关）
+        try:
+            from app.providers import api_access
+            from app.voice import stt_adapters
+
+            stt_cfg = api_access.load_stt_config(self.db)
+            if stt_cfg.configured and stt_cfg.adapter and stt_cfg.adapter != "local":
+                wav_bytes = stt_adapters.pcm16_to_wav_bytes(pcm16, 16000)
+                stt_res = await stt_adapters.transcribe_with_config(
+                    stt_cfg,
+                    audio_bytes=wav_bytes,
+                    filename="voice.wav",
+                    language=language,
+                )
+                return stt_res.text, {
+                    "backend": stt_res.adapter,
+                    "model": stt_res.model,
+                    "latency_ms": round(float(stt_res.latency_ms or 0.0), 1),
+                    "language": stt_res.language,
+                }
+        except Exception as exc:  # noqa: BLE001
+            # 显式配置的 STT 适配器失败时按设计文档直接暴露错误，不静默回退写死厂商
+            from app.voice.stt_adapters import STTAccessError
+
+            if isinstance(exc, STTAccessError):
+                raise ValueError(str(exc)) from exc
+            log.debug("统一 STT 配置读取失败（回退既有引擎）: %s", exc)
+
         # 服务器没有本地 Whisper 时，通话等路径也要优先走云端 STT
         try:
             _cloud = self.engines.stt.cloud_health()  # type: ignore[attr-defined]
@@ -2059,7 +2417,7 @@ class ChatService:
 
             from app.v3 import quality_engine
 
-            if quality_engine.enabled():
+            if quality_engine.enabled() and quality_engine.chat_review_mode(self.db) == "sync":
                 context = await asyncio.to_thread(self._quality_context, friend, user_text, history, plan,
                                                   review_exprs=review_exprs)
                 context = await self._web_context(context, friend)
@@ -2401,6 +2759,32 @@ class ChatService:
         Failure/retry always updates this message rather than generating another reply.
         """
         fid = friend["id"]
+        if _chat_text_default_enabled():
+            def insert_text_only():
+                with self.db._lock, self.db.conn:
+                    if not self.db.conn.in_transaction:
+                        self.db.conn.execute("BEGIN IMMEDIATE")
+                    self._validate_reply_facts(generation, text)
+                    msg = self.db.add_message(
+                        fid, "friend", text, msg_type="text", is_read=False,
+                        audio_path=None, duration_ms=0, audio_status="none",
+                        context=json.dumps({'reply_to': reply_to}) if reply_to else None,
+                        client_message_id=delivery_key,
+                        reply_to_message_id=reply_to or '', commit=False)
+                    self._commit_reply_facts(generation, msg)
+                if isinstance(generation, _GeneratedReply):
+                    generation.delivered_source = "chat:" + msg["id"]
+                    self._record_delivered_trace(generation, generation.delivered_source)
+                self.db.touch_friend(fid)
+                if reply_to:
+                    from app.v3 import engagement
+                    try:
+                        engagement.record_action(self.db, str(friend.get("owner_user_id") or "local"), "chat", reply_to)
+                    except Exception as exc:
+                        log.warning("Chat engagement evidence failed: %s", type(exc).__name__)
+                return msg
+            return await asyncio.to_thread(insert_text_only)
+
         def insert_pending():
             with self.db._lock, self.db.conn:
                 if not self.db.conn.in_transaction:
@@ -2486,15 +2870,42 @@ class ChatService:
                                         audio_status="failed", audio_error=error)
             await run_db_thread(publish, self.db, friend, message_id, status)
 
-    async def retry_audio(self, message_id: str) -> dict:
+    async def speak_message(self, message_id: str, *, owner_user_id: str | None = None) -> dict:
+        """F2：用户点击朗读时才按需合成（经统一 TTS 适配器 + 严格缓存键）。"""
+        from app.v3 import on_demand_tts
         from app.v3.identity import current_user_id
+
+        uid = owner_user_id or current_user_id()
         message = await asyncio.to_thread(self.db.get_message, message_id)
         if message is None or message.get("sender") != "friend":
             raise KeyError(message_id)
-        friend = await asyncio.to_thread(self.db.get_friend, message["friend_id"], owner_user_id=current_user_id())
+        friend = await asyncio.to_thread(self.db.get_friend, message["friend_id"], owner_user_id=uid)
         if friend is None:
             raise KeyError(message_id)
-        async with self.admission.turn(current_user_id(),conversation_id=friend['id']):
+        async with self.admission.turn(uid, conversation_id=friend["id"]):
+            return await on_demand_tts.speak_message(
+                self.db,
+                self.audio,
+                message=message,
+                friend=friend,
+                owner_user_id=str(friend.get("owner_user_id") or uid),
+            )
+
+    async def retry_audio(self, message_id: str, *, owner_user_id: str | None = None) -> dict:
+        from app.v3.identity import current_user_id
+        from app.providers import api_access
+
+        uid = owner_user_id or current_user_id()
+        message = await asyncio.to_thread(self.db.get_message, message_id)
+        if message is None or message.get("sender") != "friend":
+            raise KeyError(message_id)
+        friend = await asyncio.to_thread(self.db.get_friend, message["friend_id"], owner_user_id=uid)
+        if friend is None:
+            raise KeyError(message_id)
+        if _chat_text_default_enabled() or api_access.load_tts_config(self.db).configured:
+            spoken = await self.speak_message(message_id, owner_user_id=uid)
+            return spoken["message"]
+        async with self.admission.turn(uid, conversation_id=friend['id']):
             if message.get("audio_path"):
                 return message
             if message_id in self._voice_tasks:
