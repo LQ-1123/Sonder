@@ -125,6 +125,8 @@ async def lifespan(app: FastAPI):
     api_access_mod.apply_llm_to_engines(engines, api_access_mod.load_llm_config(db, data_dir=settings.data_path))
     from app.v3 import penpal as penpal_mod
     penpal_mod.ensure_schema(db)
+    from app.v3 import memory_book as memory_book_mod
+    memory_book_mod.ensure_schema(db)
     latency_metrics.ensure_schema(db)
     account_deletion.ensure_schema(db)
 
@@ -249,6 +251,7 @@ def create_app() -> FastAPI:
     from app.v3.reports_router import router as reports_router  # noqa: PLC0415
     from app.v3.teen_router import router as teen_router  # noqa: PLC0415
     from app.v3.penpal import router as penpal_router  # noqa: PLC0415
+    from app.v3.memory_book import router as memory_book_router  # noqa: PLC0415
 
     app.include_router(accounts_router)
     app.include_router(ads_router)
@@ -256,6 +259,7 @@ def create_app() -> FastAPI:
     app.include_router(reports_router)
     app.include_router(teen_router)
     app.include_router(penpal_router)
+    app.include_router(memory_book_router)
     app.include_router(calls_router)
     app.include_router(client_router)
 

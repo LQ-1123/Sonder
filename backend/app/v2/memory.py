@@ -981,7 +981,8 @@ class MemoryManager:
             if not friend_id:
                 return result
 
-            recent, current, profile = await run_db_thread(
+            started_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            recent, current, profile, max_msg_rowid = await run_db_thread(
                 self._read_memory_snapshot, friend, recent_messages)
             existing_fact = profile.get("fact_sheet") or _empty_fact_sheet()
             existing_episodes = _str_list(current.get("shared_episodes"))
@@ -1064,13 +1065,24 @@ class MemoryManager:
                 episodes_added = _str_list(fallback_data.get("shared_episodes"))
                 loops_added = _normalize_loops(fallback_data.get("open_loops"))
 
-            result.update(await run_db_thread(
-                self._merge_memory_delta, friend, fact_delta, episodes_added, loops_added))
+            merged_out = await run_db_thread(
+                self._merge_memory_delta,
+                friend,
+                fact_delta,
+                episodes_added,
+                loops_added,
+                max_msg_rowid,
+                started_at,
+            )
+            capture_fact = merged_out.pop("filtered_fact_delta", fact_delta)
+            capture_episodes = merged_out.pop("filtered_episodes", episodes_added)
+            capture_loops = merged_out.pop("filtered_loops", loops_added)
+            result.update(merged_out)
             # Only the fresh extraction with its own friend-turn provenance may
             # produce admin labels; never project the merged account fact sheet.
             from app.v3.memory_projection import capture
             await run_db_thread(capture, self.db, _as_str(friend.get('id')),
-                                fact_delta, episodes_added, loops_added, recent)
+                                capture_fact, capture_episodes, capture_loops, recent)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 后台任务绝不能炸
@@ -1082,25 +1094,75 @@ class MemoryManager:
         with getattr(self.db, "_lock", nullcontext()):
             friend_id = _as_str(friend.get("id"))
             recent = recent_messages if recent_messages is not None else (self.db.recent_messages(friend_id, MAX_RECENT_MESSAGES) or [])
-            return recent, self.db.get_friend(friend_id) or friend, self._profile() or {}
+            max_rowid = 0
+            conn = getattr(self.db, "_conn", None)
+            if conn is not None and friend_id:
+                try:
+                    row = conn.execute(
+                        "SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE friend_id=?",
+                        (friend_id,),
+                    ).fetchone()
+                    max_rowid = int(row[0] or 0) if row else 0
+                except Exception:
+                    max_rowid = 0
+            return recent, self.db.get_friend(friend_id) or friend, self._profile() or {}, max_rowid
 
-    def _merge_memory_delta(self, friend: dict, fact_delta: dict,
-                            episodes_added: list, loops_added: list) -> dict:
+    def _merge_memory_delta(
+        self,
+        friend: dict,
+        fact_delta: dict,
+        episodes_added: list,
+        loops_added: list,
+        max_msg_rowid: int = 0,
+        started_at: str = "",
+    ) -> dict:
         # Read/merge/write under one short DB lock after network completion;
         # concurrent foreground edits survive and no lock spans the LLM request.
+        from app.v3 import memory_book
+        from app.v3.identity import current_user_id
+
         with getattr(self.db, "_lock", nullcontext()):
             friend_id = _as_str(friend.get("id"))
             current = self.db.get_friend(friend_id) or friend
-            existing_fact = (self._profile() or {}).get("fact_sheet") or _empty_fact_sheet()
-            merged_fact = _merge_fact_sheet(existing_fact, fact_delta)
-            merged_episodes = _merge_str_lists(
-                _str_list(current.get("shared_episodes")), episodes_added, cap=MAX_EPISODES, keep="last")
-            merged_loops = _merge_loops(_normalize_loops(current.get("open_loops")), loops_added)
             try:
                 turns = int(self.db.count_turns(friend_id) or 0)
             except Exception:  # noqa: BLE001 - preserve existing count fallback
                 turns = int(friend.get("total_turns") or 0)
             level = social.closeness_level(turns)
+
+            if memory_book.is_sqlite_db(self.db) and friend_id:
+                owner_uid = _as_str(current.get("owner_user_id") or friend.get("owner_user_id")) or current_user_id()
+                ingested = memory_book.ingest_extraction(
+                    self.db,
+                    user_id=owner_uid,
+                    friend_id=friend_id,
+                    fact_delta=fact_delta,
+                    episodes_added=episodes_added,
+                    loops_added=loops_added,
+                    max_msg_rowid=max_msg_rowid,
+                    started_at=started_at,
+                )
+                try:
+                    updated_friend = self.db.update_friend(friend_id, closeness_level=level)
+                except Exception:
+                    updated_friend = ingested.get("friend") or current
+                return {
+                    "updated": True,
+                    "fact_sheet": ingested.get("fact_sheet") or _empty_fact_sheet(),
+                    "shared_episodes": ingested.get("shared_episodes") or [],
+                    "open_loops": ingested.get("open_loops") or [],
+                    "closeness_level": level,
+                    "friend": updated_friend,
+                    "filtered_fact_delta": ingested.get("filtered_fact_delta", fact_delta),
+                    "filtered_episodes": ingested.get("filtered_episodes", episodes_added),
+                    "filtered_loops": ingested.get("filtered_loops", loops_added),
+                }
+
+            existing_fact = (self._profile() or {}).get("fact_sheet") or _empty_fact_sheet()
+            merged_fact = _merge_fact_sheet(existing_fact, fact_delta)
+            merged_episodes = _merge_str_lists(
+                _str_list(current.get("shared_episodes")), episodes_added, cap=MAX_EPISODES, keep="last")
+            merged_loops = _merge_loops(_normalize_loops(current.get("open_loops")), loops_added)
             updated_friend = self.db.update_friend(friend_id, shared_episodes=merged_episodes,
                                                     open_loops=merged_loops, closeness_level=level)
             self.db.update_profile(fact_sheet=merged_fact)
