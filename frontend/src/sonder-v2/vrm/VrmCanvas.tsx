@@ -6,8 +6,9 @@ import type { VRM } from "@pixiv/three-vrm";
 
 import { buildAccessoryGroup, disposeObject3D, type HeadMetrics } from "./accessories";
 import { vrmSpeechBus } from "./audioLipSync";
+import { buildRealisticPhone, type RealisticPhoneHandle } from "./phoneMesh";
 import { setVrmPortrait } from "./portraitStore";
-import { buildPanoramicRoom, type PanoramicRoomHandle } from "./roomScene";
+import { buildPanoramaEnvironment, type PanoramicRoomHandle } from "./roomScene";
 import { loadCustomVrmBlob } from "./storage";
 import {
   resolvePresetUrl,
@@ -289,7 +290,7 @@ export function VrmCanvas({
     let renderer: THREE_TYPE.WebGLRenderer | null = null;
     let currentVrm: VRM | null = null;
     let roomHandle: PanoramicRoomHandle | null = null;
-    let handPhoneRef: THREE_TYPE.Group | null = null;
+    let handPhoneHandle: RealisticPhoneHandle | null = null;
     let vrmUtilsRef: { deepDispose: (obj: THREE_TYPE.Object3D) => void } | null = null;
     let objectUrlToRevoke: string | null = null;
 
@@ -319,7 +320,9 @@ export function VrmCanvas({
         renderer.setSize(viewW, viewH);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.06;
+        renderer.toneMappingExposure = 1.04;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         renderer.domElement.className = "sv2-vrm-webgl";
         renderer.domElement.setAttribute("aria-hidden", "true");
 
@@ -327,14 +330,26 @@ export function VrmCanvas({
         container.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(34, viewW / viewH, 0.1, 42);
+        const camera = new THREE.PerspectiveCamera(34, viewW / viewH, 0.1, 48);
 
-        // 3-point atmospheric lighting
+        // 3-point atmospheric lighting + real soft ground shadow casting key light
         const hemi = new THREE.HemisphereLight(0xf9f6f0, 0x9c8f80, 1.1);
         scene.add(hemi);
 
         const key = new THREE.DirectionalLight(0xfff5e8, 1.45);
-        key.position.set(1.2, 1.9, 2.3);
+        key.position.set(1.3, 2.35, 2.2);
+        key.castShadow = true;
+        key.shadow.mapSize.set(2048, 2048);
+        key.shadow.bias = -0.0004;
+        key.shadow.normalBias = 0.015;
+        key.shadow.radius = 4;
+        key.shadow.camera.near = 0.3;
+        key.shadow.camera.far = 7.0;
+        key.shadow.camera.left = -1.3;
+        key.shadow.camera.right = 1.3;
+        key.shadow.camera.top = 2.4;
+        key.shadow.camera.bottom = -0.3;
+        key.shadow.camera.updateProjectionMatrix();
         scene.add(key);
 
         const rim = new THREE.DirectionalLight(0xd6e6f5, 0.58);
@@ -380,12 +395,25 @@ export function VrmCanvas({
 
         vrm.scene.traverse((obj) => {
           obj.frustumCulled = false;
+          const mesh = obj as THREE_TYPE.Mesh;
+          if (mesh.isMesh && mesh.material) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            const isOutline = mats.some(
+              (m) =>
+                (m.name || "").toLowerCase().includes("outline") ||
+                m.side === THREE.BackSide,
+            );
+            if (!isOutline) {
+              mesh.castShadow = true;
+              mesh.receiveShadow = true;
+            }
+          }
         });
 
         scene.add(vrm.scene);
         vrm.scene.updateMatrixWorld(true);
 
-        // Normalized bones for procedural animation + RAW bones for 3D accessories
+        // Normalized bones for procedural animation + RAW bones for 3D accessories & live geometry
         const humanoid = vrm.humanoid;
         const headBone = humanoid?.getNormalizedBoneNode("head") ?? null;
         const rawHeadBone = humanoid?.getRawBoneNode("head") ?? headBone;
@@ -407,6 +435,219 @@ export function VrmCanvas({
         const rawRightHand = humanoid?.getRawBoneNode("rightHand") ?? rightHandBone;
         const rawLeftEye = humanoid?.getRawBoneNode("leftEye") ?? null;
         const rawRightEye = humanoid?.getRawBoneNode("rightEye") ?? null;
+
+        // Collect all 10 finger chains + key raw fingertip landmarks for zero-clipping phone grip!
+        interface FingerChain {
+          proximal: THREE_TYPE.Object3D | null;
+          intermediate: THREE_TYPE.Object3D | null;
+          distal: THREE_TYPE.Object3D | null;
+          scale: number;
+        }
+        interface ThumbChain {
+          metacarpal: THREE_TYPE.Object3D | null;
+          proximal: THREE_TYPE.Object3D | null;
+          distal: THREE_TYPE.Object3D | null;
+        }
+        interface CurlAxisSpec {
+          axis: "x" | "y" | "z";
+          sign: 1 | -1;
+        }
+
+        const getFingerChain = (
+          side: "left" | "right",
+          finger: "Index" | "Middle" | "Ring" | "Little",
+          scale: number,
+        ): FingerChain => ({
+          proximal:
+            humanoid?.getNormalizedBoneNode(`${side}${finger}Proximal` as never) ?? null,
+          intermediate:
+            humanoid?.getNormalizedBoneNode(`${side}${finger}Intermediate` as never) ?? null,
+          distal:
+            humanoid?.getNormalizedBoneNode(`${side}${finger}Distal` as never) ?? null,
+          scale,
+        });
+
+        const leftFingers: FingerChain[] = [
+          getFingerChain("left", "Index", 0.9),
+          getFingerChain("left", "Middle", 1.0),
+          getFingerChain("left", "Ring", 1.06),
+          getFingerChain("left", "Little", 1.12),
+        ];
+        const rightFingers: FingerChain[] = [
+          getFingerChain("right", "Index", 0.9),
+          getFingerChain("right", "Middle", 1.0),
+          getFingerChain("right", "Ring", 1.06),
+          getFingerChain("right", "Little", 1.12),
+        ];
+        const leftThumb: ThumbChain = {
+          metacarpal: humanoid?.getNormalizedBoneNode("leftThumbMetacarpal") ?? null,
+          proximal: humanoid?.getNormalizedBoneNode("leftThumbProximal") ?? null,
+          distal: humanoid?.getNormalizedBoneNode("leftThumbDistal") ?? null,
+        };
+        const rightThumb: ThumbChain = {
+          metacarpal: humanoid?.getNormalizedBoneNode("rightThumbMetacarpal") ?? null,
+          proximal: humanoid?.getNormalizedBoneNode("rightThumbProximal") ?? null,
+          distal: humanoid?.getNormalizedBoneNode("rightThumbDistal") ?? null,
+        };
+
+        const rawLeftIndexProx = humanoid?.getRawBoneNode("leftIndexProximal") ?? null;
+        const rawRightIndexProx = humanoid?.getRawBoneNode("rightIndexProximal") ?? null;
+        const rawLeftLittleProx = humanoid?.getRawBoneNode("leftLittleProximal") ?? null;
+        const rawRightLittleProx = humanoid?.getRawBoneNode("rightLittleProximal") ?? null;
+        const rawLeftMiddleDist =
+          humanoid?.getRawBoneNode("leftMiddleDistal") ??
+          humanoid?.getRawBoneNode("leftMiddleIntermediate") ??
+          null;
+        const rawRightMiddleDist =
+          humanoid?.getRawBoneNode("rightMiddleDistal") ??
+          humanoid?.getRawBoneNode("rightMiddleIntermediate") ??
+          null;
+        const rawLeftIndexDist =
+          humanoid?.getRawBoneNode("leftIndexDistal") ??
+          humanoid?.getRawBoneNode("leftIndexIntermediate") ??
+          null;
+        const rawRightIndexDist =
+          humanoid?.getRawBoneNode("rightIndexDistal") ??
+          humanoid?.getRawBoneNode("rightIndexIntermediate") ??
+          null;
+        const rawLeftThumbDist =
+          humanoid?.getRawBoneNode("leftThumbDistal") ??
+          humanoid?.getRawBoneNode("leftThumbProximal") ??
+          null;
+        const rawRightThumbDist =
+          humanoid?.getRawBoneNode("rightThumbDistal") ??
+          humanoid?.getRawBoneNode("rightThumbProximal") ??
+          null;
+
+        const setBoneAxis = (
+          bone: THREE_TYPE.Object3D | null,
+          spec: CurlAxisSpec,
+          angle: number,
+        ) => {
+          if (!bone) return;
+          bone.rotation.set(
+            spec.axis === "x" ? spec.sign * angle : 0,
+            spec.axis === "y" ? spec.sign * angle : 0,
+            spec.axis === "z" ? spec.sign * angle : 0,
+          );
+        };
+
+        // Step A (in T-pose while palms face -Y): probe exact anatomical curl axis/sign for each hand!
+        const probeFingerCurlAxis = (
+          prox: THREE_TYPE.Object3D | null,
+          rawDist: THREE_TYPE.Object3D | null,
+          fallbackSign: 1 | -1,
+        ): CurlAxisSpec => {
+          const fallback: CurlAxisSpec = { axis: "z", sign: fallbackSign };
+          if (!prox || !rawDist) return fallback;
+          const candidates: CurlAxisSpec[] = [
+            { axis: "z", sign: 1 },
+            { axis: "z", sign: -1 },
+            { axis: "x", sign: 1 },
+            { axis: "x", sign: -1 },
+          ];
+          let best = fallback;
+          let lowestY = Number.POSITIVE_INFINITY;
+          const pos = new THREE.Vector3();
+          for (const c of candidates) {
+            setBoneAxis(prox, c, 0.95);
+            humanoid?.update();
+            vrm.scene.updateMatrixWorld(true);
+            rawDist.getWorldPosition(pos);
+            if (pos.y < lowestY) {
+              lowestY = pos.y;
+              best = c;
+            }
+          }
+          prox.rotation.set(0, 0, 0);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          return best;
+        };
+
+        const probeThumbCurlAxis = (
+          thumbProx: THREE_TYPE.Object3D | null,
+          rawThumbDist: THREE_TYPE.Object3D | null,
+          rawMidProx: THREE_TYPE.Object3D | null,
+          fallback: CurlAxisSpec,
+        ): CurlAxisSpec => {
+          if (!thumbProx || !rawThumbDist || !rawMidProx) return fallback;
+          const midW = new THREE.Vector3();
+          rawMidProx.getWorldPosition(midW);
+          const candidates: CurlAxisSpec[] = [
+            { axis: "z", sign: 1 },
+            { axis: "z", sign: -1 },
+            { axis: "y", sign: 1 },
+            { axis: "y", sign: -1 },
+            { axis: "x", sign: 1 },
+            { axis: "x", sign: -1 },
+          ];
+          let best = fallback;
+          let bestScore = Number.POSITIVE_INFINITY;
+          const pos = new THREE.Vector3();
+          for (const c of candidates) {
+            setBoneAxis(thumbProx, c, 0.65);
+            humanoid?.update();
+            vrm.scene.updateMatrixWorld(true);
+            rawThumbDist.getWorldPosition(pos);
+            // Prefer opposition toward middle knuckle + slight downward flexion toward palm (-Y in T-pose)
+            const score = pos.distanceTo(midW) + pos.y * 0.45;
+            if (score < bestScore) {
+              bestScore = score;
+              best = c;
+            }
+          }
+          thumbProx.rotation.set(0, 0, 0);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          return best;
+        };
+
+        const leftFingerAxis = probeFingerCurlAxis(leftFingers[0].proximal, rawLeftIndexDist, -1);
+        const rightFingerAxis = probeFingerCurlAxis(rightFingers[0].proximal, rawRightIndexDist, 1);
+        const leftThumbAxis = probeThumbCurlAxis(
+          leftThumb.proximal,
+          rawLeftThumbDist,
+          rawLeftIndexProx,
+          { axis: "y", sign: -1 },
+        );
+        const rightThumbAxis = probeThumbCurlAxis(
+          rightThumb.proximal,
+          rawRightThumbDist,
+          rawRightIndexProx,
+          { axis: "y", sign: 1 },
+        );
+
+        const applyHandCurl = (
+          fingers: FingerChain[],
+          thumb: ThumbChain,
+          fAxis: CurlAxisSpec,
+          tAxis: CurlAxisSpec,
+          curlAmount: number,
+          thumbTap = 0,
+        ) => {
+          for (const f of fingers) {
+            const s = curlAmount * f.scale;
+            setBoneAxis(f.proximal, fAxis, Math.min(1.05, 0.56 * s));
+            setBoneAxis(f.intermediate, fAxis, Math.min(1.25, 0.78 * s));
+            setBoneAxis(f.distal, fAxis, Math.min(0.85, 0.46 * s));
+          }
+          setBoneAxis(thumb.metacarpal, tAxis, 0.16 * curlAmount);
+          setBoneAxis(thumb.proximal, tAxis, Math.max(0.02, 0.28 * curlAmount + thumbTap));
+          setBoneAxis(thumb.distal, tAxis, Math.max(0.02, 0.22 * curlAmount + thumbTap * 0.7));
+        };
+
+        // Compute foot height early so the 360-degree panorama floor & shadow plane align directly under shoes!
+        const rawLeftFoot = humanoid?.getRawBoneNode("leftFoot") ?? null;
+        const rawRightFoot = humanoid?.getRawBoneNode("rightFoot") ?? null;
+        let footY = 0;
+        if (rawLeftFoot && rawRightFoot) {
+          const lf = new THREE.Vector3();
+          const rf = new THREE.Vector3();
+          rawLeftFoot.getWorldPosition(lf);
+          rawRightFoot.getWorldPosition(rf);
+          footY = Math.max(0, Math.min(lf.y, rf.y) - 0.07);
+        }
 
         // Auto-detect downward arm drop sign using vrm.humanoid.update() so raw bones reflect normalized edits!
         const rawLeftLower = humanoid?.getRawBoneNode("leftLowerArm") ?? leftLowerArm;
@@ -472,7 +713,7 @@ export function VrmCanvas({
           vrm.scene.updateMatrixWorld(true);
         }
 
-        // Compute head/chest world anchor for geometric texting-arm calibration
+        // Compute head/chest world anchor for geometric texting-arm + wrist calibration
         const headWorld = new THREE.Vector3(0, 1.48, 0);
         if (rawHeadBone) rawHeadBone.getWorldPosition(headWorld);
         const chestWorld = new THREE.Vector3(0, headWorld.y - 0.24, 0);
@@ -482,8 +723,7 @@ export function VrmCanvas({
           chestBone;
         if (rawChestBone) rawChestBone.getWorldPosition(chestWorld);
 
-        // Calibrate exact Euler angles for natural two-handed texting pose
-        // (elbows stay low & slightly forward, hands meet cleanly in front of chest!)
+        // Step B: Calibrate wide non-crossing arms + cradling wrists for zero-clipping phone hold!
         interface ArmPoseAngles {
           uX: number;
           uY: number;
@@ -491,66 +731,96 @@ export function VrmCanvas({
           lX: number;
           lY: number;
           lZ: number;
+          hX: number;
+          hY: number;
+          hZ: number;
         }
-        const calibrateTextingArm = (
+        const phoneRefCenter = new THREE.Vector3(0, chestWorld.y - 0.032, chestWorld.z + 0.305);
+
+        const calibrateTextingArmAndWrist = (
+          sideSign: -1 | 1, // -1 = character's right (-X), +1 = character's left (+X)
           upper: THREE_TYPE.Object3D | null,
           lower: THREE_TYPE.Object3D | null,
+          hand: THREE_TYPE.Object3D | null,
           rawUpper: THREE_TYPE.Object3D | null,
           rawLower: THREE_TYPE.Object3D | null,
           rawHand: THREE_TYPE.Object3D | null,
+          rawIdxProx: THREE_TYPE.Object3D | null,
+          rawLitProx: THREE_TYPE.Object3D | null,
+          rawMidDist: THREE_TYPE.Object3D | null,
+          rawThumbDist: THREE_TYPE.Object3D | null,
+          fingers: FingerChain[],
+          thumb: ThumbChain,
+          fAxis: CurlAxisSpec,
+          tAxis: CurlAxisSpec,
           dropSign: number,
-          targetHandPos: THREE_TYPE.Vector3,
         ): ArmPoseAngles => {
           const fallback: ArmPoseAngles = {
-            uX: 0.35,
+            uX: 0.32,
             uY: 0,
             uZ: dropSign * 1.05,
             lX: 0,
             lY: -dropSign * 1.25,
-            lZ: dropSign * 0.25,
+            lZ: dropSign * 0.2,
+            hX: 0,
+            hY: 0,
+            hZ: 0,
           };
           if (!upper || !lower || !rawUpper || !rawLower || !rawHand) return fallback;
 
-          let best = fallback;
-          let bestScore = Number.POSITIVE_INFINITY;
+          // Wrists sit OUTSIDE & SLIGHTLY BELOW the phone's lower corners so palms cradle the edges
+          // without hands EVER crossing each other!
+          const targetWristPos = new THREE.Vector3(
+            sideSign * 0.088,
+            phoneRefCenter.y - 0.056,
+            phoneRefCenter.z - 0.022,
+          );
+
+          let best = { ...fallback };
+          let bestArmScore = Number.POSITIVE_INFINITY;
           const handW = new THREE.Vector3();
           const elbowW = new THREE.Vector3();
           const shoulderW = new THREE.Vector3();
           rawUpper.getWorldPosition(shoulderW);
 
-          const uZCands = [dropSign * 0.85, dropSign * 1.05, dropSign * 1.22];
-          const uXCands = [-0.45, -0.2, 0.2, 0.45];
-          const uYCands = [-0.45, 0, 0.45];
+          const evalArm = (uX: number, uY: number, uZ: number, lX: number, lY: number, lZ: number) => {
+            upper.rotation.set(uX, uY, uZ);
+            lower.rotation.set(lX, lY, lZ);
+            humanoid?.update();
+            vrm.scene.updateMatrixWorld(true);
+            rawHand.getWorldPosition(handW);
+            rawLower.getWorldPosition(elbowW);
+
+            let penalty = 0;
+            // Elbow MUST hang below shoulder & stay wide enough to avoid hoodie/torso clipping
+            if (elbowW.y > shoulderW.y - 0.12) penalty += 3.5;
+            if (sideSign * elbowW.x < 0.15) penalty += 3.5;
+            if (elbowW.z < shoulderW.z - 0.06) penalty += 2.5;
+            // Wrist MUST stay cleanly in front of chest & STRICTLY on its own side (never crossing!)
+            if (handW.z < chestWorld.z + 0.22) penalty += 4.5;
+            if (sideSign * handW.x < 0.052) penalty += 5.5;
+            if (handW.y > headWorld.y - 0.16) penalty += 2.0;
+
+            return handW.distanceTo(targetWristPos) + penalty;
+          };
+
+          // Coarse arm search
+          const uZCands = [dropSign * 0.86, dropSign * 1.04, dropSign * 1.2];
+          const uXCands = [-0.46, -0.22, 0.04, 0.28, 0.5];
+          const uYCands = [-0.42, 0, 0.42];
           const lYCands = [-1.45, -1.05, 1.05, 1.45];
-          const lXCands = [-0.85, -0.35, 0, 0.35, 0.85];
+          const lXCands = [-0.8, -0.35, 0, 0.35, 0.8];
 
           for (const uZ of uZCands) {
             for (const uX of uXCands) {
               for (const uY of uYCands) {
                 for (const lY of lYCands) {
                   for (const lX of lXCands) {
-                    const lZ = dropSign * 0.14;
-                    upper.rotation.set(uX, uY, uZ);
-                    lower.rotation.set(lX, lY, lZ);
-                    humanoid?.update();
-                    vrm.scene.updateMatrixWorld(true);
-                    rawHand.getWorldPosition(handW);
-                    rawLower.getWorldPosition(elbowW);
-
-                    // Enforce anatomical constraints:
-                    // 1) Elbow MUST hang well below shoulder (never raised out to the side!)
-                    // 2) Elbow stays near/in-front-of torso (never behind back!)
-                    // 3) Hand MUST be cleanly in front of chest (+Z)
-                    let penalty = 0;
-                    if (elbowW.y > shoulderW.y - 0.11) penalty += 3.0;
-                    if (elbowW.z < shoulderW.z - 0.08) penalty += 2.5;
-                    if (handW.z < chestWorld.z + 0.19) penalty += 4.0;
-                    if (handW.y > headWorld.y - 0.14) penalty += 2.0;
-
-                    const score = handW.distanceTo(targetHandPos) + penalty;
-                    if (score < bestScore) {
-                      bestScore = score;
-                      best = { uX, uY, uZ, lX, lY, lZ };
+                    const lZ = dropSign * 0.12;
+                    const score = evalArm(uX, uY, uZ, lX, lY, lZ);
+                    if (score < bestArmScore) {
+                      bestArmScore = score;
+                      best = { ...best, uX, uY, uZ, lX, lY, lZ };
                     }
                   }
                 }
@@ -558,91 +828,179 @@ export function VrmCanvas({
             }
           }
 
-          // Restore neutral relaxed rest pose after calibration
+          // Fine local arm refinement around coarse winner for millimeter wrist alignment
+          const baseArm = { ...best };
+          for (const duX of [-0.12, 0, 0.12]) {
+            for (const duZ of [-0.1, 0, 0.1]) {
+              for (const dlX of [-0.14, 0, 0.14]) {
+                for (const dlY of [-0.14, 0, 0.14]) {
+                  const uX = baseArm.uX + duX;
+                  const uZ = baseArm.uZ + duZ;
+                  const lX = baseArm.lX + dlX;
+                  const lY = baseArm.lY + dlY;
+                  const score = evalArm(uX, baseArm.uY, uZ, lX, lY, baseArm.lZ);
+                  if (score < bestArmScore) {
+                    bestArmScore = score;
+                    best = { ...best, uX, uZ, lX, lY };
+                  }
+                }
+              }
+            }
+          }
+
+          // Lock calibrated arm + curl all 5 fingers, then calibrate WRIST orientation so:
+          // - Index knuckle sits above pinky knuckle (upright natural hold, thumb on top)
+          // - Knuckles hug outer phone edge (+-0.044m)
+          // - Curled 4 fingertips wrap cleanly onto BACK (+Z) of phone on their own half (ZERO screen poke-through!)
+          // - Thumb tip rests lightly on FRONT (-Z) lower side edge!
+          if (hand && rawIdxProx && rawLitProx && rawMidDist) {
+            upper.rotation.set(best.uX, best.uY, best.uZ);
+            lower.rotation.set(best.lX, best.lY, best.lZ);
+            applyHandCurl(fingers, thumb, fAxis, tAxis, 1.0, 0);
+
+            const idxW = new THREE.Vector3();
+            const litW = new THREE.Vector3();
+            const midTipW = new THREE.Vector3();
+            const thmTipW = new THREE.Vector3();
+            const curWristW = new THREE.Vector3();
+
+            const targetKnuckle = new THREE.Vector3(
+              sideSign * 0.045,
+              phoneRefCenter.y + 0.008,
+              phoneRefCenter.z + 0.004,
+            );
+            const targetBackTip = new THREE.Vector3(
+              sideSign * 0.018,
+              phoneRefCenter.y - 0.008,
+              phoneRefCenter.z + 0.016,
+            );
+
+            let bestWristScore = Number.POSITIVE_INFINITY;
+            const evalWrist = (hX: number, hY: number, hZ: number) => {
+              hand.rotation.set(hX, hY, hZ);
+              humanoid?.update();
+              vrm.scene.updateMatrixWorld(true);
+
+              rawHand.getWorldPosition(curWristW);
+              rawIdxProx.getWorldPosition(idxW);
+              rawLitProx.getWorldPosition(litW);
+              rawMidDist.getWorldPosition(midTipW);
+              if (rawThumbDist) rawThumbDist.getWorldPosition(thmTipW);
+
+              let pen = 0;
+              // Index knuckle MUST be above pinky knuckle (upright grip, thumb on top)
+              if (idxW.y < litW.y + 0.022) pen += 3.5;
+              // Curled back fingers MUST stay behind the phone plane (+Z) and NOT cross midline!
+              if (midTipW.z < phoneRefCenter.z + 0.004) pen += 4.5;
+              if (sideSign * midTipW.x < 0.003) pen += 4.5;
+              // Thumb MUST stay closer to screen (-Z) than curled back fingers & above wrist
+              if (rawThumbDist) {
+                if (thmTipW.z > midTipW.z - 0.01) pen += 3.0;
+                if (thmTipW.y < curWristW.y + 0.012) pen += 1.8;
+              }
+
+              return (
+                idxW.distanceTo(targetKnuckle) * 1.1 +
+                midTipW.distanceTo(targetBackTip) * 1.4 +
+                pen
+              );
+            };
+
+            const wVals = [-1.25, -0.75, -0.25, 0.25, 0.75, 1.25];
+            for (const hX of wVals) {
+              for (const hY of wVals) {
+                for (const hZ of [-0.9, -0.45, 0, 0.45, 0.9]) {
+                  const s = evalWrist(hX, hY, hZ);
+                  if (s < bestWristScore) {
+                    bestWristScore = s;
+                    best.hX = hX;
+                    best.hY = hY;
+                    best.hZ = hZ;
+                  }
+                }
+              }
+            }
+
+            // Fine wrist refinement
+            const baseW = { hX: best.hX, hY: best.hY, hZ: best.hZ };
+            for (const dx of [-0.22, 0, 0.22]) {
+              for (const dy of [-0.22, 0, 0.22]) {
+                for (const dz of [-0.2, 0, 0.2]) {
+                  const hX = baseW.hX + dx;
+                  const hY = baseW.hY + dy;
+                  const hZ = baseW.hZ + dz;
+                  const s = evalWrist(hX, hY, hZ);
+                  if (s < bestWristScore) {
+                    bestWristScore = s;
+                    best.hX = hX;
+                    best.hY = hY;
+                    best.hZ = hZ;
+                  }
+                }
+              }
+            }
+          }
+
+          // Restore clean relaxed idle pose after calibration
           upper.rotation.set(0.06, 0, dropSign * 1.18);
           lower.rotation.set(0, dropSign * 0.14, dropSign * 0.08);
+          if (hand) hand.rotation.set(0, 0, 0);
+          applyHandCurl(fingers, thumb, fAxis, tAxis, 0.14, 0);
           humanoid?.update();
           vrm.scene.updateMatrixWorld(true);
           return best;
         };
 
-        // In world space (+Z is forward toward camera, character's right is -X, character's left is +X)
-        const textingRightTarget = new THREE.Vector3(-0.042, chestWorld.y - 0.055, chestWorld.z + 0.27);
-        const textingLeftTarget = new THREE.Vector3(0.042, chestWorld.y - 0.055, chestWorld.z + 0.27);
-        const rightTextPose = calibrateTextingArm(
+        const rightTextPose = calibrateTextingArmAndWrist(
+          -1,
           rightUpperArm,
           rightLowerArm,
+          rightHandBone,
           rawRightUpper,
           rawRightLower,
           rawRightHand,
+          rawRightIndexProx,
+          rawRightLittleProx,
+          rawRightMiddleDist,
+          rawRightThumbDist,
+          rightFingers,
+          rightThumb,
+          rightFingerAxis,
+          rightThumbAxis,
           rightArmDropSign,
-          textingRightTarget,
         );
-        const leftTextPose = calibrateTextingArm(
+        const leftTextPose = calibrateTextingArmAndWrist(
+          1,
           leftUpperArm,
           leftLowerArm,
+          leftHandBone,
           rawLeftUpper,
           rawLeftLower,
           rawLeftHand,
+          rawLeftIndexProx,
+          rawLeftLittleProx,
+          rawLeftMiddleDist,
+          rawLeftThumbDist,
+          leftFingers,
+          leftThumb,
+          leftFingerAxis,
+          leftThumbAxis,
           leftArmDropSign,
-          textingLeftTarget,
         );
 
-        // Build 3D Hand-Held Smartphone Prop (titanium body, rear twin-lens bump, glowing front screen + chin light!)
-        const handPhoneGroup = new THREE.Group();
-        handPhoneGroup.name = "sv2-hand-phone";
-        const phoneBodyMat = new THREE.MeshStandardMaterial({
-          color: 0xd8d1c5,
-          metalness: 0.56,
-          roughness: 0.3,
-        });
-        const phoneTrimMat = new THREE.MeshStandardMaterial({
-          color: 0x3b3834,
-          metalness: 0.6,
-          roughness: 0.26,
-        });
-        const phoneScreenMat = new THREE.MeshBasicMaterial({
-          color: 0xf4f7ff,
-        });
-        const phoneBody = new THREE.Mesh(
-          new THREE.BoxGeometry(0.074, 0.148, 0.009),
-          phoneBodyMat,
-        );
-        // Front glowing screen faces +Z (toward headWorld via lookAt!)
-        const phoneScreen = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.066, 0.138),
-          phoneScreenMat,
-        );
-        phoneScreen.position.z = 0.0049;
-        // Back camera island faces -Z (clearly visible to viewer while penpal texts!)
-        const camIsland = new THREE.Mesh(
-          new THREE.BoxGeometry(0.028, 0.036, 0.004),
-          phoneTrimMat,
-        );
-        camIsland.position.set(0.016, 0.046, -0.0055);
-        const lensGeo = new THREE.CylinderGeometry(0.0055, 0.0055, 0.003, 14);
-        const lensMat = new THREE.MeshStandardMaterial({
-          color: 0x111318,
-          metalness: 0.85,
-          roughness: 0.15,
-        });
-        const lens1 = new THREE.Mesh(lensGeo, lensMat);
-        lens1.rotation.x = Math.PI / 2;
-        lens1.position.set(0.016, 0.054, -0.0078);
-        const lens2 = new THREE.Mesh(lensGeo, lensMat);
-        lens2.rotation.x = Math.PI / 2;
-        lens2.position.set(0.016, 0.038, -0.0078);
+        // Build beveled rounded-corner 3D smartphone prop (brushed titanium, triple lenses, OLED chat screen)
+        handPhoneHandle = buildRealisticPhone(THREE);
+        handPhoneHandle.group.visible = false;
+        scene.add(handPhoneHandle.group);
 
-        const phoneGlowLight = new THREE.PointLight(0xdcebff, 0, 1.35, 1.8);
-        phoneGlowLight.position.set(0, 0.01, 0.06);
-
-        handPhoneGroup.add(phoneBody, phoneScreen, camIsland, lens1, lens2, phoneGlowLight);
-        handPhoneGroup.visible = false;
-        handPhoneRef = handPhoneGroup;
-        scene.add(handPhoneGroup);
-
-        // Build 3D Panoramic Study Room anchored cleanly to this character's head height!
-        roomHandle = buildPanoramicRoom(THREE, headWorld.y);
+        // Build 360-degree art-rendered panorama environment + PMREM IBL + soft floor shadows!
+        roomHandle = buildPanoramaEnvironment(
+          THREE,
+          renderer,
+          scene,
+          footY,
+          daylightRef.current,
+        );
         scene.add(roomHandle.group);
 
         let headMetrics: HeadMetrics = {
@@ -804,17 +1162,7 @@ export function VrmCanvas({
           }
         };
 
-        // Compute full-body vertical span (feet to top of hair crown) so camera frames head-to-shoes cleanly!
-        const rawLeftFoot = humanoid?.getRawBoneNode("leftFoot") ?? null;
-        const rawRightFoot = humanoid?.getRawBoneNode("rightFoot") ?? null;
-        let footY = 0;
-        if (rawLeftFoot && rawRightFoot) {
-          const lf = new THREE.Vector3();
-          const rf = new THREE.Vector3();
-          rawLeftFoot.getWorldPosition(lf);
-          rawRightFoot.getWorldPosition(rf);
-          footY = Math.max(0, Math.min(lf.y, rf.y) - 0.07);
-        }
+        // Full-body vertical span (feet to top of hair crown) so camera frames head-to-shoes cleanly!
         const crownY = headWorld.y + 0.18;
         const bodyHeight = Math.max(1.45, crownY - footY);
         const bodyMidY = footY + bodyHeight * 0.5;
@@ -902,6 +1250,10 @@ export function VrmCanvas({
         let isBlinking = false;
         const tmpRHand = new THREE.Vector3();
         const tmpLHand = new THREE.Vector3();
+        const tmpRKnuckle = new THREE.Vector3();
+        const tmpLKnuckle = new THREE.Vector3();
+        const tmpRTip = new THREE.Vector3();
+        const tmpLTip = new THREE.Vector3();
         const tmpPhonePos = new THREE.Vector3();
         const tmpEyeLook = new THREE.Vector3();
         const curExpr = {
@@ -941,11 +1293,14 @@ export function VrmCanvas({
           // Update 3D panoramic room sky, desk lamp, steam, desk phone, and dust motes
           roomHandle?.update(daylightRef.current, sleeping, woken, elapsed, phoneBlend > 0.28);
 
-          // 1. Relaxed arms <-> calibrated two-handed texting posture + subtle typing micro-taps
+          // 1. Relaxed arms <-> calibrated zero-clipping two-handed phone grip + 10-finger curl & thumb taps
           const breathSpeed = sleeping ? 1.15 : 1.85;
           const breath = Math.sin(elapsed * breathSpeed);
-          const tapL = phoneBlend * Math.sin(elapsed * 11.4) * 0.028;
-          const tapR = phoneBlend * Math.sin(elapsed * 13.1 + 1.4) * 0.032;
+          const thumbTapL = phoneBlend > 0.3 ? Math.sin(elapsed * 9.8) * 0.075 * phoneBlend : 0;
+          const thumbTapR =
+            phoneBlend > 0.3 ? Math.sin(elapsed * 11.3 + 1.7) * 0.075 * phoneBlend : 0;
+          const microWristL = phoneBlend * Math.sin(elapsed * 4.2) * 0.01;
+          const microWristR = phoneBlend * Math.sin(elapsed * 4.8 + 1.2) * 0.01;
 
           if (leftUpperArm) {
             leftUpperArm.rotation.x = lerpNum(0.06, leftTextPose.uX, phoneBlend);
@@ -966,7 +1321,7 @@ export function VrmCanvas({
             );
           }
           if (leftLowerArm) {
-            leftLowerArm.rotation.x = lerpNum(0, leftTextPose.lX + tapL, phoneBlend);
+            leftLowerArm.rotation.x = lerpNum(0, leftTextPose.lX, phoneBlend);
             leftLowerArm.rotation.y = lerpNum(
               leftArmDropSign * 0.14,
               leftTextPose.lY,
@@ -974,12 +1329,12 @@ export function VrmCanvas({
             );
             leftLowerArm.rotation.z = lerpNum(
               leftArmDropSign * 0.08,
-              leftTextPose.lZ + tapL * 0.5,
+              leftTextPose.lZ,
               phoneBlend,
             );
           }
           if (rightLowerArm) {
-            rightLowerArm.rotation.x = lerpNum(0, rightTextPose.lX + tapR, phoneBlend);
+            rightLowerArm.rotation.x = lerpNum(0, rightTextPose.lX, phoneBlend);
             rightLowerArm.rotation.y = lerpNum(
               rightArmDropSign * 0.14,
               rightTextPose.lY,
@@ -987,10 +1342,40 @@ export function VrmCanvas({
             );
             rightLowerArm.rotation.z = lerpNum(
               rightArmDropSign * 0.08,
-              rightTextPose.lZ + tapR * 0.5,
+              rightTextPose.lZ,
               phoneBlend,
             );
           }
+          if (leftHandBone) {
+            leftHandBone.rotation.x = lerpNum(0, leftTextPose.hX + microWristL, phoneBlend);
+            leftHandBone.rotation.y = lerpNum(0, leftTextPose.hY, phoneBlend);
+            leftHandBone.rotation.z = lerpNum(0, leftTextPose.hZ, phoneBlend);
+          }
+          if (rightHandBone) {
+            rightHandBone.rotation.x = lerpNum(0, rightTextPose.hX + microWristR, phoneBlend);
+            rightHandBone.rotation.y = lerpNum(0, rightTextPose.hY, phoneBlend);
+            rightHandBone.rotation.z = lerpNum(0, rightTextPose.hZ, phoneBlend);
+          }
+
+          // Smoothly curl all 10 fingers from relaxed idle (0.14) to cradling phone grip (1.0)
+          const fingerCurl = lerpNum(0.14, 1.0, phoneBlend);
+          applyHandCurl(
+            leftFingers,
+            leftThumb,
+            leftFingerAxis,
+            leftThumbAxis,
+            fingerCurl,
+            thumbTapL,
+          );
+          applyHandCurl(
+            rightFingers,
+            rightThumb,
+            rightFingerAxis,
+            rightThumbAxis,
+            fingerCurl,
+            thumbTapR,
+          );
+
           if (leftShoulder) {
             leftShoulder.rotation.z = leftArmDropSign * (0.04 + breath * 0.012);
           }
@@ -1122,49 +1507,72 @@ export function VrmCanvas({
 
           vrm.update(dt);
 
-          // Update 3D hand-held smartphone position & glowing screen light after vrm.update()!
-          handPhoneGroup.visible = phoneBlend > 0.22;
-          if (handPhoneGroup.visible) {
-            if (rawRightHand && rawLeftHand) {
-              rawRightHand.getWorldPosition(tmpRHand);
-              rawLeftHand.getWorldPosition(tmpLHand);
-              tmpPhonePos.copy(tmpRHand).lerp(tmpLHand, 0.5);
+          // Update beveled 3D smartphone position from live hand/finger geometry (ZERO clipping!)
+          if (handPhoneHandle) {
+            handPhoneHandle.group.visible = phoneBlend > 0.22;
+            if (handPhoneHandle.group.visible) {
+              if (rawRightIndexProx && rawLeftIndexProx) {
+                rawRightIndexProx.getWorldPosition(tmpRKnuckle);
+                rawLeftIndexProx.getWorldPosition(tmpLKnuckle);
+                tmpPhonePos.copy(tmpRKnuckle).lerp(tmpLKnuckle, 0.5);
+                tmpPhonePos.y += 0.022;
+              } else if (rawRightHand && rawLeftHand) {
+                rawRightHand.getWorldPosition(tmpRHand);
+                rawLeftHand.getWorldPosition(tmpLHand);
+                tmpPhonePos.copy(tmpRHand).lerp(tmpLHand, 0.5);
+                tmpPhonePos.y += 0.052;
+              } else {
+                tmpPhonePos.copy(phoneRefCenter);
+              }
+
+              // Strictly seat the phone's back glass cleanly in front of (-Z side of) curled back fingertips
+              // and safely ahead of chest so fingers NEVER poke through the screen and phone NEVER clips hoodie!
+              if (rawRightMiddleDist && rawLeftMiddleDist) {
+                rawRightMiddleDist.getWorldPosition(tmpRTip);
+                rawLeftMiddleDist.getWorldPosition(tmpLTip);
+                const backFingersZ = Math.min(tmpRTip.z, tmpLTip.z);
+                tmpPhonePos.z = Math.max(
+                  chestWorld.z + 0.24,
+                  Math.min(tmpPhonePos.z - 0.004, backFingersZ - 0.011),
+                );
+              } else {
+                tmpPhonePos.z = Math.max(tmpPhonePos.z, chestWorld.z + 0.25);
+              }
+
+              handPhoneHandle.group.position.copy(tmpPhonePos);
+              tmpEyeLook.set(headWorld.x, headWorld.y + 0.02, headWorld.z + 0.04);
+              handPhoneHandle.group.lookAt(tmpEyeLook);
+
+              const baseGlow =
+                daylightRef.current === "night" || daylightRef.current === "dusk" ? 1.15 : 0.52;
+              handPhoneHandle.setTypingPulse(baseGlow * phoneBlend, elapsed);
+
+              // Aim character's eyes directly down at the smartphone screen!
+              lookAtTarget.position.x = damp(lookAtTarget.position.x, tmpPhonePos.x, 8, dt);
+              lookAtTarget.position.y = damp(lookAtTarget.position.y, tmpPhonePos.y, 8, dt);
+              lookAtTarget.position.z = damp(lookAtTarget.position.z, tmpPhonePos.z, 8, dt);
             } else {
-              tmpPhonePos.set(0, chestWorld.y - 0.02, chestWorld.z + 0.29);
+              handPhoneHandle.glowLight.intensity = 0;
+              lookAtTarget.position.x = damp(
+                lookAtTarget.position.x,
+                sleeping ? 0 : ptr.x * 0.45,
+                6,
+                dt,
+              );
+              lookAtTarget.position.y = damp(
+                lookAtTarget.position.y,
+                sleeping ? headWorld.y - 0.35 : headWorld.y - ptr.y * 0.28,
+                6,
+                dt,
+              );
+              lookAtTarget.position.z = damp(lookAtTarget.position.z, 1.8, 6, dt);
             }
-            // Hold smartphone cleanly nestled between both hands, screen angled toward character's eyes
-            tmpPhonePos.y += 0.038;
-            tmpPhonePos.z = Math.max(tmpPhonePos.z + 0.012, chestWorld.z + 0.22);
-            handPhoneGroup.position.copy(tmpPhonePos);
-
-            tmpEyeLook.set(0, headWorld.y + 0.01, 0.06);
-            handPhoneGroup.lookAt(tmpEyeLook);
-
-            const baseGlow =
-              daylightRef.current === "night" || daylightRef.current === "dusk" ? 1.15 : 0.52;
-            const pulse = 0.92 + 0.08 * Math.sin(elapsed * 9.0);
-            phoneGlowLight.intensity = baseGlow * phoneBlend * pulse;
-
-            // Aim character's eyes directly down at the smartphone screen!
-            lookAtTarget.position.x = damp(lookAtTarget.position.x, tmpPhonePos.x, 8, dt);
-            lookAtTarget.position.y = damp(lookAtTarget.position.y, tmpPhonePos.y, 8, dt);
-            lookAtTarget.position.z = damp(lookAtTarget.position.z, tmpPhonePos.z, 8, dt);
-          } else {
-            phoneGlowLight.intensity = 0;
-            lookAtTarget.position.x = damp(lookAtTarget.position.x, sleeping ? 0 : ptr.x * 0.45, 6, dt);
-            lookAtTarget.position.y = damp(
-              lookAtTarget.position.y,
-              sleeping ? headWorld.y - 0.35 : headWorld.y - ptr.y * 0.28,
-              6,
-              dt,
-            );
-            lookAtTarget.position.z = damp(lookAtTarget.position.z, 1.8, 6, dt);
           }
 
           // 6. Smooth panoramic camera choreography + drag orbit + gentle parallax
           const desired = computeDesiredCamera();
           const orbit = orbitTargetRef.current;
-          const targetDist = Math.max(1.12, Math.min(4.4, desired.dist + orbit.zoom));
+          const targetDist = Math.max(0.85, Math.min(4.4, desired.dist + orbit.zoom));
 
           curCam.offsetX = damp(curCam.offsetX, desired.offsetX, 4.5, dt);
           curCam.targetY = damp(curCam.targetY, desired.targetY, 4.5, dt);
@@ -1238,9 +1646,9 @@ export function VrmCanvas({
           /* ignore */
         }
       }
-      if (handPhoneRef) {
+      if (handPhoneHandle) {
         try {
-          disposeObject3D(handPhoneRef);
+          handPhoneHandle.dispose();
         } catch {
           /* ignore */
         }
@@ -1336,8 +1744,8 @@ export function VrmCanvas({
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     orbitTargetRef.current.zoom = Math.max(
-      -0.25,
-      Math.min(0.45, orbitTargetRef.current.zoom + e.deltaY * 0.00055),
+      -1.55,
+      Math.min(0.55, orbitTargetRef.current.zoom + e.deltaY * 0.00075),
     );
     notifyOrbitIfNeeded();
   };
