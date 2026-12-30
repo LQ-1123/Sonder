@@ -7,10 +7,86 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
+
+COMPANION_MAIN_ACTIVITIES = ('laptop', 'drawing', 'gaming', 'reading')
+ALLOWED_SCHEDULE_ACTIVITIES = ('laptop', 'drawing', 'gaming', 'reading', 'sleep', 'idle')
+
+_EN_DRAW_RE = re.compile(r'\b(?:draw(?:ing|n)?|sketch(?:es|ing|ed)?)\b', re.IGNORECASE)
+_EN_GAME_RE = re.compile(r'\b(?:gam(?:e|es|ing)|handheld)\b', re.IGNORECASE)
+_EN_READ_RE = re.compile(r'\b(?:read(?:ing)?|book(?:s)?|novel|magazine)\b', re.IGNORECASE)
+_EN_LAPTOP_RE = re.compile(r'\b(?:laptop|computer|cod(?:e|ing)|photo(?:s)?|typing|email|blog|document)\b', re.IGNORECASE)
+
+_COMPANION_TITLES = {
+    'laptop': (
+        '用电脑整理这周拍的窗景照片',
+        '在电脑上回几封邮件与待办',
+        '在笔记本电脑里归档声音片段',
+        '用电脑笔记软件梳理下周想法',
+        '用电脑浏览排版与摄影收藏',
+        '在电脑上给照片文件夹分类',
+        '敲键盘写几段零散随笔',
+        '用电脑整理影音观看记录',
+    ),
+    'drawing': (
+        '在素描本上画桌角绿植',
+        '练习铅笔排线与窗边光影速写',
+        '在手账里画今天的天气小图',
+        '临摹一组旧建筑窗框速写',
+        '在素描本画桌角小静物',
+        '给前两天的草稿速写补一点阴影',
+        '画几张人物侧影小涂鸦',
+        '在手账本画一页边框小图',
+    ),
+    'gaming': (
+        '打两局像素冒险掌机',
+        '玩一会儿掌机解谜关',
+        '刷一会儿掌机轻策略存档',
+        '重温一关复古平台跳跃游戏',
+        '在掌机里慢节奏玩种田关卡',
+        '挑战掌机里没通关的小游戏',
+        '玩一会儿节奏类掌机小游戏',
+        '整理掌机收藏的游戏进度',
+    ),
+    'reading': (
+        '翻一会儿散文集',
+        '读几章旧版悬疑小说',
+        '看一会儿手边的建筑随笔书',
+        '重读夹了书签的短篇书页',
+        '慢悠悠翻看一本生活杂志',
+        '读一会儿手边的城市散文书',
+        '翻阅收藏的摄影与版式书刊',
+        '在书页边记下两句喜欢的句子',
+    ),
+}
+
+
+def is_companion_persona(persona: dict | None) -> bool:
+    return str((persona or {}).get('archetype_id') or '').strip().startswith('companion_')
+
+
+def infer_activity(kind: str, title: str, seed_key: str = '') -> str:
+    if str(kind or '').strip().lower() == 'sleep':
+        return 'sleep'
+    text = str(title or '').strip()
+    lower = text.lower()
+    if any(k in text for k in ('速写', '手账', '素描', '插画', '画')) or _EN_DRAW_RE.search(lower):
+        return 'drawing'
+    if any(k in text for k in ('掌机', '游戏')) or _EN_GAME_RE.search(lower):
+        return 'gaming'
+    if any(k in text for k in ('阅读', '散文', '小说', '书', '翻', '读')) or _EN_READ_RE.search(lower):
+        return 'reading'
+    if any(k in text for k in ('电脑', '代码', '照片', '笔记', '键盘', '文档', '邮件')) or _EN_LAPTOP_RE.search(lower):
+        return 'laptop'
+    if seed_key:
+        idx = int(hashlib.sha256(str(seed_key).encode('utf-8')).hexdigest()[:8], 16) % len(COMPANION_MAIN_ACTIVITIES)
+        return COMPANION_MAIN_ACTIVITIES[idx]
+    return 'idle'
 
 
 def ensure_schema(db):
@@ -62,7 +138,236 @@ def _sleep(persona, day):
     raise ValueError('invalid_sleep_pair')
 
 
-def template(persona, day, previous=None, *, now=None):
+def _companion_seed(persona: dict, day: str, salt: str = '') -> int:
+    raw = f"{persona['id']}:{day}:companion-v2{salt}"
+    return int(hashlib.sha256(raw.encode('utf-8')).hexdigest(), 16)
+
+
+def _companion_weights(persona: dict, weekend: bool) -> dict[str, int]:
+    archetype = str((persona or {}).get('archetype_id') or '').strip()
+    if archetype == 'companion_female':
+        weights = {'drawing': 4, 'reading': 4, 'laptop': 3, 'gaming': 2}
+    elif archetype == 'companion_male':
+        weights = {'laptop': 4, 'reading': 4, 'gaming': 3, 'drawing': 2}
+    else:
+        weights = {'laptop': 3, 'drawing': 3, 'gaming': 3, 'reading': 3}
+    if weekend:
+        weights['gaming'] += 1
+        weights['reading'] += 1
+    return weights
+
+
+def _companion_block_count(persona: dict, day: str, total_min: int, weekend: bool) -> int:
+    seed = _companion_seed(persona, day)
+    # 960 awake min needs >= 7 blocks to keep every block <= 150 min.
+    min_count = max(6, (total_min + 149) // 150)
+    max_count = min(8, total_min // 60)
+    if min_count > max_count:
+        return max(6, min(8, round(total_min / 120)))
+    choices = list(range(min_count, max_count + 1))
+    if weekend and 7 in choices and 8 in choices:
+        return 7 if (seed % 3 != 0) else 8
+    if not weekend and 8 in choices and 7 in choices:
+        return 8 if (seed % 3 != 0) else 7
+    return choices[seed % len(choices)]
+
+
+def _companion_durations(persona: dict, day: str, total_min: int, count: int) -> list[int]:
+    if total_min <= 0 or count <= 0:
+        return []
+    units = total_min // 15
+    remainder = total_min - units * 15
+    base_u, extra_u = divmod(units, count)
+    durations_u = [base_u + (1 if i < extra_u else 0) for i in range(count)]
+    for step in range(count):
+        step_seed = _companion_seed(persona, day, f':dur:{step}')
+        i = step_seed % count
+        j = (step_seed // count + 1 + step) % count
+        if i == j:
+            j = (i + 1) % count
+        delta = 2 if ((step_seed >> 8) % 2 == 0) else 1  # ±30 min or ±15 min
+        if durations_u[i] + delta <= 10 and durations_u[j] - delta >= 4:
+            durations_u[i] += delta
+            durations_u[j] -= delta
+    durations_min = [u * 15 for u in durations_u]
+    if remainder:
+        durations_min[-1] += remainder
+    return durations_min
+
+
+def _weighted_order(items: list[str], weights: dict[str, int], rng: random.Random) -> list[str]:
+    remaining = list(items)
+    ordered = []
+    while remaining:
+        total = sum(weights.get(a, 1) for a in remaining)
+        pick = rng.uniform(0, total)
+        acc = 0.0
+        chosen = remaining[-1]
+        for candidate in remaining:
+            acc += weights.get(candidate, 1)
+            if pick <= acc:
+                chosen = candidate
+                break
+        ordered.append(chosen)
+        remaining.remove(chosen)
+    return ordered
+
+
+def _companion_day_sequence(
+    persona: dict,
+    day: str,
+    count: int,
+    *,
+    yesterday_activities: list[str] | None = None,
+) -> list[str]:
+    day_ord = date.fromisoformat(day).toordinal()
+    weekend = date.fromisoformat(day).weekday() >= 5
+    weights = _companion_weights(persona, weekend)
+    prev_seq = [a for a in (yesterday_activities or []) if a in COMPANION_MAIN_ACTIVITIES]
+    y_first = prev_seq[0] if prev_seq else None
+    pid_offset = int(hashlib.sha256(str(persona['id']).encode('utf-8')).hexdigest()[:8], 16) % len(COMPANION_MAIN_ACTIVITIES)
+    base_first_idx = (pid_offset + day_ord) % len(COMPANION_MAIN_ACTIVITIES)
+    n_acts = len(COMPANION_MAIN_ACTIVITIES)
+
+    for attempt in range(24):
+        rng = random.Random(_companion_seed(persona, day, f':seq:{attempt}'))
+        first = COMPANION_MAIN_ACTIVITIES[(base_first_idx + attempt) % n_acts]
+        if first == y_first:
+            continue
+        seq = [first]
+        missing = [a for a in COMPANION_MAIN_ACTIVITIES if a != first]
+        missing = _weighted_order(missing, weights, rng)
+        extras_needed = max(0, count - 1 - len(missing))
+        pool = list(missing)
+        for _ in range(extras_needed):
+            pool.append(rng.choices(COMPANION_MAIN_ACTIVITIES, weights=[weights[a] for a in COMPANION_MAIN_ACTIVITIES], k=1)[0])
+        # Interleave deterministically while avoiding adjacent duplicates and covering all 4 activities.
+        pending = list(pool)
+        rng.shuffle(pending)
+        while pending:
+            prev = seq[-1]
+            choices = [a for a in pending if a != prev]
+            if not choices:
+                # Re-seat the stuck activity at an earlier non-conflicting index.
+                stuck = pending.pop()
+                inserted = False
+                for pos in range(1, len(seq)):
+                    if seq[pos - 1] != stuck and seq[pos] != stuck:
+                        seq.insert(pos, stuck)
+                        inserted = True
+                        break
+                if not inserted:
+                    break
+                continue
+            pick = _weighted_order(choices, weights, rng)[0]
+            seq.append(pick)
+            pending.remove(pick)
+        if len(seq) != count:
+            continue
+        if len(set(seq)) < len(COMPANION_MAIN_ACTIVITIES):
+            continue
+        if any(a == b for a, b in zip(seq, seq[1:])):
+            continue
+        if prev_seq and (seq == prev_seq or seq[0] == prev_seq[0]):
+            continue
+        return seq
+
+    # Unreachable for count >= 5 and 4 activities, kept as a deterministic safety net.
+    rotated = [
+        COMPANION_MAIN_ACTIVITIES[(base_first_idx + i + (1 if COMPANION_MAIN_ACTIVITIES[base_first_idx] == y_first else 0)) % n_acts]
+        for i in range(count)
+    ]
+    return rotated
+
+
+def _companion_template(
+    persona: dict,
+    day: str,
+    previous: dict | None = None,
+    *,
+    now: datetime | None = None,
+    yesterday_activities: list[str] | None = None,
+) -> list[dict]:
+    zone = _zone(persona)
+    previous_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    first = _sleep(persona, previous_day)
+    moment = now or datetime.now(UTC)
+    if previous:
+        previous_start = datetime.fromisoformat(previous['start_at'])
+        previous_end = datetime.fromisoformat(previous['end_at'])
+        expected_end = datetime.fromisoformat(first['end_at'])
+        compatible = previous_end == expected_end
+        if compatible or previous_start <= moment < previous_end:
+            first = previous
+    first = {**first, 'activity': 'sleep'}
+    evening = {**_sleep(persona, day), 'activity': 'sleep'}
+
+    wake = datetime.fromisoformat(first['end_at'])
+    bed = datetime.fromisoformat(evening['start_at'])
+    total_min = max(0, int((bed - wake).total_seconds() // 60))
+    weekend = date.fromisoformat(day).weekday() >= 5
+    count = _companion_block_count(persona, day, total_min, weekend)
+    durations = _companion_durations(persona, day, total_min, count)
+
+    if yesterday_activities is None:
+        prev_entries = _companion_template(persona, previous_day, yesterday_activities=[])
+        prev_seq = [e['activity'] for e in prev_entries if e['kind'] != 'sleep']
+    else:
+        prev_seq = list(yesterday_activities)
+
+    seq = _companion_day_sequence(persona, day, count, yesterday_activities=prev_seq)
+    day_ord = date.fromisoformat(day).toordinal()
+    title_seed = _companion_seed(persona, day, ':titles')
+    used_titles: set[str] = set()
+    occurrence: dict[str, int] = {}
+
+    entries = [first]
+    cursor_dt = wake
+    for activity, duration_min in zip(seq, durations):
+        block_end = min(bed, cursor_dt + timedelta(minutes=duration_min))
+        if block_end <= cursor_dt:
+            continue
+        pool = _COMPANION_TITLES[activity]
+        occ = occurrence.get(activity, 0)
+        occurrence[activity] = occ + 1
+        title_idx = (title_seed + day_ord * 3 + occ * 5) % len(pool)
+        title = pool[title_idx]
+        for step in range(len(pool)):
+            candidate = pool[(title_idx + step) % len(pool)]
+            if candidate not in used_titles:
+                title = candidate
+                break
+        used_titles.add(title)
+        local_hour = cursor_dt.astimezone(ZoneInfo(zone)).hour
+        kind = 'work' if (activity == 'laptop' and not weekend and 8 <= local_hour < 18) else 'leisure'
+        entries.append({
+            'kind': kind,
+            'activity': activity,
+            'title': title,
+            'start_at': cursor_dt.isoformat(),
+            'end_at': block_end.isoformat(),
+        })
+        cursor_dt = block_end
+    entries.append(evening)
+
+    normalized = []
+    cursor = None
+    for entry in entries:
+        start, end = datetime.fromisoformat(entry['start_at']), datetime.fromisoformat(entry['end_at'])
+        if cursor and start < cursor:
+            if entry['kind'] == 'sleep':
+                continue
+            start = cursor
+        if end <= start:
+            continue
+        normalized.append({**entry, 'start_at': start.isoformat()})
+        cursor = end
+    return normalized
+
+
+def template(persona, day, previous=None, *, now=None, yesterday_activities=None):
+    if is_companion_persona(persona):
+        return _companion_template(persona, day, previous, now=now, yesterday_activities=yesterday_activities)
     zone = _zone(persona)
     previous_day = (date.fromisoformat(day)-timedelta(days=1)).isoformat()
     first = _sleep(persona, previous_day)
@@ -125,6 +430,21 @@ def _previous_sleep(db, pid, day):
     return next((e for e in reversed(previous['entries']) if e['kind']=='sleep'),None) if previous else None
 
 
+def _previous_day_activities(db, pid, day):
+    if db is None:
+        return None
+    prev_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    previous = _existing(db, pid, prev_day)
+    if not previous:
+        return None
+    return [
+        e['activity'] if e.get('activity') in COMPANION_MAIN_ACTIVITIES
+        else infer_activity(e.get('kind', ''), e.get('title', ''), seed_key=f"{pid}:{prev_day}:{e.get('start_at', '')}")
+        for e in previous['entries']
+        if e.get('kind') != 'sleep'
+    ]
+
+
 def validate_entries(persona,entries):
     if not isinstance(entries,list) or not 2<=len(entries)<=40:raise ValueError('invalid_schedule_entries')
     result=[]
@@ -146,6 +466,11 @@ def validate_entries(persona,entries):
                 # 08:00 exactly is also an allowed wake boundary.
                 if not ((bed.hour>=23 or bed.hour<1) and wake.hour==8 and wake.minute==0 and 7<=(end-start).total_seconds()/3600<=9):raise ValueError('invalid_sleep_window')
         value={'kind':kind,'title':title,'start_at':start.astimezone(UTC).isoformat(),'end_at':end.astimezone(UTC).isoformat()}
+        if 'activity' in entry and entry['activity'] is not None:
+            activity = str(entry['activity']).strip()
+            if activity not in ALLOWED_SCHEDULE_ACTIVITIES:
+                raise ValueError('invalid_schedule_activity')
+            value['activity'] = activity
         if entry.get('id'):
             if str(entry['id']) in seen:raise ValueError('duplicate_schedule_id')
             value['id']=str(entry['id'])[:100];seen.add(value['id'])
@@ -192,7 +517,8 @@ def ensure(db, persona_id, day=None, *, entries=None, source='template', now=Non
     carried=_previous_sleep(db,persona_id,day)
     if existing:
         carried=next((entry for entry in existing['entries'] if entry['kind']=='sleep' and datetime.fromisoformat(entry['start_at'])<=now<datetime.fromisoformat(entry['end_at'])),carried)
-    baseline = template(persona,day,carried,now=now)
+    yesterday_activities = _previous_day_activities(db, persona_id, day) if is_companion_persona(persona) else None
+    baseline = template(persona,day,carried,now=now,yesterday_activities=yesterday_activities)
     if entries and all(isinstance(e,dict) and e.get('start_at') and e.get('end_at') for e in entries):
         proposed=validate_entries(persona,entries)
         if proposed[0]['start_at']!=baseline[0]['start_at'] or proposed[-1]['end_at']!=baseline[-1]['end_at']:raise ValueError('schedule_day_boundary_changed')
@@ -239,11 +565,17 @@ def read(db, persona_id, day=None, *, now=None):
         if not carried:
             previous_day = (date.fromisoformat(day)-timedelta(days=1)).isoformat()
             carried = _sleep(persona,previous_day)
-        entries = template(persona,day,carried,now=now)
+        yesterday_activities = _previous_day_activities(db, persona_id, day) if is_companion_persona(persona) else None
+        entries = template(persona,day,carried,now=now,yesterday_activities=yesterday_activities)
+    companion = is_companion_persona(persona)
     public = []
     for entry in stable_entries(persona_id,entries):
         start,end = datetime.fromisoformat(entry['start_at']),datetime.fromisoformat(entry['end_at'])
-        public.append({**entry,'status':'completed' if end<=now else 'current' if start<=now<end else 'planned'})
+        activity = entry.get('activity')
+        if not activity or activity not in ALLOWED_SCHEDULE_ACTIVITIES:
+            seed_key = f"{persona_id}:{day}:{entry['start_at']}" if companion else ''
+            activity = infer_activity(entry.get('kind', ''), entry.get('title', ''), seed_key=seed_key)
+        public.append({**entry,'activity':activity,'status':'completed' if end<=now else 'current' if start<=now<end else 'planned'})
     return dict(local_date=day,timezone=zone,revision=record['revision'] if record else 0,entries=public,
                 current=next((e for e in public if e['status']=='current'),None),
                 planned=[e for e in public if e['status']=='planned'],
@@ -271,7 +603,14 @@ async def run_due(db, llm=None, *, now=None):
         day = now.astimezone(ZoneInfo(_zone(persona))).date().isoformat()
         existing=_existing(db,persona['id'],day)
         has_model=llm is not None and not getattr(llm,'uses_mock',False)
-        eligible=not existing or (has_model and existing['source'] in ('template','workshop') and schedule_planner.generic(existing['entries']))
+        eligible = not existing or (
+            has_model
+            and existing['source'] in ('template', 'workshop')
+            and (
+                schedule_planner.generic(existing['entries'])
+                or (is_companion_persona(persona) and existing['source'] == 'template')
+            )
+        )
         if now < planning_at(day,_zone(persona)) or not eligible:
             continue
         with db._lock:attempt=db.conn.execute('SELECT * FROM role_schedule_planning WHERE persona_id=? AND local_date=?',(persona['id'],day)).fetchone()
@@ -280,7 +619,8 @@ async def run_due(db, llm=None, *, now=None):
         if has_model:
             try:
                 await wait_for_background_capacity()
-                baseline = template(persona,day,_previous_sleep(db,persona['id'],day),now=now)
+                yesterday_activities = _previous_day_activities(db, persona['id'], day) if is_companion_persona(persona) else None
+                baseline = template(persona,day,_previous_sleep(db,persona['id'],day),now=now,yesterday_activities=yesterday_activities)
                 with db._lock,db.conn:db.conn.execute("INSERT INTO role_schedule_planning VALUES(?,?,1,'',?) ON CONFLICT(persona_id,local_date) DO UPDATE SET attempts=attempts+1,updated_at=excluded.updated_at,reason=''",(persona['id'],day,now.isoformat()))
                 with content_budget.scope(db):
                     entries=await schedule_planner.generate(db,llm,persona,day,baseline)

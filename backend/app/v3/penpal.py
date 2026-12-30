@@ -1027,6 +1027,9 @@ def quick_start_companion(
             db.conn.rollback()
             raise
 
+    local_day = moment.astimezone(ZoneInfo(tz_name)).date().isoformat()
+    daily_schedules.ensure(db, persona_id, local_day, source="template", now=moment)
+
     return {
         "created": True,
         "idempotent": False,
