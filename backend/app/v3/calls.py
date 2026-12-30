@@ -170,7 +170,12 @@ async def finish_call(app, call_id: str, user: str, *, erase: bool = False, reas
                 payload_end["reason"] = reason
             if message:
                 payload_end["message"] = message
-            await runtime.socket.send_json(payload_end)
+            lock = getattr(runtime, "send_lock", None)
+            if lock is not None:
+                async with lock:
+                    await runtime.socket.send_json(payload_end)
+            else:
+                await runtime.socket.send_json(payload_end)
             await runtime.socket.close(code=1000)
     if erase:
         runtime.history.clear()
@@ -276,12 +281,14 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
         reset_current_user(context)
         return
     send_lock = asyncio.Lock()
+    runtime.send_lock = send_lock
     connected_at = time.time()
     pcm = bytearray()
     streamer = None
     stt_task = None
     heartbeat = None
     sleepy_watcher = None
+    sleepy_hangup_started = False
     finalize_task = None
     final_segments: list[str] = []
     finalized = asyncio.Event()
@@ -437,8 +444,9 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
                             if len(runtime.seen_turns) > 0:
                                 return
                             if cur_state.get("state") == "waiting_sleep":
-                                nonlocal ended
+                                nonlocal ended, sleepy_hangup_started
                                 ended = True
+                                sleepy_hangup_started = True
                                 await finish_call(
                                     ws.app,
                                     call_id,
@@ -539,11 +547,20 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
         owns_socket = runtime.socket is ws
         if owns_socket:
             runtime.interrupt()
-        for task in (runtime.generation if owns_socket else None, stt_task, heartbeat, sleepy_watcher, finalize_task):
+        for task in (runtime.generation if owns_socket else None, stt_task, heartbeat, finalize_task):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
+        if sleepy_watcher:
+            if sleepy_hangup_started:
+                # Let finish_call complete call_summary & call_memory instead of self-cancelling.
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(sleepy_watcher)
+            else:
+                sleepy_watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await sleepy_watcher
         if streamer:
             await streamer.close()
         # Count actual authenticated socket time; ticket waiting and reconnect gaps do not count.

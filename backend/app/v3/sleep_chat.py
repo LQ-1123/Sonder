@@ -341,6 +341,9 @@ def _status_unlocked(db, friend, *, now=None):
     else:
         until = min(wake_started + fatigue_sec, end)
     is_awake = now.timestamp() < until
+    if phase == 'fatigued' and now.timestamp() <= until:
+        # Match touch()'s inclusive 60s fatigue boundary so status() and chat admission agree.
+        is_awake = True
     insomnia_row = db.conn.execute(
         'SELECT 1 FROM sleep_insomnia_events WHERE user_id=? AND friend_id=? AND sleep_start=? LIMIT 1',
         (owner, friend['id'], sleep_start),

@@ -131,6 +131,11 @@ def test_fatigue_fixed_60s_window_resleeps_without_5_turns(tmp_path, monkeypatch
         assert s55["wake_turns"] == 4
         assert s55["wake_until"] == expected_until
 
+        # At +60s (inclusive boundary): status() agrees with touch() that the 5th turn is admitted
+        s60 = sleep_chat.status(db, friend, now=t0 + timedelta(seconds=60))
+        assert s60["state"] == "awake"
+        assert s60["wake_phase"] == "fatigued"
+
         # At +61s without a 5th turn: back to waiting_sleep and late touch must NOT promote
         s61 = sleep_chat.status(db, friend, now=t0 + timedelta(seconds=61))
         assert s61["state"] == "waiting_sleep"

@@ -1213,6 +1213,7 @@ export function VrmCanvas({
           minHandY: number;
           minHandZ: number;
           headClearance?: number;
+          allowRaisedArms?: boolean;
           wristMode: "palm_down" | "chin_cup" | "wave_front" | "stretch_open" | "yawn_cover";
           curlForWrist: number;
         }): ArmPoseAngles => {
@@ -1239,6 +1240,7 @@ export function VrmCanvas({
             minHandY,
             minHandZ,
             headClearance = 0,
+            allowRaisedArms = false,
             wristMode,
             curlForWrist,
           } = opts;
@@ -1283,8 +1285,10 @@ export function VrmCanvas({
             if (handW.y < minHandY) pen += 5.5 + (minHandY - handW.y) * 16;
             if (handW.z < minHandZ) pen += 4.5;
             if (sideSign * elbowW.x < 0.145) pen += 4.0;
-            if (elbowW.y > shoulderW.y - 0.08) pen += 3.0;
-            if (elbowW.z < shoulderW.z - 0.08) pen += 2.5;
+            if (!allowRaisedArms) {
+              if (elbowW.y > shoulderW.y - 0.08) pen += 3.0;
+              if (elbowW.z < shoulderW.z - 0.08) pen += 2.5;
+            }
             if (headClearance > 0 && handW.distanceTo(headWorld) < headClearance) {
               pen += 6.0;
             }
@@ -1296,8 +1300,12 @@ export function VrmCanvas({
             return score;
           };
 
-          const uZCands = [dropSign * 0.72, dropSign * 0.96, dropSign * 1.18];
-          const uXCands = [-0.62, -0.26, 0.12, 0.48];
+          const uZCands = allowRaisedArms
+            ? [-dropSign * 0.95, -dropSign * 0.65, -dropSign * 0.35, 0, dropSign * 0.25]
+            : [dropSign * 0.72, dropSign * 0.96, dropSign * 1.18];
+          const uXCands = allowRaisedArms
+            ? [-0.95, -0.55, -0.15, 0.25, 0.65]
+            : [-0.62, -0.26, 0.12, 0.48];
           const uYCands = [-0.46, 0, 0.46];
           const lYCands = [-1.55, -1.0, 1.0, 1.55];
           const lXCands = [-0.95, -0.32, 0.32, 0.95];
@@ -1669,6 +1677,7 @@ export function VrmCanvas({
           minHandY: headWorld.y - 0.02,
           minHandZ: chestWorld.z + 0.02,
           headClearance: 0.16,
+          allowRaisedArms: true,
           wristMode: "stretch_open",
           curlForWrist: 0.14,
         });
@@ -1698,6 +1707,7 @@ export function VrmCanvas({
           minHandY: headWorld.y - 0.02,
           minHandZ: chestWorld.z + 0.02,
           headClearance: 0.16,
+          allowRaisedArms: true,
           wristMode: "stretch_open",
           curlForWrist: 0.14,
         });
@@ -2299,12 +2309,6 @@ export function VrmCanvas({
             phoneBlend,
           );
           let targetHeadRoll = lerpNum(choreo.headRoll, 0.025, phoneBlend);
-
-          if (woken) {
-            targetHeadYaw = 0;
-            targetHeadPitch = lerpNum(-headDownSign * 0.05, headDownSign * 0.16, phoneBlend);
-            targetHeadRoll = -0.06;
-          }
 
           if (neckBone) {
             neckBone.rotation.y = damp(neckBone.rotation.y, targetHeadYaw * 0.45, 5.2, dt);
