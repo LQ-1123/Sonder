@@ -819,13 +819,13 @@ export function VrmCanvas({
           rightThighSign,
         );
 
-        // Apply relaxed, graceful seated lower-body posture (knees neatly together, subtle ankle ease)
-        const baseLeftThighX = leftThighSign * 1.4;
-        const baseRightThighX = rightThighSign * 1.43;
+        // Apply relaxed, horizontal seated lower-body posture (thighs level, knees neatly together)
+        const baseLeftThighX = leftThighSign * 1.54;
+        const baseRightThighX = rightThighSign * 1.56;
         const baseLeftThighZ = -leftThighOutSign * 0.032;
         const baseRightThighZ = -rightThighOutSign * 0.028;
-        const baseLeftKneeX = leftKneeSign * 1.38;
-        const baseRightKneeX = rightKneeSign * 1.44;
+        const baseLeftKneeX = leftKneeSign * 1.52;
+        const baseRightKneeX = rightKneeSign * 1.56;
 
         if (leftUpperLeg) leftUpperLeg.rotation.set(baseLeftThighX, 0, baseLeftThighZ);
         if (rightUpperLeg) rightUpperLeg.rotation.set(baseRightThighX, 0, baseRightThighZ);
@@ -890,6 +890,35 @@ export function VrmCanvas({
         humanoid?.update();
         vrm.scene.updateMatrixWorld(true);
 
+        // Auto-detect physiological elbow forward-flexion sign (+Z) so elbows never bend backward
+        const probeElbowFlexSign = (
+          upper: THREE_TYPE.Object3D | null,
+          lower: THREE_TYPE.Object3D | null,
+          rawHand: THREE_TYPE.Object3D | null,
+          fallback: 1 | -1,
+        ): 1 | -1 => {
+          if (!upper || !lower || !rawHand) return fallback;
+          const prevU = upper.rotation.clone();
+          upper.rotation.set(0, 0, 0);
+          const pPos = new THREE.Vector3();
+          const pNeg = new THREE.Vector3();
+          lower.rotation.set(0, 1.0, 0);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          rawHand.getWorldPosition(pPos);
+          lower.rotation.set(0, -1.0, 0);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          rawHand.getWorldPosition(pNeg);
+          lower.rotation.set(0, 0, 0);
+          upper.rotation.copy(prevU);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          return pPos.z >= pNeg.z ? 1 : -1;
+        };
+        const leftElbowFlexSign = probeElbowFlexSign(leftUpperArm, leftLowerArm, rawLeftHand, -1);
+        const rightElbowFlexSign = probeElbowFlexSign(rightUpperArm, rightLowerArm, rawRightHand, 1);
+
         // Auto-detect head pitch sign (tilts eyes DOWN) & spine forward lean sign (+Z toward desk)
         let headDownSign = -1;
         if (headBone && rawLeftEye) {
@@ -944,19 +973,30 @@ export function VrmCanvas({
         const hipsWorld = new THREE.Vector3(0, headWorld.y - 0.56, 0);
         if (rawHips) rawHips.getWorldPosition(hipsWorld);
 
+        const rawLeftUpperLeg = humanoid?.getRawBoneNode("leftUpperLeg") ?? leftUpperLeg;
+        const rawRightUpperLeg = humanoid?.getRawBoneNode("rightUpperLeg") ?? rightUpperLeg;
         let kneeTopY = hipsWorld.y + 0.02;
+        let thighAxisMinY = hipsWorld.y - 0.045;
         if (rawLeftLowerLeg && rawRightLowerLeg) {
           const lk = new THREE.Vector3();
           const rk = new THREE.Vector3();
           rawLeftLowerLeg.getWorldPosition(lk);
           rawRightLowerLeg.getWorldPosition(rk);
           kneeTopY = Math.max(lk.y, rk.y);
+          thighAxisMinY = Math.min(thighAxisMinY, lk.y, rk.y);
+        }
+        if (rawLeftUpperLeg && rawRightUpperLeg) {
+          const lu = new THREE.Vector3();
+          const ru = new THREE.Vector3();
+          rawLeftUpperLeg.getWorldPosition(lu);
+          rawRightUpperLeg.getWorldPosition(ru);
+          thighAxisMinY = Math.min(thighAxisMinY, lu.y, ru.y);
         }
 
-        const deskBottomY = Math.max(kneeTopY + 0.068, hipsWorld.y + 0.162);
+        const deskBottomY = Math.max(kneeTopY + 0.072, hipsWorld.y + 0.162);
         const deskAnchors: DeskAnchors = {
           footY,
-          seatTopY: hipsWorld.y - 0.064,
+          seatTopY: Math.min(hipsWorld.y - 0.105, thighAxisMinY - 0.064),
           backrestZ: hipsWorld.z - 0.145,
           deskTopY: deskBottomY + 0.032,
           deskNearZ: Math.max(chestWorld.z + 0.16, hipsWorld.z + 0.185),
@@ -965,6 +1005,111 @@ export function VrmCanvas({
         // Mount high-craft walnut study desk, curved Nordic boucle chair & tactile props!
         deskHandle = buildSeatedDeskSet(THREE, deskAnchors);
         scene.add(deskHandle.group);
+
+        // Realistic downward-gravity skirt cloth physics resting on seated thighs & cream cushion!
+        const seatPlaneCollider = new threeVrm.VRMSpringBoneCollider(
+          new threeVrm.VRMSpringBoneColliderShapePlane({
+            offset: new THREE.Vector3(0, 0, 0),
+            normal: new THREE.Vector3(0, 1, 0),
+          }),
+        );
+        seatPlaneCollider.position.set(0, deskAnchors.seatTopY + 0.01, 0);
+        scene.add(seatPlaneCollider as unknown as THREE_TYPE.Object3D);
+        seatPlaneCollider.updateWorldMatrix(true, false);
+
+        const configureSeatedSkirtPhysics = (targetVrm: VRM) => {
+          if (!targetVrm.springBoneManager) return;
+          targetVrm.scene.updateMatrixWorld(true);
+
+          // Accurate seated thigh capsule + hip sphere colliders matching measured skin (0.076–0.079m)
+          const seatedColliders = [seatPlaneCollider];
+          const attachThighCapsule = (
+            upperNode: THREE_TYPE.Object3D | null | undefined,
+            lowerNode: THREE_TYPE.Object3D | null | undefined,
+          ) => {
+            if (!upperNode || !lowerNode) return;
+            const kneeW = new THREE.Vector3();
+            lowerNode.getWorldPosition(kneeW);
+            const localTail = upperNode.worldToLocal(kneeW.clone()).multiplyScalar(0.78);
+            const cap = new threeVrm.VRMSpringBoneCollider(
+              new threeVrm.VRMSpringBoneColliderShapeCapsule({
+                offset: new THREE.Vector3(0, 0, 0),
+                tail: localTail,
+                radius: 0.082,
+              }),
+            );
+            upperNode.add(cap as unknown as THREE_TYPE.Object3D);
+            cap.updateWorldMatrix(true, false);
+            seatedColliders.push(cap);
+
+            const hipSphere = new threeVrm.VRMSpringBoneCollider(
+              new threeVrm.VRMSpringBoneColliderShapeSphere({
+                offset: new THREE.Vector3(0, 0, 0),
+                radius: 0.088,
+              }),
+            );
+            upperNode.add(hipSphere as unknown as THREE_TYPE.Object3D);
+            hipSphere.updateWorldMatrix(true, false);
+            seatedColliders.push(hipSphere);
+          };
+          attachThighCapsule(
+            targetVrm.humanoid?.getRawBoneNode("leftUpperLeg"),
+            targetVrm.humanoid?.getRawBoneNode("leftLowerLeg"),
+          );
+          attachThighCapsule(
+            targetVrm.humanoid?.getRawBoneNode("rightUpperLeg"),
+            targetVrm.humanoid?.getRawBoneNode("rightLowerLeg"),
+          );
+          const seatAndThighGroup = { colliders: seatedColliders };
+          const seatOnlyGroup = { colliders: [seatPlaneCollider] };
+
+          const tmpSkirtW = new THREE.Vector3();
+          const targetW = new THREE.Vector3();
+          for (const joint of targetVrm.springBoneManager.joints) {
+            const bName = (joint.bone?.name || "").toLowerCase();
+            if (!bName.includes("skirt")) continue;
+            if (bName.includes("front")) {
+              joint.settings.gravityDir.set(0, -1, 0);
+              joint.settings.gravityPower = 0.85;
+              joint.settings.stiffness = 0.65;
+              joint.settings.dragForce = 0.72;
+              joint.settings.hitRadius = 0.016;
+              joint.colliderGroups = [seatAndThighGroup];
+            } else if (bName.includes("side")) {
+              joint.settings.gravityDir.set(0, -1, 0);
+              joint.settings.gravityPower = 0.55;
+              joint.settings.stiffness = 0.95;
+              joint.settings.dragForce = 0.75;
+              joint.settings.hitRadius = 0.016;
+              joint.colliderGroups = [seatAndThighGroup];
+            } else {
+              joint.bone.getWorldPosition(tmpSkirtW);
+              if (tmpSkirtW.y < deskAnchors.seatTopY + 0.015 && joint.bone.parent) {
+                targetW.set(
+                  tmpSkirtW.x,
+                  deskAnchors.seatTopY + 0.022,
+                  Math.min(tmpSkirtW.z, hipsWorld.z - 0.06),
+                );
+                joint.bone.parent.worldToLocal(targetW);
+                joint.bone.position.copy(targetW);
+                joint.bone.updateMatrix();
+              }
+              joint.settings.gravityDir.set(0, -1, 0);
+              joint.settings.gravityPower = 1.2;
+              joint.settings.stiffness = 0.25;
+              joint.settings.dragForce = 0.72;
+              joint.settings.hitRadius = 0.014;
+              joint.colliderGroups = [seatOnlyGroup];
+            }
+          }
+          targetVrm.scene.updateMatrixWorld(true);
+          targetVrm.springBoneManager.setInitState();
+          targetVrm.springBoneManager.reset();
+          for (let i = 0; i < 60; i += 1) {
+            targetVrm.springBoneManager.update(1 / 60);
+          }
+        };
+        configureSeatedSkirtPhysics(vrm);
 
         // Step B: Calibrate wide non-crossing arms + cradling wrists for seated texting AND all 5 seated idle postures!
         interface ArmPoseAngles {
@@ -1001,14 +1146,15 @@ export function VrmCanvas({
           fAxis: CurlAxisSpec,
           tAxis: CurlAxisSpec,
           dropSign: number,
+          flexSign: 1 | -1,
         ): ArmPoseAngles => {
           const fallback: ArmPoseAngles = {
             uX: 0.32,
             uY: 0,
             uZ: dropSign * 1.05,
             lX: 0,
-            lY: -dropSign * 1.25,
-            lZ: dropSign * 0.2,
+            lY: flexSign * 1.25,
+            lZ: dropSign * 0.06,
             hX: 0,
             hY: 0,
             hZ: 0,
@@ -1051,11 +1197,11 @@ export function VrmCanvas({
             return handW.distanceTo(targetWristPos) + penalty;
           };
 
-          // Coarse arm search
+          // Coarse arm search (strictly physiological forward elbow flexion!)
           const uZCands = [dropSign * 0.86, dropSign * 1.04, dropSign * 1.2];
           const uXCands = [-0.46, -0.22, 0.04, 0.28, 0.5];
           const uYCands = [-0.42, 0, 0.42];
-          const lYCands = [-1.45, -1.05, 1.05, 1.45];
+          const lYCands = [flexSign * 0.75, flexSign * 1.1, flexSign * 1.45, flexSign * 1.72];
           const lXCands = [-0.8, -0.35, 0, 0.35, 0.8];
 
           for (const uZ of uZCands) {
@@ -1063,7 +1209,7 @@ export function VrmCanvas({
               for (const uY of uYCands) {
                 for (const lY of lYCands) {
                   for (const lX of lXCands) {
-                    const lZ = dropSign * 0.12;
+                    const lZ = dropSign * 0.06;
                     const score = evalArm(uX, uY, uZ, lX, lY, lZ);
                     if (score < bestArmScore) {
                       bestArmScore = score;
@@ -1085,6 +1231,7 @@ export function VrmCanvas({
                   const uZ = baseArm.uZ + duZ;
                   const lX = baseArm.lX + dlX;
                   const lY = baseArm.lY + dlY;
+                  if (flexSign * lY < 0.25) continue;
                   const score = evalArm(uX, baseArm.uY, uZ, lX, lY, baseArm.lZ);
                   if (score < bestArmScore) {
                     bestArmScore = score;
@@ -1149,14 +1296,16 @@ export function VrmCanvas({
               return (
                 idxW.distanceTo(targetKnuckle) * 1.1 +
                 midTipW.distanceTo(targetBackTip) * 1.4 +
+                (hX * hX + hY * hY) * 0.22 +
+                hZ * hZ * 0.32 +
                 pen
               );
             };
 
-            const wVals = [-1.25, -0.75, -0.25, 0.25, 0.75, 1.25];
+            const wVals = [-0.72, -0.36, 0, 0.36, 0.72];
             for (const hX of wVals) {
               for (const hY of wVals) {
-                for (const hZ of [-0.9, -0.45, 0, 0.45, 0.9]) {
+                for (const hZ of [-0.52, -0.26, 0, 0.26, 0.52]) {
                   const s = evalWrist(hX, hY, hZ);
                   if (s < bestWristScore) {
                     bestWristScore = s;
@@ -1168,14 +1317,14 @@ export function VrmCanvas({
               }
             }
 
-            // Fine wrist refinement
+            // Fine wrist refinement clamped to anatomical limits
             const baseW = { hX: best.hX, hY: best.hY, hZ: best.hZ };
-            for (const dx of [-0.22, 0, 0.22]) {
-              for (const dy of [-0.22, 0, 0.22]) {
-                for (const dz of [-0.2, 0, 0.2]) {
-                  const hX = baseW.hX + dx;
-                  const hY = baseW.hY + dy;
-                  const hZ = baseW.hZ + dz;
+            for (const dx of [-0.14, 0, 0.14]) {
+              for (const dy of [-0.14, 0, 0.14]) {
+                for (const dz of [-0.14, 0, 0.14]) {
+                  const hX = Math.max(-0.82, Math.min(0.82, baseW.hX + dx));
+                  const hY = Math.max(-0.82, Math.min(0.82, baseW.hY + dy));
+                  const hZ = Math.max(-0.58, Math.min(0.58, baseW.hZ + dz));
                   const s = evalWrist(hX, hY, hZ);
                   if (s < bestWristScore) {
                     bestWristScore = s;
@@ -1215,6 +1364,7 @@ export function VrmCanvas({
           rightFingerAxis,
           rightThumbAxis,
           rightArmDropSign,
+          rightElbowFlexSign,
         );
         const leftTextPose = calibrateTextingArmAndWrist(
           1,
@@ -1233,9 +1383,10 @@ export function VrmCanvas({
           leftFingerAxis,
           leftThumbAxis,
           leftArmDropSign,
+          leftElbowFlexSign,
         );
 
-        // Generalized zero-clipping arm + wrist solver for all 5 seated desk postures!
+        // Generalized 2-phase anatomical arm + forearm pronation + straight-wrist solver for all seated postures!
         const calibrateDeskArmPose = (opts: {
           sideSign: -1 | 1;
           upper: THREE_TYPE.Object3D | null;
@@ -1253,6 +1404,7 @@ export function VrmCanvas({
           fAxis: CurlAxisSpec;
           tAxis: CurlAxisSpec;
           dropSign: number;
+          flexSign: 1 | -1;
           targetHandPos: THREE_TYPE.Vector3;
           targetElbowPos?: THREE_TYPE.Vector3;
           minElbowY: number;
@@ -1260,6 +1412,7 @@ export function VrmCanvas({
           minHandZ: number;
           headClearance?: number;
           allowRaisedArms?: boolean;
+          avoidNotebook?: boolean;
           wristMode: "palm_down" | "chin_cup" | "wave_front" | "stretch_open" | "yawn_cover";
           curlForWrist: number;
         }): ArmPoseAngles => {
@@ -1280,6 +1433,7 @@ export function VrmCanvas({
             fAxis,
             tAxis,
             dropSign,
+            flexSign,
             targetHandPos,
             targetElbowPos,
             minElbowY,
@@ -1287,6 +1441,7 @@ export function VrmCanvas({
             minHandZ,
             headClearance = 0,
             allowRaisedArms = false,
+            avoidNotebook = false,
             wristMode,
             curlForWrist,
           } = opts;
@@ -1295,14 +1450,15 @@ export function VrmCanvas({
             uY: 0,
             uZ: dropSign * 1.05,
             lX: 0,
-            lY: -dropSign * 0.9,
-            lZ: dropSign * 0.14,
+            lY: flexSign * 0.9,
+            lZ: dropSign * 0.06,
             hX: 0,
             hY: 0,
             hZ: 0,
           };
           if (!upper || !lower || !rawUpper || !rawLower || !rawHand) return fallback;
 
+          // Phase 1: Arm & physiological elbow position search (lX = 0 neutral forearm roll)
           let best = { ...fallback };
           let bestScore = Number.POSITIVE_INFINITY;
           const handW = new THREE.Vector3();
@@ -1314,19 +1470,18 @@ export function VrmCanvas({
             uX: number,
             uY: number,
             uZ: number,
-            lX: number,
             lY: number,
-            lZ: number,
           ) => {
+            const lZ = dropSign * 0.06;
             upper.rotation.set(uX, uY, uZ);
-            lower.rotation.set(lX, lY, lZ);
+            lower.rotation.set(0, lY, lZ);
             humanoid?.update();
             vrm.scene.updateMatrixWorld(true);
             rawHand.getWorldPosition(handW);
             rawLower.getWorldPosition(elbowW);
 
             let pen = 0;
-            // Hard anti-clipping clearance: elbows & hands stay above walnut tabletop and outside hoodie!
+            // Hard anti-clipping clearance: elbows & hands stay above walnut tabletop and outside torso!
             if (elbowW.y < minElbowY) pen += 5.5 + (minElbowY - elbowW.y) * 16;
             if (handW.y < minHandY) pen += 5.5 + (minHandY - handW.y) * 16;
             if (handW.z < minHandZ) pen += 4.5;
@@ -1334,6 +1489,10 @@ export function VrmCanvas({
             if (!allowRaisedArms) {
               if (elbowW.y > shoulderW.y - 0.08) pen += 3.0;
               if (elbowW.z < shoulderW.z - 0.08) pen += 2.5;
+            }
+            // Anti-plunge forearm slope penalty for desk-resting poses (no steep diving forearms!)
+            if (wristMode === "palm_down" && elbowW.y - handW.y > 0.065) {
+              pen += (elbowW.y - handW.y - 0.065) * 18.0;
             }
             if (headClearance > 0 && handW.distanceTo(headWorld) < headClearance) {
               pen += 6.0;
@@ -1348,25 +1507,28 @@ export function VrmCanvas({
 
           const uZCands = allowRaisedArms
             ? [-dropSign * 0.95, -dropSign * 0.65, -dropSign * 0.35, 0, dropSign * 0.25]
-            : [dropSign * 0.72, dropSign * 0.96, dropSign * 1.18];
+            : [dropSign * 0.72, dropSign * 0.94, dropSign * 1.16];
           const uXCands = allowRaisedArms
             ? [-0.95, -0.55, -0.15, 0.25, 0.65]
-            : [-0.62, -0.26, 0.12, 0.48];
-          const uYCands = [-0.46, 0, 0.46];
-          const lYCands = [-1.55, -1.0, 1.0, 1.55];
-          const lXCands = [-0.95, -0.32, 0.32, 0.95];
+            : [-0.55, -0.22, 0.12, 0.44];
+          const uYCands = [-0.45, 0, 0.45];
+          const lYCands = [
+            flexSign * 0.24,
+            flexSign * 0.54,
+            flexSign * 0.86,
+            flexSign * 1.18,
+            flexSign * 1.5,
+            flexSign * 1.76,
+          ];
 
           for (const uZ of uZCands) {
             for (const uX of uXCands) {
               for (const uY of uYCands) {
                 for (const lY of lYCands) {
-                  for (const lX of lXCands) {
-                    const lZ = dropSign * 0.12;
-                    const s = evalArm(uX, uY, uZ, lX, lY, lZ);
-                    if (s < bestScore) {
-                      bestScore = s;
-                      best = { ...best, uX, uY, uZ, lX, lY, lZ };
-                    }
+                  const s = evalArm(uX, uY, uZ, lY);
+                  if (s < bestScore) {
+                    bestScore = s;
+                    best = { ...best, uX, uY, uZ, lX: 0, lY, lZ: dropSign * 0.06 };
                   }
                 }
               }
@@ -1375,68 +1537,99 @@ export function VrmCanvas({
 
           // Fine local arm refinement
           const base = { ...best };
-          for (const duX of [-0.14, 0, 0.14]) {
-            for (const duZ of [-0.11, 0, 0.11]) {
-              for (const dlX of [-0.16, 0, 0.16]) {
-                for (const dlY of [-0.16, 0, 0.16]) {
+          for (const duX of [-0.12, 0, 0.12]) {
+            for (const duY of [-0.14, 0, 0.14]) {
+              for (const duZ of [-0.1, 0, 0.1]) {
+                for (const dlY of [-0.14, 0, 0.14]) {
                   const uX = base.uX + duX;
+                  const uY = base.uY + duY;
                   const uZ = base.uZ + duZ;
-                  const lX = base.lX + dlX;
                   const lY = base.lY + dlY;
-                  const s = evalArm(uX, base.uY, uZ, lX, lY, base.lZ);
+                  if (flexSign * lY < 0.15) continue;
+                  const s = evalArm(uX, uY, uZ, lY);
                   if (s < bestScore) {
                     bestScore = s;
-                    best = { ...best, uX, uZ, lX, lY };
+                    best = { ...best, uX, uY, uZ, lY };
                   }
                 }
               }
             }
           }
 
-          // Calibrate wrist orientation cleanly for palm_down / chin_cup / wave_front
+          // Phase 2: Forearm pronation (lX) + strictly anatomical straight-wrist orientation!
           if (hand && rawIdxProx && rawLitProx && rawMidDist) {
             upper.rotation.set(best.uX, best.uY, best.uZ);
-            lower.rotation.set(best.lX, best.lY, best.lZ);
             applyHandCurl(fingers, thumb, fAxis, tAxis, curlForWrist, 0);
 
+            const matTopY = deskAnchors.deskTopY + 0.0035;
+            const elbowPosW = new THREE.Vector3();
             const curW = new THREE.Vector3();
             const idxW = new THREE.Vector3();
             const litW = new THREE.Vector3();
             const tipW = new THREE.Vector3();
             const thmW = new THREE.Vector3();
+            const forearmDir = new THREE.Vector3();
+            const handDir = new THREE.Vector3();
 
             let bestWScore = Number.POSITIVE_INFINITY;
-            const evalW = (hX: number, hY: number, hZ: number) => {
+            const evalOrientation = (lX: number, hX: number, hY: number, hZ: number) => {
+              lower.rotation.set(lX, best.lY, best.lZ);
               hand.rotation.set(hX, hY, hZ);
               humanoid?.update();
               vrm.scene.updateMatrixWorld(true);
+              rawLower.getWorldPosition(elbowPosW);
               rawHand.getWorldPosition(curW);
               rawIdxProx.getWorldPosition(idxW);
               rawLitProx.getWorldPosition(litW);
               rawMidDist.getWorldPosition(tipW);
               if (rawThumbDist) rawThumbDist.getWorldPosition(thmW);
 
-              let pen = 0;
+              // Universal straight-wrist guard + anatomical strain regularization
+              forearmDir.subVectors(curW, elbowPosW).normalize();
+              handDir.subVectors(tipW, curW).normalize();
+              const straightness = forearmDir.dot(handDir);
+              let pen = (hX * hX + hY * hY) * 0.55 + hZ * hZ * 0.85;
+              if (straightness < 0.78) {
+                pen += (0.78 - straightness) * 12.0;
+              }
+
               if (wristMode === "palm_down") {
-                if (tipW.y < deskAnchors.deskTopY + 0.015) pen += 5.0;
-                if (idxW.z < curW.z - 0.01) pen += 2.5;
-                if (rawThumbDist && thmW.y > idxW.y + 0.025) pen += 2.0;
-                // Keep palm flat & gently resting above desk mat
+                // Full-hand desk mat clearance (every landmark strictly above felt mat)
+                if (curW.y < matTopY + 0.028) pen += 6.0 + (matTopY + 0.028 - curW.y) * 24;
+                if (idxW.y < matTopY + 0.022) pen += 6.0 + (matTopY + 0.022 - idxW.y) * 24;
+                if (litW.y < matTopY + 0.02) pen += 6.0 + (matTopY + 0.02 - litW.y) * 24;
+                if (tipW.y < matTopY + 0.014) pen += 6.0 + (matTopY + 0.014 - tipW.y) * 24;
+                if (rawThumbDist && thmW.y < matTopY + 0.016) {
+                  pen += 5.0 + (matTopY + 0.016 - thmW.y) * 24;
+                }
+                // Palm genuinely facing DOWN (thumb medial, fingers forward)
+                if (rawThumbDist && sideSign * (thmW.x - litW.x) > -0.012) pen += 5.0;
+                if (tipW.z < curW.z + 0.035) pen += 3.5;
+                // Keep fingers clear of open linen notebook
+                if (
+                  avoidNotebook &&
+                  tipW.x > -0.055 &&
+                  tipW.x < 0.215 &&
+                  tipW.z > deskAnchors.deskNearZ + 0.235
+                ) {
+                  pen += 4.5;
+                }
                 return (
-                  Math.abs(tipW.y - (deskAnchors.deskTopY + 0.028)) * 3.0 +
-                  Math.abs(idxW.y - litW.y) * 2.0 +
+                  Math.abs(tipW.y - (matTopY + 0.022)) * 2.5 +
+                  Math.abs(idxW.y - litW.y) * 2.8 +
+                  Math.abs((idxW.y + litW.y) * 0.5 - (matTopY + 0.032)) * 2.0 +
                   pen
                 );
               }
               if (wristMode === "chin_cup") {
                 const targetTip = new THREE.Vector3(
-                  headWorld.x - 0.082,
-                  headWorld.y - 0.02,
-                  headWorld.z + 0.072,
+                  headWorld.x - 0.078,
+                  headWorld.y - 0.014,
+                  headWorld.z + 0.068,
                 );
                 if (tipW.distanceTo(headWorld) < 0.075) pen += 6.0;
-                if (tipW.y < curW.y + 0.02) pen += 2.5;
-                return tipW.distanceTo(targetTip) * 2.2 + pen;
+                if (tipW.y < curW.y + 0.045) pen += 3.5;
+                return tipW.distanceTo(targetTip) * 2.0 + pen;
               }
               if (wristMode === "yawn_cover") {
                 const targetTip = new THREE.Vector3(
@@ -1445,17 +1638,12 @@ export function VrmCanvas({
                   headWorld.z + 0.105,
                 );
                 if (tipW.distanceTo(headWorld) < 0.088) pen += 6.0;
-                if (tipW.y < curW.y + 0.015) pen += 2.0;
+                if (tipW.y < curW.y + 0.035) pen += 2.5;
                 return tipW.distanceTo(targetTip) * 2.4 + pen;
               }
               if (wristMode === "stretch_open") {
-                // Fingers reaching upward & slightly outward, open palm facing forward
                 if (tipW.y < curW.y + 0.05) pen += 3.5;
-                return (
-                  Math.abs(tipW.z - curW.z) * 1.4 -
-                  (tipW.y - curW.y) * 2.2 +
-                  pen
-                );
+                return Math.abs(tipW.z - curW.z) * 1.4 - (tipW.y - curW.y) * 2.2 + pen;
               }
               // wave_front: fingers point UP (+Y), palm faces camera (+Z)
               if (tipW.y < curW.y + 0.07) pen += 4.0;
@@ -1468,22 +1656,58 @@ export function VrmCanvas({
               );
             };
 
-            const wGrid = [-1.15, -0.58, 0, 0.58, 1.15];
-            for (const hX of wGrid) {
-              for (const hY of wGrid) {
-                for (const hZ of [-0.85, -0.4, 0, 0.4, 0.85]) {
-                  const s = evalW(hX, hY, hZ);
-                  if (s < bestWScore) {
-                    bestWScore = s;
-                    best.hX = hX;
-                    best.hY = hY;
-                    best.hZ = hZ;
+            const lXRollCands = [-1.35, -0.9, -0.45, 0, 0.45, 0.9, 1.35];
+            const hXCands = [-0.26, 0, 0.26];
+            const hYCands = [-0.22, 0, 0.22];
+            const hZCands = [-0.18, 0, 0.18];
+            for (const lX of lXRollCands) {
+              for (const hX of hXCands) {
+                for (const hY of hYCands) {
+                  for (const hZ of hZCands) {
+                    const s = evalOrientation(lX, hX, hY, hZ);
+                    if (s < bestWScore) {
+                      bestWScore = s;
+                      best.lX = lX;
+                      best.hX = hX;
+                      best.hY = hY;
+                      best.hZ = hZ;
+                    }
+                  }
+                }
+              }
+            }
+
+            // Fine local refinement clamped strictly within natural wrist range
+            const baseO = { lX: best.lX, hX: best.hX, hY: best.hY, hZ: best.hZ };
+            for (const dlX of [-0.18, 0, 0.18]) {
+              for (const dhX of [-0.08, 0, 0.08]) {
+                for (const dhY of [-0.06, 0, 0.06]) {
+                  for (const dhZ of [-0.06, 0, 0.06]) {
+                    const lX = Math.max(-1.55, Math.min(1.55, baseO.lX + dlX));
+                    const hX = Math.max(-0.4, Math.min(0.4, baseO.hX + dhX));
+                    const hY = Math.max(-0.32, Math.min(0.32, baseO.hY + dhY));
+                    const hZ = Math.max(-0.26, Math.min(0.26, baseO.hZ + dhZ));
+                    const s = evalOrientation(lX, hX, hY, hZ);
+                    if (s < bestWScore) {
+                      bestWScore = s;
+                      best.lX = lX;
+                      best.hX = hX;
+                      best.hY = hY;
+                      best.hZ = hZ;
+                    }
                   }
                 }
               }
             }
           }
 
+          // Restore clean relaxed idle pose after calibration
+          upper.rotation.set(0.06, 0, dropSign * 1.18);
+          lower.rotation.set(0, flexSign * 0.14, dropSign * 0.06);
+          if (hand) hand.rotation.set(0, 0, 0);
+          applyHandCurl(fingers, thumb, fAxis, tAxis, 0.14, 0);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
           return best;
         };
 
@@ -1508,13 +1732,15 @@ export function VrmCanvas({
           fAxis: rightFingerAxis,
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
-          targetHandPos: new THREE.Vector3(-0.175, dY + 0.036, dZ + 0.145),
-          targetElbowPos: new THREE.Vector3(-0.26, dY + 0.048, dZ + 0.01),
-          minElbowY: dY + 0.022,
-          minHandY: dY + 0.026,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.185, dY + 0.046, dZ + 0.115),
+          targetElbowPos: new THREE.Vector3(-0.275, dY + 0.068, dZ - 0.005),
+          minElbowY: dY + 0.044,
+          minHandY: dY + 0.038,
           minHandZ: dZ + 0.05,
+          avoidNotebook: true,
           wristMode: "palm_down",
-          curlForWrist: 0.32,
+          curlForWrist: 0.24,
         });
         const leftDeskRelaxed = calibrateDeskArmPose({
           sideSign: 1,
@@ -1533,13 +1759,15 @@ export function VrmCanvas({
           fAxis: leftFingerAxis,
           tAxis: leftThumbAxis,
           dropSign: leftArmDropSign,
-          targetHandPos: new THREE.Vector3(0.185, dY + 0.036, dZ + 0.105),
-          targetElbowPos: new THREE.Vector3(0.27, dY + 0.052, dZ - 0.01),
-          minElbowY: dY + 0.022,
-          minHandY: dY + 0.026,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.225, dY + 0.046, dZ + 0.085),
+          targetElbowPos: new THREE.Vector3(0.295, dY + 0.068, dZ - 0.02),
+          minElbowY: dY + 0.044,
+          minHandY: dY + 0.038,
           minHandZ: dZ + 0.04,
+          avoidNotebook: true,
           wristMode: "palm_down",
-          curlForWrist: 0.3,
+          curlForWrist: 0.22,
         });
         const rightChinRest = calibrateDeskArmPose({
           sideSign: -1,
@@ -1558,18 +1786,19 @@ export function VrmCanvas({
           fAxis: rightFingerAxis,
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
           targetHandPos: new THREE.Vector3(
-            headWorld.x - 0.095,
-            headWorld.y - 0.052,
-            headWorld.z + 0.072,
+            headWorld.x - 0.088,
+            headWorld.y - 0.078,
+            headWorld.z + 0.068,
           ),
-          targetElbowPos: new THREE.Vector3(-0.18, dY + 0.042, dZ + 0.11),
-          minElbowY: dY + 0.024,
+          targetElbowPos: new THREE.Vector3(-0.155, dY + 0.048, dZ + 0.11),
+          minElbowY: dY + 0.042,
           minHandY: dY + 0.12,
           minHandZ: headWorld.z + 0.03,
           headClearance: 0.082,
           wristMode: "chin_cup",
-          curlForWrist: 0.62,
+          curlForWrist: 0.34,
         });
         const rightLeanBack = calibrateDeskArmPose({
           sideSign: -1,
@@ -1588,12 +1817,14 @@ export function VrmCanvas({
           fAxis: rightFingerAxis,
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
-          targetHandPos: new THREE.Vector3(-0.235, dY + 0.036, dZ + 0.068),
-          minElbowY: dY + 0.02,
-          minHandY: dY + 0.026,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.235, dY + 0.046, dZ + 0.068),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.038,
           minHandZ: dZ + 0.02,
+          avoidNotebook: true,
           wristMode: "palm_down",
-          curlForWrist: 0.28,
+          curlForWrist: 0.22,
         });
         const leftLeanBack = calibrateDeskArmPose({
           sideSign: 1,
@@ -1612,12 +1843,14 @@ export function VrmCanvas({
           fAxis: leftFingerAxis,
           tAxis: leftThumbAxis,
           dropSign: leftArmDropSign,
-          targetHandPos: new THREE.Vector3(0.235, dY + 0.036, dZ + 0.065),
-          minElbowY: dY + 0.02,
-          minHandY: dY + 0.026,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.235, dY + 0.046, dZ + 0.065),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.038,
           minHandZ: dZ + 0.02,
+          avoidNotebook: true,
           wristMode: "palm_down",
-          curlForWrist: 0.28,
+          curlForWrist: 0.22,
         });
         const rightDeskNap = calibrateDeskArmPose({
           sideSign: -1,
@@ -1636,12 +1869,14 @@ export function VrmCanvas({
           fAxis: rightFingerAxis,
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
-          targetHandPos: new THREE.Vector3(-0.115, dY + 0.038, dZ + 0.16),
-          minElbowY: dY + 0.022,
-          minHandY: dY + 0.026,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.115, dY + 0.046, dZ + 0.16),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.038,
           minHandZ: dZ + 0.06,
+          avoidNotebook: true,
           wristMode: "palm_down",
-          curlForWrist: 0.45,
+          curlForWrist: 0.38,
         });
         const leftDeskNap = calibrateDeskArmPose({
           sideSign: 1,
@@ -1660,12 +1895,14 @@ export function VrmCanvas({
           fAxis: leftFingerAxis,
           tAxis: leftThumbAxis,
           dropSign: leftArmDropSign,
-          targetHandPos: new THREE.Vector3(0.115, dY + 0.038, dZ + 0.155),
-          minElbowY: dY + 0.022,
-          minHandY: dY + 0.026,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.115, dY + 0.046, dZ + 0.155),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.038,
           minHandZ: dZ + 0.06,
+          avoidNotebook: true,
           wristMode: "palm_down",
-          curlForWrist: 0.45,
+          curlForWrist: 0.38,
         });
         const rightWaveHi = calibrateDeskArmPose({
           sideSign: -1,
@@ -1684,6 +1921,7 @@ export function VrmCanvas({
           fAxis: rightFingerAxis,
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
           targetHandPos: new THREE.Vector3(
             headWorld.x - 0.25,
             headWorld.y - 0.06,
@@ -1714,6 +1952,7 @@ export function VrmCanvas({
           fAxis: rightFingerAxis,
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
           targetHandPos: new THREE.Vector3(
             headWorld.x - 0.26,
             headWorld.y + 0.16,
@@ -1744,6 +1983,7 @@ export function VrmCanvas({
           fAxis: leftFingerAxis,
           tAxis: leftThumbAxis,
           dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
           targetHandPos: new THREE.Vector3(
             headWorld.x + 0.26,
             headWorld.y + 0.16,
@@ -1774,6 +2014,7 @@ export function VrmCanvas({
           fAxis: rightFingerAxis,
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
           targetHandPos: new THREE.Vector3(
             headWorld.x - 0.055,
             headWorld.y - 0.045,
@@ -1784,7 +2025,7 @@ export function VrmCanvas({
           minHandZ: headWorld.z + 0.05,
           headClearance: 0.095,
           wristMode: "yawn_cover",
-          curlForWrist: 0.42,
+          curlForWrist: 0.34,
         });
 
         // Two-stage physical phone pickup reach target (right hand meets resting desk phone)
@@ -1810,16 +2051,17 @@ export function VrmCanvas({
           fAxis: rightFingerAxis,
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
           targetHandPos: new THREE.Vector3(
             -0.22,
-            deskAnchors.deskTopY + 0.052,
-            deskAnchors.deskNearZ + 0.245,
+            deskAnchors.deskTopY + 0.058,
+            deskAnchors.deskNearZ + 0.235,
           ),
-          minElbowY: deskAnchors.deskTopY + 0.02,
-          minHandY: deskAnchors.deskTopY + 0.032,
+          minElbowY: deskAnchors.deskTopY + 0.042,
+          minHandY: deskAnchors.deskTopY + 0.04,
           minHandZ: chestWorld.z + 0.14,
           wristMode: "palm_down",
-          curlForWrist: 0.45,
+          curlForWrist: 0.36,
         });
 
         const rightPostures: Record<SeatedPostureId, ArmPoseAngles> = {
@@ -2144,6 +2386,7 @@ export function VrmCanvas({
 
             applyMaterialTints(THREE, outfitSnapshots, "", appearanceRef.current.outfitTint);
             syncOutfitVrmPose(vrm, oVrm, 0.016, outfitScratch, true);
+            configureSeatedSkirtPhysics(oVrm);
             pendingPortraitFrames = 2;
           } catch {
             if (localObjUrl) URL.revokeObjectURL(localObjUrl);
@@ -2459,9 +2702,9 @@ export function VrmCanvas({
           const leftSeated = blendArmPose(leftPostures, choreo.weights);
           const rightSeated = blendArmPose(rightPostures, choreo.weights);
 
-          // Gentle conversational hand emphasis while speaking (strictly upward above desk!)
-          const speakLiftL = speaking ? Math.sin(elapsed * 3.8) * speech.level * 0.08 : 0;
-          const speakLiftR = speaking ? Math.sin(elapsed * 4.4 + 1.1) * speech.level * 0.09 : 0;
+          // Gentle conversational hand emphasis while speaking (subtle so hands never twist into desk mat)
+          const speakLiftL = speaking ? Math.sin(elapsed * 3.8) * speech.level * 0.035 : 0;
+          const speakLiftR = speaking ? Math.sin(elapsed * 4.4 + 1.1) * speech.level * 0.04 : 0;
           // Playful right-hand wrist wave when wave_hi is active
           const waveZ = choreo.weights.wave_hi * choreo.wavePhase * 0.34;
 
@@ -2555,17 +2798,17 @@ export function VrmCanvas({
 
           // Natural posture-aware finger curl + subtle idle finger taps on desk mat
           const baseCurlL =
-            choreo.weights.desk_relaxed * 0.3 +
-            choreo.weights.chin_rest * 0.3 +
-            choreo.weights.lean_back * 0.28 +
+            choreo.weights.desk_relaxed * 0.22 +
+            choreo.weights.chin_rest * 0.22 +
+            choreo.weights.lean_back * 0.22 +
             choreo.weights.desk_nap * 0.45 +
             choreo.weights.wave_hi * 0.3 +
             choreo.weights.wake_stretch * 0.14 +
             choreo.weights.yawn_cover * 0.3;
           const baseCurlR =
-            choreo.weights.desk_relaxed * 0.32 +
-            choreo.weights.chin_rest * 0.62 +
-            choreo.weights.lean_back * 0.28 +
+            choreo.weights.desk_relaxed * 0.24 +
+            choreo.weights.chin_rest * 0.36 +
+            choreo.weights.lean_back * 0.22 +
             choreo.weights.desk_nap * 0.45 +
             choreo.weights.wave_hi * 0.1 +
             choreo.weights.wake_stretch * 0.14 +

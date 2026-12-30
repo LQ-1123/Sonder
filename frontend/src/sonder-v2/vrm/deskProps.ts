@@ -518,9 +518,9 @@ export function buildSeatedDeskSet(
   // 2. CURVED MID-CENTURY NORDIC STUDY CHAIR (seat top at anchors.seatTopY)
   // =========================================================================
   const seatW = 0.46;
-  const seatD = 0.44;
-  const seatThick = 0.056;
-  const seatCenterZ = anchors.backrestZ + 0.17;
+  const seatD = 0.38;
+  const seatThick = 0.052;
+  const seatCenterZ = anchors.backrestZ + 0.152;
   const seatBottomY = anchors.seatTopY - seatThick;
 
   // Plush rounded oatmeal boucle seat cushion
