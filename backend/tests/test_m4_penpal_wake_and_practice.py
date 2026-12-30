@@ -310,19 +310,20 @@ def test_f7_wake_events_timezone_idempotency_retry_and_prompt_injection(tmp_path
         assert "[Wake event]" in p_call.text
         assert "2026-12-30 01:30" in p_call.text
 
-        # Simulate marking first reply sent -> subsequent reply during same awake window eases grogginess
+        # Simulate marking first reply sent -> subsequent reply during same 60s fatigued window eases grogginess
         sleep_chat.update_wake_event_reply(env.db, evt1["id"], reply_status="sent", reply_message_id="m-1")
-        ctx_followup = sleep_chat.wake_prompt_context(env.db, friend, user_id=env.u1["user_id"], now=sleep_utc + timedelta(minutes=5))
+        ctx_followup = sleep_chat.wake_prompt_context(env.db, friend, user_id=env.u1["user_id"], now=sleep_utc + timedelta(seconds=20))
         assert ctx_followup["is_first_reply"] is False
+        assert ctx_followup["wake_phase"] == "fatigued"
 
-        # After 35 min idle -> penpal returns to waiting_sleep; waking again records a 2nd wake_events row!
-        second_wake_utc = sleep_utc + timedelta(minutes=35)
+        # After 65s without 5 turns -> penpal returns to waiting_sleep; waking again records a 2nd wake_events row!
+        second_wake_utc = sleep_utc + timedelta(seconds=65)
         assert sleep_chat.status(env.db, friend, now=second_wake_utc)["state"] == "waiting_sleep"
         w2 = sleep_chat.record_wake_event(
             env.db, friend, user_id=env.u1["user_id"], trigger="chat_button", request_id="req-w2", now=second_wake_utc
         )
         assert w2["woken"] is True
-        assert w2["event"]["local_time"] == "2026-12-30 02:05"
+        assert w2["event"]["local_time"] == "2026-12-30 01:31"
         assert env.db.conn.execute("SELECT COUNT(*) FROM wake_events").fetchone()[0] == 2
 
         p_multi = prompt_composer.compose_prompt(

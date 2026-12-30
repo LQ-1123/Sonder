@@ -143,12 +143,12 @@ def test_friend_deletion_cascades_wake_queue_and_generation(relationship):
     batch=sleep_chat.claim(db,friend)
     with db._lock,db.conn:
         db.conn.execute("UPDATE sleep_chat_batches SET generation='private-generation' WHERE id=?",(batch['id'],))
-        db.conn.execute("INSERT INTO sleep_chat_wakes VALUES('local',?,'interval',1,1)",(friend['id'],))
+        db.conn.execute("INSERT INTO sleep_chat_wakes(user_id,friend_id,sleep_start,started,touched) VALUES('local',?,'interval',1,1)",(friend['id'],))
     db.delete_friend(friend['id'])
-    for table in ('sleep_chat_wakes','sleep_chat_queue','sleep_chat_batches'):
+    for table in ('sleep_chat_wakes','sleep_chat_queue','sleep_chat_batches','sleep_insomnia_events'):
         assert db.conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]==0
     with pytest.raises(sqlite3.IntegrityError,match='friend_deleted'):
-        with db._lock,db.conn:db.conn.execute("INSERT INTO sleep_chat_wakes VALUES('local',?,'late',1,1)",(friend['id'],))
+        with db._lock,db.conn:db.conn.execute("INSERT INTO sleep_chat_wakes(user_id,friend_id,sleep_start,started,touched) VALUES('local',?,'late',1,1)",(friend['id'],))
 
 
 def test_unlinked_proactive_message_cannot_complete_sleep_batch(tmp_path,monkeypatch):
