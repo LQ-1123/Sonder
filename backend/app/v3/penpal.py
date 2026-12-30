@@ -743,6 +743,450 @@ def create_and_lock(
     }
 
 
+MYSTERY_APP_OPENING = (
+    "……你好？有点奇怪，我手机桌面上刚才突然多出来这个 App，"
+    "找不到卸载，点进来也只有这一个聊天窗口。试着发一句看看，对面真的有人吗？"
+)
+
+DEFAULT_VIRTUAL_NEIGHBORHOOD = "雨声巷 · 暖灯公寓"
+
+HERO_PROTAGONISTS: dict[str, dict[str, str]] = {
+    "female": {
+        "name": "桑妮薇娅",
+        "gender": "female",
+        "vrm_preset": "shino",
+        "archetype_id": "companion_female",
+        "occupation": "插画与手作爱好者",
+        "personality": "克制礼貌、观察细腻、略带好奇",
+        "bio": "住在安静街角的小屋里，手机上突然多出一个删不掉的陌生 App。",
+        "sample_text": "你好，我是桑妮薇娅。刚刚这边好像突然接通了。",
+    },
+    "male": {
+        "name": "桑尼维亚",
+        "gender": "male",
+        "vrm_preset": "male_casual",
+        "archetype_id": "companion_male",
+        "occupation": "独立书店兼职编辑",
+        "personality": "冷静随性、有分寸感、带点冷幽默",
+        "bio": "刚在桌边坐下，发现手机桌面上莫名其妙多出一个删不掉的 App。",
+        "sample_text": "你好，我是桑尼维亚。你那边也能看到这个 App 吗？",
+    },
+}
+
+
+def _select_hero_voice_id(db: Any, gender: str) -> str:
+    """从已配置 TTS 池里按性别优选中文/双语音色；无可用配置时返回空串。"""
+    try:
+        raw = options(db).get("voices") or []
+    except Exception:  # noqa: BLE001
+        return ""
+    want = "female" if gender == "female" else "male"
+    fallback = ""
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        vid = str(item.get("id") or item.get("voice_id") or "").strip()
+        if not vid:
+            continue
+        if not fallback:
+            fallback = vid
+        v_gender = str(item.get("gender") or "").strip().lower()
+        v_lang = str(item.get("language") or "").strip().lower()
+        if v_gender == want and (not v_lang or v_lang in {"zh", "en"}):
+            return vid
+    return fallback
+
+
+def quick_start_companion(
+    db: Any,
+    user_id: str,
+    *,
+    gender: str = "female",
+    request_id: str = "",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """双主角（桑妮薇娅 / 桑尼维亚）极速初见创建：不写 AI 说明，直接发神秘 App 开场。"""
+    ensure_schema(db)
+    norm_gender = "male" if str(gender or "").strip().lower() == "male" else "female"
+    hero = dict(HERO_PROTAGONISTS[norm_gender])
+    req_id = str(request_id or "").strip()[:120]
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_iso = moment.isoformat(timespec="seconds")
+    tz_name = "Asia/Shanghai"
+    voice_pref = _select_hero_voice_id(db, norm_gender)
+
+    with db._lock:
+        if not db.conn.in_transaction:
+            db.conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = db.conn.execute(
+                "SELECT user_id, persona_id, friend_id, request_id FROM user_penpals WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+            if existing is not None:
+                db.conn.rollback()
+                if req_id and str(existing["request_id"] or "") == req_id:
+                    return {
+                        "created": False,
+                        "idempotent": True,
+                        "locked": True,
+                        "hero": hero,
+                        "penpal": get_user_penpal(db, user_id),
+                    }
+                raise PenpalLockedError("已经开启了一段初见，如需重来请先点击重新初见")
+
+            persona_id = f"pp_{uuid.uuid4().hex[:16]}"
+            friend_id = uuid.uuid4().hex
+            avatar_seed = _avatar_seed_for(
+                hero["name"], DEFAULT_VIRTUAL_NEIGHBORHOOD, "", "zh", persona_id
+            )
+            ai_config_json = json.dumps(
+                {"temperament": "calm", "companion_mode": "v2", "vrm_preset": hero["vrm_preset"]},
+                ensure_ascii=False,
+            )
+
+            db.conn.execute(
+                """
+                INSERT INTO personas(
+                    id, nickname, avatar, avatar_seed, avatar_style, avatar_options,
+                    bio, personality, interests, language, country, city, timezone,
+                    occupation, age, gender, voice_id, voice_preference, archetype_id,
+                    ai_config, status, created_at, lifecycle, expires_at,
+                    last_interaction_at, interaction_count, speech_dna, emotion_state
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    persona_id,
+                    hero["name"],
+                    "",
+                    avatar_seed,
+                    "avataaars",
+                    "",
+                    hero["bio"],
+                    hero["personality"],
+                    "[]",
+                    "zh",
+                    "",
+                    DEFAULT_VIRTUAL_NEIGHBORHOOD,
+                    tz_name,
+                    hero["occupation"],
+                    22,
+                    norm_gender,
+                    "",
+                    voice_pref,
+                    hero["archetype_id"],
+                    ai_config_json,
+                    "private_penpal",
+                    now_iso,
+                    "permanent",
+                    "",
+                    now_iso,
+                    0,
+                    "{}",
+                    "{}",
+                ),
+            )
+
+            db.conn.execute(
+                """
+                INSERT INTO friends(
+                    id, owner_user_id, persona_id, archetype_id, name, avatar_seed, avatar_url,
+                    avatar_style, avatar_options, nationality, city, timezone,
+                    native_lang, reply_language, language_mix_mode,
+                    voice_id, voice_rate, voice_pitch, fish_voice_id, voice_preference,
+                    gender, age, occupation, personality_prompt, speech_quirks, bio,
+                    status, referred_by_friend_id, request_message,
+                    closeness_level, total_turns, shared_episodes, open_loops,
+                    last_interaction_at, created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    friend_id,
+                    user_id,
+                    persona_id,
+                    hero["archetype_id"],
+                    hero["name"],
+                    avatar_seed,
+                    "",
+                    "avataaars",
+                    "",
+                    "",
+                    DEFAULT_VIRTUAL_NEIGHBORHOOD,
+                    tz_name,
+                    "zh",
+                    "zh",
+                    "mirror",
+                    "",
+                    "+0%",
+                    "+0Hz",
+                    "",
+                    voice_pref,
+                    norm_gender,
+                    22,
+                    hero["occupation"],
+                    hero["bio"],
+                    "[]",
+                    hero["bio"],
+                    "active",
+                    None,
+                    "",
+                    1,
+                    0,
+                    "[]",
+                    "[]",
+                    now_iso,
+                    now_iso,
+                ),
+            )
+
+            db.conn.execute(
+                """
+                INSERT INTO user_penpals(user_id, persona_id, friend_id, request_id, created_at, locked_at)
+                VALUES (?,?,?,?,?,?)
+                """,
+                (user_id, persona_id, friend_id, req_id, now_iso, now_iso),
+            )
+
+            prof_row = db.conn.execute(
+                "SELECT user_id, profile_setup_completed_at FROM user_profiles WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+            if prof_row is None:
+                db.conn.execute(
+                    """
+                    INSERT INTO user_profiles(
+                        user_id, nickname, native_language, target_languages, birthday,
+                        fact_sheet, profile_setup_completed_at, updated_at
+                    ) VALUES (?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        user_id,
+                        "我",
+                        "zh",
+                        json.dumps(["zh"], ensure_ascii=False),
+                        "",
+                        "{}",
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+            elif not str(prof_row["profile_setup_completed_at"] or "").strip():
+                db.conn.execute(
+                    "UPDATE user_profiles SET profile_setup_completed_at=?, updated_at=? WHERE user_id=?",
+                    (now_iso, now_iso, user_id),
+                )
+
+            # 固定写入主角专属 Fish 声线 ID（供朗读与实时通话复用）
+            voice_id_col = voice_pref if voice_pref else ""
+            if voice_id_col:
+                p_cols = {r[1] for r in db.conn.execute("PRAGMA table_info(personas)")}
+                if "fish_voice_id" in p_cols:
+                    db.conn.execute(
+                        "UPDATE personas SET fish_voice_id=? WHERE id=?",
+                        (voice_id_col, persona_id),
+                    )
+                db.conn.execute(
+                    "UPDATE friends SET fish_voice_id=? WHERE id=?",
+                    (voice_id_col, friend_id),
+                )
+
+            # 不论昼夜，直接写入 1 条「神秘 App」初见试探消息（绝不写入 AI_SYSTEM_NOTICE）
+            db.conn.execute(
+                """
+                INSERT INTO messages(
+                    id, friend_id, sender, msg_type, audio_path, duration_ms,
+                    transcript, suggestion, context, is_read,
+                    created_at, audio_status, audio_error, client_message_id, reply_to_message_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    uuid.uuid4().hex,
+                    friend_id,
+                    "friend",
+                    "text",
+                    None,
+                    0,
+                    MYSTERY_APP_OPENING,
+                    None,
+                    None,
+                    0,
+                    now_iso,
+                    "none",
+                    "",
+                    None,
+                    "",
+                ),
+            )
+            db.conn.commit()
+        except sqlite3.IntegrityError as exc:
+            db.conn.rollback()
+            if "user_penpals" in str(exc):
+                raise PenpalLockedError("已经开启了一段初见，如需重来请先点击重新初见") from None
+            raise
+        except Exception:
+            db.conn.rollback()
+            raise
+
+    return {
+        "created": True,
+        "idempotent": False,
+        "locked": True,
+        "hero": hero,
+        "penpal": get_user_penpal(db, user_id),
+    }
+
+
+_HERO_PREVIEW_CACHE: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+
+def preview_hero_voice(db: Any, *, gender: str = "female") -> dict[str, Any]:
+    """Act 1 双主角声线试听（同步降级版，供无事件循环场景/单测复用）。"""
+    norm_gender = "male" if str(gender or "").strip().lower() == "male" else "female"
+    hero = HERO_PROTAGONISTS[norm_gender]
+    return {
+        "audio_url": None,
+        "fallback": True,
+        "sample_text": hero["sample_text"],
+        "gender": norm_gender,
+        "voice_id": _select_hero_voice_id(db, norm_gender),
+    }
+
+
+async def preview_hero_voice_async(db: Any, *, gender: str = "female") -> dict[str, Any]:
+    """Act 1 双主角真实语音试听：优先走统一 TTS 配置（如 Fish Audio s2.1-pro）并内存缓存。"""
+    import base64
+
+    from app.voice import tts_adapters
+
+    norm_gender = "male" if str(gender or "").strip().lower() == "male" else "female"
+    hero = HERO_PROTAGONISTS[norm_gender]
+    sample_text = hero["sample_text"]
+
+    try:
+        cfg = api_access.load_tts_config(db)
+        if not cfg.configured:
+            return preview_hero_voice(db, gender=norm_gender)
+
+        voice_id = tts_adapters.resolve_voice_id(
+            cfg,
+            language="zh",
+            gender=norm_gender,
+        )
+        cache_key = (norm_gender, voice_id, cfg.model, sample_text)
+        cached = _HERO_PREVIEW_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+
+        res = await tts_adapters.synthesize_with_config(
+            cfg,
+            text=sample_text,
+            language="zh",
+            gender=norm_gender,
+        )
+        b64 = base64.b64encode(res.data).decode("ascii")
+        payload: dict[str, Any] = {
+            "audio_url": f"data:{res.mime};base64,{b64}",
+            "fallback": False,
+            "sample_text": sample_text,
+            "gender": norm_gender,
+            "voice_id": res.voice_id,
+            "adapter": res.adapter,
+            "model": res.model,
+        }
+        _HERO_PREVIEW_CACHE[cache_key] = payload
+        return dict(payload)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("preview_hero_voice synthesis failed, falling back: %s", type(exc).__name__)
+        return preview_hero_voice(db, gender=norm_gender)
+
+
+def reset_user_companion(db: Any, user_id: str) -> dict[str, Any]:
+    """个人模式「重新初见」：清理当前用户的笔友、私有角色、消息与记忆，保留账号。"""
+    ensure_schema(db)
+    had_penpal = False
+    with db._lock:
+        if not db.conn.in_transaction:
+            db.conn.execute("BEGIN IMMEDIATE")
+        try:
+            penpal_rows = db.conn.execute(
+                "SELECT persona_id, friend_id FROM user_penpals WHERE user_id=?",
+                (user_id,),
+            ).fetchall()
+            friend_rows = db.conn.execute(
+                "SELECT id, persona_id FROM friends WHERE owner_user_id=?",
+                (user_id,),
+            ).fetchall()
+            friend_ids = list({str(r["friend_id"]) for r in penpal_rows if r["friend_id"]} | {str(r["id"]) for r in friend_rows if r["id"]})
+            persona_ids = list({str(r["persona_id"]) for r in penpal_rows if r["persona_id"]} | {str(r["persona_id"]) for r in friend_rows if r["persona_id"]})
+            had_penpal = bool(friend_ids or persona_ids)
+
+            existing_tables = {
+                str(r[0])
+                for r in db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+
+            if friend_ids:
+                placeholders = ",".join("?" for _ in friend_ids)
+                for tbl in (
+                    "messages",
+                    "friend_message_counts",
+                    "sleep_chat_wakes",
+                    "sleep_chat_queue",
+                    "sleep_chat_batches",
+                    "wake_events",
+                    "sleep_insomnia_events",
+                    "user_memory_items",
+                    "user_memory_tombstones",
+                ):
+                    if tbl in existing_tables:
+                        db.conn.execute(
+                            f"DELETE FROM {tbl} WHERE friend_id IN ({placeholders})",
+                            friend_ids,
+                        )
+                if "friends" in existing_tables:
+                    db.conn.execute(
+                        f"DELETE FROM friends WHERE id IN ({placeholders}) AND owner_user_id=?",
+                        (*friend_ids, user_id),
+                    )
+
+            db.conn.execute("DELETE FROM user_penpals WHERE user_id=?", (user_id,))
+
+            if persona_ids:
+                p_ph = ",".join("?" for _ in persona_ids)
+                if "role_daily_schedules" in existing_tables:
+                    db.conn.execute(
+                        f"DELETE FROM role_daily_schedules WHERE persona_id IN ({p_ph})",
+                        persona_ids,
+                    )
+                if "personas" in existing_tables:
+                    db.conn.execute(
+                        f"DELETE FROM personas WHERE id IN ({p_ph}) AND status='private_penpal'",
+                        persona_ids,
+                    )
+
+            if "user_profiles" in existing_tables:
+                db.conn.execute(
+                    "UPDATE user_profiles SET fact_sheet='{}', updated_at=? WHERE user_id=?",
+                    (_now_iso(), user_id),
+                )
+
+            db.conn.commit()
+        except Exception:
+            db.conn.rollback()
+            raise
+
+    return {"reset": True, "had_penpal": had_penpal}
+
+
+class QuickStartBody(BaseModel):
+    gender: str = Field(default="female")
+    request_id: str = Field(default="")
+
+
+class PreviewVoiceBody(BaseModel):
+    gender: str = Field(default="female")
+
+
 class PenpalDraftBody(BaseModel):
     nickname: str = Field(default="")
     country: str = Field(default="")
@@ -785,6 +1229,39 @@ async def preview_penpal(body: PenpalDraftBody, request: Request):
             status_code=422,
             content={"detail": exc.detail, "field": exc.field, "code": exc.code},
         )
+
+
+@router.post("/quick-start")
+async def quick_start_penpal(body: QuickStartBody, request: Request):
+    user_id = await require_user(request)
+    try:
+        return await asyncio.to_thread(
+            quick_start_companion,
+            request.app.state.v2.db,
+            user_id,
+            gender=body.gender,
+            request_id=body.request_id,
+        )
+    except PenpalLockedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.post("/preview-voice")
+async def preview_voice_endpoint(body: PreviewVoiceBody, request: Request):
+    return await preview_hero_voice_async(
+        request.app.state.v2.db,
+        gender=body.gender,
+    )
+
+
+@router.post("/reset")
+async def reset_penpal_endpoint(request: Request):
+    user_id = await require_user(request)
+    return await asyncio.to_thread(
+        reset_user_companion,
+        request.app.state.v2.db,
+        user_id,
+    )
 
 
 @router.post("")

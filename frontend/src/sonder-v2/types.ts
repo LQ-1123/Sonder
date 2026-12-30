@@ -1,7 +1,31 @@
 import type { MemoryCategory, MemoryItem, SleepState } from "../w4/v3/clientApi";
+import type { DaylightPhase, WeatherCondition } from "./vrm/types";
+
+export type HeroGender = "female" | "male";
+export type BufferedReplyMode = "normal" | "incomplete_timeout";
+
+export interface LocalWeatherSnapshot {
+  condition: WeatherCondition;
+  label_zh: string;
+  temp_c: number | null;
+  daylight_phase: DaylightPhase;
+  beijing_time: string;
+  source: "moji" | "amap" | "open_meteo" | "fallback";
+}
+
+export interface BufferEvalResponse {
+  status: "complete" | "incomplete";
+  pending_ids: string[];
+  combined_text: string;
+  wait_seconds: number;
+  judge: "rule" | "llm" | "fallback";
+}
+
+export type { DaylightPhase, WeatherCondition };
 
 export type WorkbenchTab = "memories" | "expressions" | "dossier";
 export type MobileTab = "chat" | WorkbenchTab;
+export type PhoneAppTab = MobileTab;
 export type ThemeMode = "system" | "light" | "dark";
 
 export interface PenpalLockState {

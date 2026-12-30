@@ -3,6 +3,7 @@ import {
   VRM_PRESETS,
   type VrmAccessoryId,
   type VrmAppearanceConfig,
+  type VrmOutfitPresetId,
   type VrmPresetId,
 } from "./types";
 
@@ -14,6 +15,11 @@ const MAX_VRM_BYTES = 40 * 1024 * 1024;
 const GLB_MAGIC = 0x46546c67; // "glTF" little-endian
 
 const VALID_PRESETS = new Set<string>([...VRM_PRESETS.map((p) => p.id), "custom"]);
+const VALID_OUTFIT_PRESETS = new Set<string>([
+  "default",
+  ...VRM_PRESETS.map((p) => p.id),
+  "custom",
+]);
 const VALID_ACCESSORIES = new Set<string>([
   "none",
   "round_glasses",
@@ -48,6 +54,15 @@ export function loadAppearance(
           : "none",
       customFileName:
         typeof parsed.customFileName === "string" ? parsed.customFileName : undefined,
+      outfitPresetId:
+        typeof parsed.outfitPresetId === "string" &&
+        VALID_OUTFIT_PRESETS.has(parsed.outfitPresetId)
+          ? (parsed.outfitPresetId as VrmOutfitPresetId)
+          : "default",
+      customOutfitFileName:
+        typeof parsed.customOutfitFileName === "string"
+          ? parsed.customOutfitFileName
+          : undefined,
     };
   } catch {
     return fallback;
@@ -141,6 +156,18 @@ export async function deleteCustomVrmBlob(key: string): Promise<void> {
   }
 }
 
+export async function saveCustomOutfitBlob(key: string, buffer: ArrayBuffer): Promise<void> {
+  return saveCustomVrmBlob(`${key}::outfit`, buffer);
+}
+
+export async function loadCustomOutfitBlob(key: string): Promise<ArrayBuffer | null> {
+  return loadCustomVrmBlob(`${key}::outfit`);
+}
+
+export async function deleteCustomOutfitBlob(key: string): Promise<void> {
+  return deleteCustomVrmBlob(`${key}::outfit`);
+}
+
 export async function promoteDraftAppearance(friendId: string): Promise<void> {
   if (!friendId || typeof window === "undefined") return;
   try {
@@ -151,6 +178,10 @@ export async function promoteDraftAppearance(friendId: string): Promise<void> {
     const customBlob = await loadCustomVrmBlob("draft");
     if (customBlob) {
       await saveCustomVrmBlob(friendId, customBlob);
+    }
+    const customOutfitBlob = await loadCustomOutfitBlob("draft");
+    if (customOutfitBlob) {
+      await saveCustomOutfitBlob(friendId, customOutfitBlob);
     }
   } catch {
     /* non-fatal */

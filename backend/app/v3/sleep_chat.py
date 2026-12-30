@@ -272,10 +272,17 @@ def _wake_row_fields(row) -> tuple[float, float, float, str, int, float, str]:
     return started, touched, wake_started, phase, window_turns, insomnia_at, active_evt
 
 
+def is_soft_sleep_companion(friend) -> bool:
+    """活人陪伴双主角不启用刚性深夜锁输入栏（仅在场景与对话中体现困意氛围）。"""
+    if not isinstance(friend, dict):
+        return False
+    return str(friend.get('archetype_id') or '').strip().startswith('companion_')
+
+
 def _status_unlocked(db, friend, *, now=None):
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     turns_target = _insomnia_turns()
-    if os.getenv('SE_SLEEP_CHAT_ENABLED','1').lower() in ('0','false','off'):
+    if os.getenv('SE_SLEEP_CHAT_ENABLED','1').lower() in ('0','false','off') or is_soft_sleep_companion(friend):
         return {
             'state':'awake',
             'next_wake_at':None,

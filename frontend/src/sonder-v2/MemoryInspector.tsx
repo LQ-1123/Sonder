@@ -170,12 +170,20 @@ export function MemoryInspector({
       </div>
 
       <form className="sv2-inline-form" onSubmit={(e) => void handleAdd(e)}>
+        <input
+          aria-label="补充一条记忆"
+          value={newContent}
+          onChange={(e) => setNewContent(e.target.value)}
+          placeholder="补充一条想让 TA 记住的事…"
+          maxLength={180}
+          style={{ width: "100%" }}
+        />
         <div className="sv2-inline-form-row">
           <select
             aria-label="记忆分类"
             value={newCategory}
             onChange={(e) => setNewCategory(e.target.value as MemoryCategory)}
-            style={{ width: 108, flexShrink: 0 }}
+            style={{ flex: 1, minWidth: 0 }}
           >
             {MEMORY_CATEGORIES.filter((c) => c.key !== "all").map((c) => (
               <option key={c.key} value={c.key}>
@@ -183,14 +191,6 @@ export function MemoryInspector({
               </option>
             ))}
           </select>
-          <input
-            aria-label="补充一条记忆"
-            value={newContent}
-            onChange={(e) => setNewContent(e.target.value)}
-            placeholder="补充一条想让 TA 记住的事…"
-            maxLength={180}
-            style={{ flex: 1, minWidth: 0 }}
-          />
           <button
             type="submit"
             className="sv2-btn sv2-btn-primary sv2-btn-sm"

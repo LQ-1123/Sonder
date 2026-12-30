@@ -3,11 +3,17 @@
 import React, { useRef, useState } from "react";
 import { Glasses, Trash2, Upload, X } from "lucide-react";
 
-import { deleteCustomVrmBlob, saveCustomVrmBlob } from "./storage";
+import {
+  deleteCustomOutfitBlob,
+  deleteCustomVrmBlob,
+  saveCustomOutfitBlob,
+  saveCustomVrmBlob,
+} from "./storage";
 import {
   ACCESSORY_OPTIONS,
   HAIR_TINT_SWATCHES,
   OUTFIT_TINT_SWATCHES,
+  VRM_OUTFIT_PRESETS,
   VRM_PRESETS,
   type VrmAppearanceConfig,
 } from "./types";
@@ -29,8 +35,10 @@ export function VrmCustomizer({
   onClose,
 }: VrmCustomizerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const outfitFileRef = useRef<HTMLInputElement>(null);
   const [uploadErr, setUploadErr] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [outfitUploading, setOutfitUploading] = useState(false);
 
   const patch = (partial: Partial<VrmAppearanceConfig>) => {
     setUploadErr("");
@@ -64,6 +72,36 @@ export function VrmCustomizer({
       ...appearance,
       presetId: "vita",
       customFileName: undefined,
+    });
+  };
+
+  const handleOutfitFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploadErr("");
+    setOutfitUploading(true);
+    try {
+      const buf = await file.arrayBuffer();
+      await saveCustomOutfitBlob(storageKey, buf);
+      onChange({
+        ...appearance,
+        outfitPresetId: "custom",
+        customOutfitFileName: file.name,
+      });
+    } catch (err) {
+      setUploadErr(err instanceof Error ? err.message : "导入衣服 .vrm 文件失败");
+    } finally {
+      setOutfitUploading(false);
+    }
+  };
+
+  const handleClearCustomOutfit = async () => {
+    await deleteCustomOutfitBlob(storageKey);
+    onChange({
+      ...appearance,
+      outfitPresetId: "default",
+      customOutfitFileName: undefined,
     });
   };
 
@@ -137,6 +175,62 @@ export function VrmCustomizer({
               <span style={{ background: sw.preview }} />
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Outfit Swap (fixed face & hair, CLOTH-only bone sync) */}
+      <div className="sv2-customizer-group">
+        <div className="sv2-customizer-label">穿搭款式（固定当前脸与发型）</div>
+        <div className="sv2-chips">
+          {VRM_OUTFIT_PRESETS.map((opt) => {
+            const active = (appearance.outfitPresetId ?? "default") === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className={`sv2-chip ${active ? "is-selected" : ""}`}
+                title={opt.subtitle}
+                onClick={() => patch({ outfitPresetId: opt.id })}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+        <input
+          ref={outfitFileRef}
+          type="file"
+          accept=".vrm,model/gltf-binary"
+          hidden
+          onChange={(e) => void handleOutfitFileChange(e)}
+        />
+        <div className="sv2-customizer-upload-row" style={{ marginTop: 8 }}>
+          <button
+            type="button"
+            className="sv2-btn sv2-btn-secondary sv2-btn-sm"
+            disabled={outfitUploading}
+            onClick={() => outfitFileRef.current?.click()}
+          >
+            <Upload size={13} />
+            {outfitUploading ? "加载中…" : "导入衣服 .vrm"}
+          </button>
+          {appearance.outfitPresetId === "custom" ? (
+            <div className="sv2-custom-file-chip">
+              <span title={appearance.customOutfitFileName || "自定义衣服"}>
+                {appearance.customOutfitFileName || "已穿戴自定义衣服"}
+              </span>
+              <button
+                type="button"
+                className="sv2-msg-action is-error"
+                onClick={() => void handleClearCustomOutfit()}
+                aria-label="脱下自定义衣服"
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
+          ) : (
+            <span className="sv2-customizer-hint">自动隐藏头模颈部以下，无缝穿戴对方身体与服装</span>
+          )}
         </div>
       </div>
 

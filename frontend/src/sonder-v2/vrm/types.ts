@@ -1,4 +1,5 @@
 export type VrmPresetId = "vita" | "male_casual" | "shino" | "victoria" | "custom";
+export type VrmOutfitPresetId = "default" | VrmPresetId;
 export type VrmAccessoryId = "none" | "round_glasses" | "square_glasses" | "headphones";
 export type VrmMoodState =
   | "idle"
@@ -10,6 +11,7 @@ export type VrmMoodState =
   | "drowsy"
   | "poked";
 export type DaylightPhase = "dawn" | "day" | "dusk" | "night";
+export type WeatherCondition = "clear" | "cloudy" | "rain" | "storm" | "snow" | "fog";
 export type VrmStageMode = "desk" | "panorama" | "call" | "studio";
 
 export interface VrmAppearanceConfig {
@@ -18,6 +20,32 @@ export interface VrmAppearanceConfig {
   outfitTint: string;
   accessory: VrmAccessoryId;
   customFileName?: string;
+  /** Optional hot-swapped outfit VRM preset (`default` wears base avatar's native clothes). */
+  outfitPresetId?: VrmOutfitPresetId;
+  customOutfitFileName?: string;
+}
+
+export interface VrmOutfitPresetMeta {
+  id: Exclude<VrmOutfitPresetId, "custom">;
+  label: string;
+  subtitle: string;
+  url?: string;
+}
+
+export const VRM_OUTFIT_PRESETS: VrmOutfitPresetMeta[] = [
+  { id: "default", label: "原装穿搭", subtitle: "角色自带服装" },
+  { id: "shino", label: "学院马甲裙", subtitle: "Shino 套装", url: "/vrm/shino.vrm" },
+  { id: "victoria", label: "长袖优雅风衣", subtitle: "Victoria 套装", url: "/vrm/victoria.vrm" },
+  { id: "vita", label: "清爽休闲外套", subtitle: "Vita 套装", url: "/vrm/vita.vrm" },
+  { id: "male_casual", label: "连帽卫衣", subtitle: "Kai 套装", url: "/vrm/male_casual.vrm" },
+];
+
+export function resolveOutfitPresetUrl(outfitPresetId?: VrmOutfitPresetId): string | null {
+  if (!outfitPresetId || outfitPresetId === "default" || outfitPresetId === "custom") {
+    return null;
+  }
+  const found = VRM_OUTFIT_PRESETS.find((p) => p.id === outfitPresetId);
+  return found?.url ?? null;
 }
 
 export interface VrmPresetMeta {

@@ -1,5 +1,5 @@
 import type * as THREE_TYPE from "three";
-import type { DaylightPhase } from "./types";
+import type { DaylightPhase, WeatherCondition } from "./types";
 
 export interface PanoramicRoomHandle {
   group: THREE_TYPE.Group;
@@ -9,6 +9,7 @@ export interface PanoramicRoomHandle {
     isWoken: boolean,
     elapsedSec: number,
     holdingPhone?: boolean,
+    weather?: WeatherCondition,
   ) => void;
   dispose: () => void;
 }
@@ -192,6 +193,29 @@ export function buildPanoramaEnvironment(
   const motes = new THREE.Points(moteGeo, moteMat);
   group.add(motes);
 
+  // 4b. Subtle window rain/snow particle layer (only visible for rain/storm/snow)
+  const precipCount = 120;
+  const precipPositions = new Float32Array(precipCount * 3);
+  const precipSpeeds = new Float32Array(precipCount);
+  for (let i = 0; i < precipCount; i += 1) {
+    precipPositions[i * 3] = (Math.random() - 0.5) * 4.4;
+    precipPositions[i * 3 + 1] = footY + 0.6 + Math.random() * 2.8;
+    precipPositions[i * 3 + 2] = -2.6 + (Math.random() - 0.5) * 1.6;
+    precipSpeeds[i] = 0.028 + Math.random() * 0.024;
+  }
+  const precipGeo = new THREE.BufferGeometry();
+  precipGeo.setAttribute("position", new THREE.BufferAttribute(precipPositions, 3));
+  const precipMat = new THREE.PointsMaterial({
+    color: 0xd4e4f7,
+    size: 0.022,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+  });
+  const precipPoints = new THREE.Points(precipGeo, precipMat);
+  precipPoints.visible = false;
+  group.add(precipPoints);
+
   // 5. Texture & PMREM IBL Reflection Cache (per daylight phase)
   const loader = new THREE.TextureLoader();
   let pmrem: THREE_TYPE.PMREMGenerator | null = null;
@@ -301,6 +325,8 @@ export function buildPanoramaEnvironment(
     isSleeping: boolean,
     isWoken: boolean,
     elapsedSec: number,
+    _holdingPhone = false,
+    weather: WeatherCondition = "clear",
   ) => {
     if (daylight !== currentPhase) {
       currentPhase = daylight;
@@ -333,9 +359,40 @@ export function buildPanoramaEnvironment(
     panoUniforms.uFallbackMid.value.lerp(tmpMid, 0.06);
     panoUniforms.uFallbackBottom.value.lerp(tmpBot, 0.06);
 
-    // Subtle brightness modulation for sleeping / woken lamp states
-    const targetBrightness = isSleeping ? 0.68 : isWoken ? 1.06 : 1.0;
+    // Subtle brightness modulation for sleeping / woken lamp states & live weather
+    const weatherDim =
+      weather === "storm"
+        ? 0.78
+        : weather === "rain"
+          ? 0.86
+          : weather === "fog" || weather === "cloudy"
+            ? 0.93
+            : weather === "snow"
+              ? 1.02
+              : 1.0;
+    const targetBrightness = (isSleeping ? 0.68 : isWoken ? 1.06 : 1.0) * weatherDim;
     panoUniforms.uBrightness.value += (targetBrightness - panoUniforms.uBrightness.value) * 0.06;
+
+    // Gentle window precipitation particles (rain / storm / snow)
+    const showPrecip = weather === "rain" || weather === "storm" || weather === "snow";
+    precipPoints.visible = showPrecip;
+    if (showPrecip) {
+      const pAttr = precipGeo.getAttribute("position") as THREE_TYPE.BufferAttribute;
+      const isSnow = weather === "snow";
+      const speedScale = isSnow ? 0.25 : weather === "storm" ? 1.5 : 1.0;
+      for (let i = 0; i < precipCount; i += 1) {
+        let ny = pAttr.getY(i) - precipSpeeds[i] * speedScale;
+        if (ny < footY + 0.4) ny = footY + 3.2;
+        const nx = isSnow
+          ? pAttr.getX(i) + Math.sin(elapsedSec * 1.1 + i) * 0.0025
+          : pAttr.getX(i) - 0.003 * speedScale;
+        pAttr.setXY(i, nx < -2.3 ? 2.2 : nx, ny);
+      }
+      pAttr.needsUpdate = true;
+      precipMat.color.setHex(isSnow ? 0xf2f7ff : 0xc8dcf2);
+      precipMat.size = isSnow ? 0.032 : 0.02;
+      precipMat.opacity = weather === "storm" ? 0.56 : 0.4;
+    }
 
     // Ground shadow & shoe contact AO intensity
     const targetShadowOp = isSleeping

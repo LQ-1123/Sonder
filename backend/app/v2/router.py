@@ -1634,7 +1634,7 @@ class CallTurnTextBody(BaseModel):
 
 
 @router.websocket("/stt/stream")
-async def stt_stream(websocket: WebSocket, language: str = "en") -> None:
+async def stt_stream(websocket: WebSocket, language: str = "zh") -> None:
     """手机 PCM 分片 → Deepgram 流式识别 → partial/final 文本。
 
     客户端协议：

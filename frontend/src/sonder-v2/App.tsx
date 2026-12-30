@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { BookMarked, Brain, MessageSquare, UserRound, X } from "lucide-react";
+import { BookMarked, Brain, MessageSquare, UserRound } from "lucide-react";
 
 import { installAudioBus } from "../w4/audioBus";
 import { installApiIdentity, type PersonaProfile } from "../w4/v3/api";
@@ -10,10 +10,12 @@ import { callSession } from "../w4/v3/callSession";
 import {
   applyThemePreference,
   expressionApi,
+  fetchLocalWeather,
   loadBootstrap,
   loadPenpalProfile,
   memoryApi,
   readStoredThemeMode,
+  resetCompanion,
 } from "./api";
 import { CallOverlayV2 } from "./CallOverlayV2";
 import { ChatWorkspace } from "./ChatWorkspace";
@@ -22,16 +24,17 @@ import { MemoryInspector } from "./MemoryInspector";
 import { PanoramicHud } from "./PanoramicHud";
 import { PenpalDossier } from "./PenpalDossier";
 import { PenpalStudio } from "./PenpalStudio";
+import { PhoneAppShell } from "./PhoneAppShell";
 import "./styles.css";
 import type {
   ExpressionItem,
-  MobileTab,
+  LocalWeatherSnapshot,
   PenpalFriend,
   PenpalLockState,
+  PhoneAppTab,
   PracticeSummary,
   SleepState,
   ThemeMode,
-  WorkbenchTab,
 } from "./types";
 import { loadAppearance, saveAppearance } from "./vrm/storage";
 import {
@@ -72,6 +75,10 @@ function SonderV2Shell() {
   const [speaking, setSpeaking] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [texting, setTexting] = useState(false);
+  const [waitingMore, setWaitingMore] = useState(false);
+  const [phoneRingSignal, setPhoneRingSignal] = useState(0);
+  const [weather, setWeather] = useState<LocalWeatherSnapshot | null>(null);
+  const [waking, setWaking] = useState(false);
   const [previewTexting, setPreviewTexting] = useState(false);
   const [callSimSpeaking, setCallSimSpeaking] = useState(false);
   const [wokenUntil, setWokenUntil] = useState(0);
@@ -93,9 +100,8 @@ function SonderV2Shell() {
   const [isOrbitOffCenter, setIsOrbitOffCenter] = useState(false);
   const [resetOrbitSignal, setResetOrbitSignal] = useState(0);
 
-  // Desktop slide-over drawer (default closed for calm panoramic focus)
-  const [drawerTab, setDrawerTab] = useState<WorkbenchTab | null>(null);
-  const [mobileTab, setMobileTab] = useState<MobileTab>("chat");
+  // Unified Smartphone APP tab (shared between desktop phone shell & mobile bottom nav)
+  const [activeTab, setActiveTab] = useState<PhoneAppTab>("chat");
   const [memoryCount, setMemoryCount] = useState<number>(0);
   const [hasNewMemory, setHasNewMemory] = useState(false);
   const [memoryRefreshTick, setMemoryRefreshTick] = useState(0);
@@ -131,18 +137,18 @@ function SonderV2Shell() {
     };
   }, []);
 
-  // Close desktop slide-over drawer or customizer on Escape
+  // Close customizer or return to chat tab on Escape
   useEffect(() => {
-    if (!drawerTab && !customizerOpen) return;
+    if (!customizerOpen && activeTab === "chat") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setDrawerTab(null);
-        setCustomizerOpen(false);
+        if (customizerOpen) setCustomizerOpen(false);
+        else setActiveTab("chat");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drawerTab, customizerOpen]);
+  }, [activeTab, customizerOpen]);
 
   const refreshBootstrap = useCallback(async () => {
     setLoading(true);
@@ -167,6 +173,69 @@ function SonderV2Shell() {
     void refreshBootstrap();
   }, [refreshBootstrap]);
 
+  // Sync user's local weather every 30 min (optional GPS, silent fallback on deny/offline)
+  useEffect(() => {
+    let alive = true;
+    const syncWeather = () => {
+      if (typeof navigator !== "undefined" && navigator.geolocation?.getCurrentPosition) {
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            void fetchLocalWeather().then((w) => {
+              if (alive) setWeather(w);
+            });
+          }
+        }, 2000);
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            void fetchLocalWeather({
+              lat: pos.coords.latitude,
+              lon: pos.coords.longitude,
+            }).then((w) => {
+              if (alive) setWeather(w);
+            });
+          },
+          () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            void fetchLocalWeather().then((w) => {
+              if (alive) setWeather(w);
+            });
+          },
+          { timeout: 1800, maximumAge: 600_000 },
+        );
+      } else {
+        void fetchLocalWeather().then((w) => {
+          if (alive) setWeather(w);
+        });
+      }
+    };
+    syncWeather();
+    const interval = window.setInterval(syncWeather, 30 * 60 * 1000);
+    return () => {
+      alive = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const handleResetCompanion = useCallback(async () => {
+    // Unmount ChatWorkspace & dispose all 2.2s/60s timers FIRST before deleting friend server-side
+    setWaitingMore(false);
+    setPhoneRingSignal(0);
+    setTexting(false);
+    setThinking(false);
+    setActiveTab("chat");
+    setFriend(null);
+    setPenpal(null);
+    await resetCompanion();
+    await refreshBootstrap();
+  }, [refreshBootstrap]);
+
   // Fetch penpal schedule/dossier once at shell level for both Panoramic HUD & Dossier drawer
   useEffect(() => {
     if (!friend?.personaId) {
@@ -184,33 +253,7 @@ function SonderV2Shell() {
     };
   }, [friend?.personaId]);
 
-  // Keep memory count synced quietly in background so new-memory dot lights up without open drawer
-  useEffect(() => {
-    if (!friend?.id) return;
-    let alive = true;
-    void memoryApi
-      .list(friend.id)
-      .then((res) => {
-        if (!alive) return;
-        const count = (res.items ?? []).length;
-        setMemoryCount(count);
-        if (
-          lastSeenMemoryCountRef.current !== null &&
-          count > lastSeenMemoryCountRef.current &&
-          drawerTab !== "memories" &&
-          mobileTab !== "memories"
-        ) {
-          setHasNewMemory(true);
-        }
-        if (lastSeenMemoryCountRef.current === null) {
-          lastSeenMemoryCountRef.current = count;
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [friend?.id, memoryRefreshTick, drawerTab, mobileTab]);
+  // Live-person simulation: skip polling/exposing raw memory lists in UI
 
   const handleChangeAppearance = useCallback(
     (next: VrmAppearanceConfig) => {
@@ -235,23 +278,12 @@ function SonderV2Shell() {
   }, [handleChangeTheme]);
 
   const handleTurnComplete = useCallback(() => {
-    // Skip cheerful glance smile while fatigued or low willingness so drowsiness stays natural
-    const stayDrowsy =
-      sleepState?.wake_phase === "fatigued" || Boolean(sleepState?.low_willingness);
-    if (!stayDrowsy) {
-      const until = Date.now() + 2400;
-      setGlanceSmileUntil(until);
-      if (glanceTimerRef.current) window.clearTimeout(glanceTimerRef.current);
-      glanceTimerRef.current = window.setTimeout(() => {
-        setGlanceSmileUntil(0);
-      }, 2400);
-    }
-
+    // Let the character lower the phone naturally without jumping into the "poked" shocked smile
     if (memoryTimerRef.current) window.clearTimeout(memoryTimerRef.current);
     memoryTimerRef.current = window.setTimeout(() => {
       setMemoryRefreshTick((n) => n + 1);
     }, 4500);
-  }, [sleepState?.wake_phase, sleepState?.low_willingness]);
+  }, []);
 
   const handleWoken = useCallback(() => {
     const until = Date.now() + 3600;
@@ -289,17 +321,10 @@ function SonderV2Shell() {
     [],
   );
 
-  const openDesktopDrawer = useCallback((tab: WorkbenchTab) => {
+  const selectAppTab = useCallback((tab: PhoneAppTab) => {
+    setActiveTab(tab);
     setCustomizerOpen(false);
-    setDrawerTab((prev) => (prev === tab ? null : tab));
-    if (tab === "memories") {
-      setHasNewMemory(false);
-    }
-  }, []);
-
-  const selectMobileTab = useCallback((tab: MobileTab) => {
-    setMobileTab(tab);
-    setCustomizerOpen(false);
+    setChatHidden(false);
     if (tab === "memories") {
       setHasNewMemory(false);
     }
@@ -335,7 +360,7 @@ function SonderV2Shell() {
 
   const stageMode: VrmStageMode = isCallFullScreen
     ? "call"
-    : chatHidden || mobileSheetMode === "collapsed"
+    : chatHidden || (activeTab === "chat" && mobileSheetMode === "collapsed")
       ? "panorama"
       : "desk";
 
@@ -344,7 +369,7 @@ function SonderV2Shell() {
       <div className="sv2-root">
         <div className="sv2-screen-center">
           <span className="sv2-wordmark">SONDER</span>
-          <p>正在点亮你的 3D 笔友空间…</p>
+          <p>正在推开房门…</p>
         </div>
       </div>
     );
@@ -381,9 +406,7 @@ function SonderV2Shell() {
     );
   }
 
-  const daylightInfo = resolveDaylightPhase(friend.timezone, isSleeping);
-  const activeMobileSheet: WorkbenchTab | null = mobileTab !== "chat" ? mobileTab : null;
-  const shownDrawerTab: WorkbenchTab | null = drawerTab ?? activeMobileSheet;
+  const daylightInfo = resolveDaylightPhase("Asia/Shanghai", isSleeping);
 
   return (
     <div className="sv2-root">
@@ -394,9 +417,12 @@ function SonderV2Shell() {
             appearance={appearance}
             storageKey={friend.id}
             mood={vrmMood}
-            daylight={daylightInfo.phase}
+            daylight={weather?.daylight_phase || daylightInfo.phase}
             stageMode={stageMode}
             friendName={friend.name}
+            weather={weather?.condition ?? "clear"}
+            waitingMore={waitingMore}
+            phoneRingSignal={phoneRingSignal}
             onPoke={handlePoke}
             onOrbitChange={setIsOrbitOffCenter}
             resetOrbitSignal={resetOrbitSignal}
@@ -412,26 +438,21 @@ function SonderV2Shell() {
             onChangeAppearance={handleChangeAppearance}
             sleepState={sleepState}
             personaProfile={personaProfile}
-            memoryCount={memoryCount}
-            hasNewMemory={hasNewMemory}
-            expressionCount={expressions.length}
-            practiceSummary={practiceSummary}
-            activeDrawer={drawerTab}
-            onOpenDrawer={openDesktopDrawer}
             chatHidden={chatHidden}
             onToggleChatHidden={() => setChatHidden((prev) => !prev)}
             customizerOpen={customizerOpen}
-            onToggleCustomizer={() => {
-              setDrawerTab(null);
-              setCustomizerOpen((prev) => !prev);
-            }}
+            onToggleCustomizer={() => setCustomizerOpen((prev) => !prev)}
             isOrbitOffCenter={isOrbitOffCenter}
             onResetOrbit={() => setResetOrbitSignal((n) => n + 1)}
+            weather={weather}
             onWake={() => setWakeSignal((n) => n + 1)}
+            waking={waking}
             pokeCaption={
-              texting || previewTexting
-                ? `${friend.name} 正在低头回你消息…`
-                : pokeCaption
+              waitingMore
+                ? `${friend.name} 正看着手机等你把话说完…`
+                : texting || previewTexting
+                  ? `${friend.name} 正在看消息并回复你…`
+                  : pokeCaption
             }
             showPreviewTexting={isPreviewMode}
             previewTexting={previewTexting}
@@ -439,187 +460,91 @@ function SonderV2Shell() {
           />
         ) : null}
 
-        {/* Floating Light-Skeuomorphic Smartphone Correspondence Pane */}
+        {/* Floating Light-Skeuomorphic Smartphone APP */}
         {!isCallFullScreen ? (
           <div
             className={`sv2-chat-float is-mobile-${mobileSheetMode} ${
               chatHidden ? "is-desktop-hidden" : ""
-            } ${mobileTab !== "chat" ? "sv2-mobile-hidden" : ""}`}
+            } ${activeTab !== "chat" ? "is-mobile-fulltab" : ""}`}
           >
-            <ChatWorkspace
-              friend={friend}
-              theme={theme}
-              onToggleTheme={handleToggleTheme}
-              inspectorOpen={drawerTab !== null}
-              onToggleInspector={() =>
-                setDrawerTab((prev) => (prev ? null : "memories"))
-              }
-              onOpenDrawerTab={openDesktopDrawer}
-              onTurnComplete={handleTurnComplete}
-              onSaveExpression={handleSaveExpression}
-              personaProfile={personaProfile}
-              onSleepStateChange={setSleepState}
-              onSpeakingChange={setSpeaking}
-              onThinkingChange={setThinking}
-              onTextingChange={setTexting}
-              onWoken={handleWoken}
-              externalWakeSignal={wakeSignal}
-              externalSleepRefreshSignal={sleepRefreshSignal}
+            <PhoneAppShell
+              activeTab={activeTab}
+              onSelectTab={selectAppTab}
+              isTextingActive={texting || previewTexting}
+              isSpeaking={speaking}
+              isSleeping={isSleeping}
+              memoryCount={memoryCount}
               hasNewMemory={hasNewMemory}
-              onToggleCustomizer={() => setCustomizerOpen((prev) => !prev)}
-              onHideChat={() => setChatHidden(true)}
-              mobileSheetMode={mobileSheetMode}
-              onChangeMobileSheetMode={setMobileSheetMode}
-              previewTexting={previewTexting}
+              expressionCount={expressions.length}
+              chatSlot={
+                <ChatWorkspace
+                  friend={friend}
+                  onTurnComplete={handleTurnComplete}
+                  onSaveExpression={handleSaveExpression}
+                  personaProfile={personaProfile}
+                  onSleepStateChange={setSleepState}
+                  onSpeakingChange={setSpeaking}
+                  onThinkingChange={setThinking}
+                  onTextingChange={setTexting}
+                  onWaitingMoreChange={setWaitingMore}
+                  onIncomingPhoneRing={() => setPhoneRingSignal((n) => n + 1)}
+                  onWakingChange={setWaking}
+                  onWoken={handleWoken}
+                  onOpenDossier={() => selectAppTab("dossier")}
+                  externalWakeSignal={wakeSignal}
+                  externalSleepRefreshSignal={sleepRefreshSignal}
+                  onToggleCustomizer={() => setCustomizerOpen((prev) => !prev)}
+                  mobileSheetMode={mobileSheetMode}
+                  onChangeMobileSheetMode={setMobileSheetMode}
+                />
+              }
+              memoriesSlot={
+                <MemoryInspector
+                  friendId={friend.id}
+                  friendName={friend.name}
+                  refreshTick={memoryRefreshTick}
+                  onCountChange={handleMemoryCountChange}
+                />
+              }
+              expressionsSlot={
+                <ExpressionsPanel
+                  expressions={expressions}
+                  onChange={setExpressions}
+                  practiceSummary={practiceSummary}
+                />
+              }
+              dossierSlot={
+                <PenpalDossier
+                  friend={friend}
+                  penpal={penpal}
+                  theme={theme}
+                  onChangeTheme={handleChangeTheme}
+                  initialProfile={personaProfile}
+                  onResetCompanion={handleResetCompanion}
+                />
+              }
             />
           </div>
         ) : null}
 
-        {/* On-Demand Right Slide-Over Drawer (Desktop) & Full-Tab Notebook (Mobile) */}
-        {shownDrawerTab && !isCallFullScreen ? (
-          <>
-            {drawerTab ? (
-              <div
-                className="sv2-drawer-backdrop"
-                onClick={() => setDrawerTab(null)}
-                aria-hidden
-              />
-            ) : null}
-            <aside
-              className={`sv2-drawer ${drawerTab ? "is-desktop-open" : ""} ${
-                activeMobileSheet ? "is-mobile-open" : ""
-              }`}
-              aria-label="记忆本、表达本与笔友档案"
-            >
-              <div className="sv2-drawer-head">
-                <div className="sv2-inspector-tabs" role="tablist" aria-label="笔记本切换">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={shownDrawerTab === "memories"}
-                    className={`sv2-inspector-tab ${
-                      shownDrawerTab === "memories" ? "is-active" : ""
-                    }`}
-                    onClick={() => {
-                      if (drawerTab) setDrawerTab("memories");
-                      else setMobileTab("memories");
-                      setHasNewMemory(false);
-                    }}
-                  >
-                    <span>TA 眼里的你</span>
-                    {memoryCount > 0 ? <span className="sv2-tab-count">{memoryCount}</span> : null}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={shownDrawerTab === "expressions"}
-                    className={`sv2-inspector-tab ${
-                      shownDrawerTab === "expressions" ? "is-active" : ""
-                    }`}
-                    onClick={() => {
-                      if (drawerTab) setDrawerTab("expressions");
-                      else setMobileTab("expressions");
-                    }}
-                  >
-                    <span>表达本</span>
-                    {expressions.length > 0 ? (
-                      <span className="sv2-tab-count">{expressions.length}</span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={shownDrawerTab === "dossier"}
-                    className={`sv2-inspector-tab ${
-                      shownDrawerTab === "dossier" ? "is-active" : ""
-                    }`}
-                    onClick={() => {
-                      if (drawerTab) setDrawerTab("dossier");
-                      else setMobileTab("dossier");
-                    }}
-                  >
-                    <span>笔友档案</span>
-                  </button>
-                </div>
-
-                {drawerTab ? (
-                  <button
-                    type="button"
-                    className="sv2-icon-btn sv2-drawer-close"
-                    onClick={() => setDrawerTab(null)}
-                    aria-label="收起侧抽屉"
-                    title="收起 (Esc)"
-                  >
-                    <X size={16} />
-                  </button>
-                ) : null}
-              </div>
-
-              <div className="sv2-inspector-body">
-                {shownDrawerTab === "memories" ? (
-                  <MemoryInspector
-                    friendId={friend.id}
-                    friendName={friend.name}
-                    refreshTick={memoryRefreshTick}
-                    onCountChange={handleMemoryCountChange}
-                  />
-                ) : shownDrawerTab === "expressions" ? (
-                  <ExpressionsPanel
-                    expressions={expressions}
-                    onChange={setExpressions}
-                    practiceSummary={practiceSummary}
-                  />
-                ) : (
-                  <PenpalDossier
-                    friend={friend}
-                    penpal={penpal}
-                    theme={theme}
-                    onChangeTheme={handleChangeTheme}
-                    initialProfile={personaProfile}
-                  />
-                )}
-              </div>
-            </aside>
-          </>
-        ) : null}
-
-        {/* Mobile bottom switcher (<1024px) */}
+        {/* Mobile bottom switcher (<660px) */}
         {!isCallFullScreen ? (
           <nav className="sv2-mobile-nav" aria-label="底部导航">
             <button
               type="button"
-              className={mobileTab === "chat" ? "is-active" : ""}
-              onClick={() => selectMobileTab("chat")}
+              className={activeTab === "chat" ? "is-active" : ""}
+              onClick={() => selectAppTab("chat")}
             >
               <MessageSquare size={18} />
               <span>对话</span>
             </button>
             <button
               type="button"
-              className={mobileTab === "memories" ? "is-active" : ""}
-              onClick={() => selectMobileTab("memories")}
-            >
-              <Brain size={18} />
-              <span>
-                TA 眼里的你
-                {hasNewMemory ? <i className="sv2-new-dot-inline" aria-hidden /> : null}
-              </span>
-            </button>
-            <button
-              type="button"
-              className={mobileTab === "expressions" ? "is-active" : ""}
-              onClick={() => selectMobileTab("expressions")}
-            >
-              <BookMarked size={18} />
-              <span>表达本</span>
-            </button>
-            <button
-              type="button"
-              className={mobileTab === "dossier" ? "is-active" : ""}
-              onClick={() => selectMobileTab("dossier")}
+              className={activeTab === "dossier" ? "is-active" : ""}
+              onClick={() => selectAppTab("dossier")}
             >
               <UserRound size={18} />
-              <span>笔友档案</span>
+              <span>名片</span>
             </button>
           </nav>
         ) : null}

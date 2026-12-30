@@ -22,6 +22,7 @@ interface PenpalDossierProps {
   penpal: PenpalLockState;
   theme: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
+  onResetCompanion?: () => Promise<void> | void;
   /** Optional schedule fixture for deterministic SSR / unit tests */
   initialProfile?: PersonaProfile | null;
 }
@@ -31,6 +32,7 @@ export function PenpalDossier({
   penpal,
   theme,
   onChangeTheme,
+  onResetCompanion,
   initialProfile = null,
 }: PenpalDossierProps) {
   const [persona, setPersona] = useState<PersonaProfile | null>(initialProfile);
@@ -39,6 +41,8 @@ export function PenpalDossier({
     formatLocalClock(friend.timezone, friend.localTime),
   );
   const [loggingOut, setLoggingOut] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const session = typeof window !== "undefined" ? readSession() : null;
   const showLogout = emailCodeAuthEnabled() || Boolean(session);
@@ -103,7 +107,13 @@ export function PenpalDossier({
   };
 
   return (
-    <section aria-label="笔友档案">
+    <section aria-label="名片">
+      <div className="sv2-panel-head">
+        <div>
+          <h2>名片</h2>
+        </div>
+      </div>
+
       <div className="sv2-dossier-head">
         <VrmPortraitBadge storageKey={friend.id} name={friend.name} size={54} />
         <div style={{ minWidth: 0 }}>
@@ -117,107 +127,29 @@ export function PenpalDossier({
             >
               {friend.name}
             </strong>
-            <span className="sv2-ai-badge">AI 外国笔友</span>
           </div>
-          <div style={{ marginTop: 4 }}>
-            <span className="sv2-lock-badge">
-              <Lock size={11} /> 已锁定 · 不可更换
-            </span>
+          <div style={{ marginTop: 4 }} className="sv2-item-sub">
+            {friend.city || "雨声巷 · 暖灯公寓"}
           </div>
         </div>
       </div>
 
       <dl className="sv2-kv-list" style={{ marginBottom: 14 }}>
         <div className="sv2-kv-row">
-          <dt>所在地</dt>
-          <dd>
-            {friend.flag} {[friend.city, friend.country].filter(Boolean).join(", ")}
-          </dd>
+          <dt>街区</dt>
+          <dd>{friend.city || "雨声巷 · 暖灯公寓"}</dd>
         </div>
         <div className="sv2-kv-row">
-          <dt>交流语言</dt>
-          <dd>{friend.languageLabel}</dd>
+          <dt>时间</dt>
+          <dd>北京时间 {localClock || "—"}</dd>
         </div>
-        <div className="sv2-kv-row">
-          <dt>当地时间</dt>
-          <dd>
-            {localClock || "—"}
-            {friend.timezone ? ` · ${friend.timezone}` : ""}
-          </dd>
-        </div>
-        {friend.occupation ? (
-          <div className="sv2-kv-row">
-            <dt>职业</dt>
-            <dd>{friend.occupation}</dd>
-          </div>
-        ) : null}
-        {personality ? (
-          <div className="sv2-kv-row">
-            <dt>性格</dt>
-            <dd>{personality}</dd>
-          </div>
-        ) : null}
-        {friend.age ? (
-          <div className="sv2-kv-row">
-            <dt>年龄</dt>
-            <dd>{friend.age} 岁</dd>
-          </div>
-        ) : null}
-        {interests.length ? (
-          <div className="sv2-kv-row">
-            <dt>兴趣</dt>
-            <dd>{interests.join(" · ")}</dd>
-          </div>
-        ) : null}
         {bio ? (
           <div className="sv2-kv-row">
             <dt>简介</dt>
             <dd>{bio}</dd>
           </div>
         ) : null}
-        {lockedDateLabel ? (
-          <div className="sv2-kv-row">
-            <dt>锁定日期</dt>
-            <dd>{lockedDateLabel}</dd>
-          </div>
-        ) : null}
       </dl>
-
-      {/* F7 Local Schedule */}
-      <div className="sv2-dossier-section">
-        <h3>TA 的今日日程</h3>
-        {loadingSchedule ? (
-          <p className="sv2-item-sub">正在同步当地日程…</p>
-        ) : schedule && schedule.entries.length > 0 ? (
-          <>
-            <p className="sv2-item-sub" style={{ marginBottom: 8 }}>
-              {roleDayLabel(schedule.local_date, friend.city, schedule.timezone)}
-            </p>
-            <div>
-              {schedule.entries.map((entry) => (
-                <div
-                  key={`${entry.start_at}-${entry.title}`}
-                  className={`sv2-schedule-item ${entry.status === "current" ? "is-current" : ""}`}
-                >
-                  <span>
-                    {entry.status === "current" ? "● " : ""}
-                    {entry.title}
-                  </span>
-                  <time className="sv2-schedule-time" dateTime={entry.start_at}>
-                    {formatScheduleRange(entry, displayZone)}
-                  </time>
-                </div>
-              ))}
-            </div>
-          </>
-        ) : (
-          <p className="sv2-item-sub">
-            {friend.localActivity
-              ? `当前状态：${friend.localActivity}`
-              : "今天的当地日程正在按时区自然生成。"}
-          </p>
-        )}
-      </div>
 
       {/* Appearance & Account */}
       <div className="sv2-dossier-section">
@@ -255,6 +187,48 @@ export function PenpalDossier({
               <LogOut size={13} />
               {loggingOut ? "退出中…" : "退出登录"}
             </button>
+          </div>
+        ) : null}
+
+        {onResetCompanion ? (
+          <div style={{ marginTop: 18, display: "flex", justifyContent: "flex-end" }}>
+            {!confirmReset ? (
+              <button
+                type="button"
+                className="sv2-reset-link"
+                onClick={() => setConfirmReset(true)}
+              >
+                重新初见
+              </button>
+            ) : (
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span className="sv2-item-sub">清空当前记录重头开始？</span>
+                <button
+                  type="button"
+                  className="sv2-btn sv2-btn-secondary sv2-btn-sm"
+                  disabled={resetting}
+                  onClick={() => setConfirmReset(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="sv2-btn sv2-btn-primary sv2-btn-sm"
+                  disabled={resetting}
+                  onClick={async () => {
+                    setResetting(true);
+                    try {
+                      await onResetCompanion();
+                    } finally {
+                      setResetting(false);
+                      setConfirmReset(false);
+                    }
+                  }}
+                >
+                  {resetting ? "重置中…" : "确认重开"}
+                </button>
+              </div>
+            )}
           </div>
         ) : null}
       </div>

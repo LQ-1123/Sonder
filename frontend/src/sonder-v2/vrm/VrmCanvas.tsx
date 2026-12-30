@@ -18,14 +18,27 @@ import {
   createSeatedChoreographer,
   type SeatedPostureId,
 } from "./seatedChoreography";
-import { loadCustomVrmBlob } from "./storage";
 import {
+  deleteCustomVrmBlob,
+  loadCustomVrmBlob,
+  loadCustomOutfitBlob,
+} from "./storage";
+import {
+  resolveOutfitPresetUrl,
   resolvePresetUrl,
   type DaylightPhase,
   type VrmAppearanceConfig,
   type VrmMoodState,
+  type VrmOutfitPresetId,
   type VrmStageMode,
+  type WeatherCondition,
 } from "./types";
+import {
+  applyBaseAndOutfitVisibility,
+  calibrateOutfitScale,
+  syncOutfitSkinToneToBaseFace,
+  syncOutfitVrmPose,
+} from "./vrmOutfitSwap";
 
 interface VrmCanvasProps {
   appearance: VrmAppearanceConfig;
@@ -35,6 +48,9 @@ interface VrmCanvasProps {
   stageMode: VrmStageMode;
   paused?: boolean;
   friendName: string;
+  weather?: WeatherCondition;
+  waitingMore?: boolean;
+  phoneRingSignal?: number;
   onPoke?: () => void;
   onOrbitChange?: (isOffCenter: boolean) => void;
   resetOrbitSignal?: number;
@@ -180,6 +196,9 @@ export function VrmCanvas({
   stageMode,
   paused = false,
   friendName,
+  weather = "clear",
+  waitingMore = false,
+  phoneRingSignal = 0,
   onPoke,
   onOrbitChange,
   resetOrbitSignal = 0,
@@ -192,6 +211,9 @@ export function VrmCanvas({
   const moodRef = useRef<VrmMoodState>(mood);
   const daylightRef = useRef<DaylightPhase>(daylight);
   const stageModeRef = useRef<VrmStageMode>(stageMode);
+  const weatherRef = useRef<WeatherCondition>(weather ?? "clear");
+  const waitingMoreRef = useRef<boolean>(Boolean(waitingMore));
+  const phoneRingSignalRef = useRef<number>(phoneRingSignal);
   const pausedRef = useRef<boolean>(paused);
   const appearanceRef = useRef<VrmAppearanceConfig>(appearance);
   const storageKeyRef = useRef<string>(storageKey);
@@ -218,6 +240,9 @@ export function VrmCanvas({
   moodRef.current = mood;
   daylightRef.current = daylight;
   stageModeRef.current = stageMode;
+  weatherRef.current = weather ?? "clear";
+  waitingMoreRef.current = Boolean(waitingMore);
+  phoneRingSignalRef.current = phoneRingSignal;
   pausedRef.current = paused;
   appearanceRef.current = appearance;
   storageKeyRef.current = storageKey;
@@ -226,6 +251,7 @@ export function VrmCanvas({
     THREE: typeof THREE_TYPE;
     vrm: VRM;
     snapshots: OriginalMaterialSnapshot[];
+    outfitSnapshots: OriginalMaterialSnapshot[];
     headBone: THREE_TYPE.Object3D | null;
     headMetrics: HeadMetrics;
     accessoryGroup: THREE_TYPE.Group | null;
@@ -235,6 +261,7 @@ export function VrmCanvas({
       rim: THREE_TYPE.DirectionalLight;
     };
     requestPortraitCapture: () => void;
+    syncOutfit: (outfitPresetId?: VrmOutfitPresetId, customOutfitFileName?: string) => void;
   } | null>(null);
 
   // Reset orbit smoothly when user clicks "重置视角" or enters call mode
@@ -256,6 +283,12 @@ export function VrmCanvas({
       appearance.hairTint,
       appearance.outfitTint,
     );
+    applyMaterialTints(
+      rig.THREE,
+      rig.outfitSnapshots,
+      "",
+      appearance.outfitTint,
+    );
 
     if (rig.accessoryGroup && rig.headBone) {
       rig.headBone.remove(rig.accessoryGroup);
@@ -271,6 +304,14 @@ export function VrmCanvas({
     }
     rig.requestPortraitCapture();
   }, [appearance.hairTint, appearance.outfitTint, appearance.accessory]);
+
+  // Hot-swap outfit VRM without reloading renderer, room, desk, or base avatar
+  useEffect(() => {
+    liveRigRef.current?.syncOutfit(
+      appearance.outfitPresetId,
+      appearance.customOutfitFileName,
+    );
+  }, [appearance.outfitPresetId, appearance.customOutfitFileName, storageKey]);
 
   // Sync daylight & sleeping/woken lighting
   useEffect(() => {
@@ -304,6 +345,11 @@ export function VrmCanvas({
     let handPhoneHandle: RealisticPhoneHandle | null = null;
     let vrmUtilsRef: { deepDispose: (obj: THREE_TYPE.Object3D) => void } | null = null;
     let objectUrlToRevoke: string | null = null;
+    let activeOutfitVrm: VRM | null = null;
+    let outfitObjectUrlToRevoke: string | null = null;
+    let restoreBaseVis: (() => void) | null = null;
+    let disposeOutfitSkinSync: (() => void) | null = null;
+    let outfitLoadSeq = 0;
 
     setStatus("loading");
     setErrorDetail("");
@@ -1741,6 +1787,41 @@ export function VrmCanvas({
           curlForWrist: 0.42,
         });
 
+        // Two-stage physical phone pickup reach target (right hand meets resting desk phone)
+        const deskPhonePos = new THREE.Vector3(
+          -0.23,
+          deskAnchors.deskTopY + 0.0077,
+          deskAnchors.deskNearZ + 0.27,
+        );
+        const rightPhonePickupPose = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          targetHandPos: new THREE.Vector3(
+            -0.22,
+            deskAnchors.deskTopY + 0.052,
+            deskAnchors.deskNearZ + 0.245,
+          ),
+          minElbowY: deskAnchors.deskTopY + 0.02,
+          minHandY: deskAnchors.deskTopY + 0.032,
+          minHandZ: chestWorld.z + 0.14,
+          wristMode: "palm_down",
+          curlForWrist: 0.45,
+        });
+
         const rightPostures: Record<SeatedPostureId, ArmPoseAngles> = {
           desk_relaxed: rightDeskRelaxed,
           chin_rest: rightChinRest,
@@ -1924,10 +2005,156 @@ export function VrmCanvas({
           }
         };
 
+        const outfitScratch = {
+          baseAnchor: new THREE.Vector3(),
+          outfitAnchor: new THREE.Vector3(),
+        };
+        const outfitSnapshots: OriginalMaterialSnapshot[] = [];
+
+        const clearActiveOutfit = () => {
+          if (disposeOutfitSkinSync) {
+            disposeOutfitSkinSync();
+            disposeOutfitSkinSync = null;
+          }
+          if (activeOutfitVrm) {
+            scene.remove(activeOutfitVrm.scene);
+            try {
+              threeVrm.VRMUtils.deepDispose(activeOutfitVrm.scene);
+            } catch {
+              /* ignore */
+            }
+            activeOutfitVrm = null;
+          }
+          if (outfitObjectUrlToRevoke) {
+            URL.revokeObjectURL(outfitObjectUrlToRevoke);
+            outfitObjectUrlToRevoke = null;
+          }
+          if (restoreBaseVis) {
+            restoreBaseVis();
+            restoreBaseVis = null;
+          }
+          outfitSnapshots.length = 0;
+        };
+
+        const syncOutfit = async (
+          outfitPresetId?: VrmOutfitPresetId,
+          _customOutfitFileName?: string,
+        ) => {
+          const mySeq = ++outfitLoadSeq;
+          const isDefault =
+            !outfitPresetId ||
+            outfitPresetId === "default" ||
+            (outfitPresetId !== "custom" && outfitPresetId === appearanceRef.current.presetId);
+
+          if (isDefault) {
+            clearActiveOutfit();
+            applyMaterialTints(
+              THREE,
+              snapshots,
+              appearanceRef.current.hairTint,
+              appearanceRef.current.outfitTint,
+            );
+            pendingPortraitFrames = 2;
+            return;
+          }
+
+          let oUrl: string | null = resolveOutfitPresetUrl(outfitPresetId);
+          let localObjUrl: string | null = null;
+          if (outfitPresetId === "custom") {
+            const oBuf = await loadCustomOutfitBlob(storageKeyRef.current);
+            if (disposed || mySeq !== outfitLoadSeq) return;
+            if (!oBuf) {
+              clearActiveOutfit();
+              return;
+            }
+            localObjUrl = URL.createObjectURL(
+              new Blob([oBuf], { type: "model/gltf-binary" }),
+            );
+            oUrl = localObjUrl;
+          }
+          if (!oUrl) {
+            if (localObjUrl) URL.revokeObjectURL(localObjUrl);
+            clearActiveOutfit();
+            return;
+          }
+
+          try {
+            const oLoader = new gltfMod.GLTFLoader();
+            oLoader.register((parser) => new threeVrm.VRMLoaderPlugin(parser));
+            const oGltf = await oLoader.loadAsync(oUrl);
+            if (disposed || mySeq !== outfitLoadSeq) {
+              if (localObjUrl) URL.revokeObjectURL(localObjUrl);
+              const staleVrm = oGltf.userData.vrm as VRM | undefined;
+              if (staleVrm) {
+                try {
+                  threeVrm.VRMUtils.deepDispose(staleVrm.scene);
+                } catch {
+                  /* ignore */
+                }
+              }
+              return;
+            }
+
+            const oVrm = oGltf.userData.vrm as VRM | undefined;
+            if (!oVrm) {
+              if (localObjUrl) URL.revokeObjectURL(localObjUrl);
+              return;
+            }
+
+            threeVrm.VRMUtils.removeUnnecessaryVertices(oGltf.scene);
+            threeVrm.VRMUtils.combineSkeletons(oGltf.scene);
+            threeVrm.VRMUtils.rotateVRM0(oVrm);
+
+            clearActiveOutfit();
+            outfitObjectUrlToRevoke = localObjUrl;
+            activeOutfitVrm = oVrm;
+
+            calibrateOutfitScale(THREE, vrm, oVrm);
+            const visHandle = applyBaseAndOutfitVisibility(THREE, vrm, oVrm);
+            restoreBaseVis = visHandle.restoreBaseVisibility;
+            const skinSyncHandle = syncOutfitSkinToneToBaseFace(THREE, vrm, oVrm);
+            disposeOutfitSkinSync = skinSyncHandle.dispose;
+
+            scene.add(oVrm.scene);
+
+            // Snapshot tintable cloth materials on the swapped outfit VRM
+            const seenOMats = new Set<THREE_TYPE.Material>();
+            oVrm.scene.traverse((obj) => {
+              const mesh = obj as THREE_TYPE.Mesh;
+              if (!mesh.isMesh || !mesh.visible || !mesh.material) return;
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              for (const mat of mats) {
+                if (!mat || seenOMats.has(mat)) continue;
+                const cat = classifyMaterial(mesh.name || "", mat.name || "");
+                if (cat !== "outfit") continue;
+                const typedMat = mat as THREE_TYPE.Material & {
+                  color?: THREE_TYPE.Color;
+                  shadeColorFactor?: THREE_TYPE.Color;
+                };
+                if (!typedMat.color) continue;
+                seenOMats.add(mat);
+                outfitSnapshots.push({
+                  material: mat,
+                  category: "outfit",
+                  baseColor: typedMat.color.clone(),
+                  shadeColor: typedMat.shadeColorFactor?.clone(),
+                });
+              }
+            });
+
+            applyMaterialTints(THREE, outfitSnapshots, "", appearanceRef.current.outfitTint);
+            syncOutfitVrmPose(vrm, oVrm, 0.016, outfitScratch, true);
+            pendingPortraitFrames = 2;
+          } catch {
+            if (localObjUrl) URL.revokeObjectURL(localObjUrl);
+          }
+        };
+
         liveRigRef.current = {
           THREE,
           vrm,
           snapshots,
+          outfitSnapshots,
           headBone: rawHeadBone,
           headMetrics,
           accessoryGroup,
@@ -1935,7 +2162,20 @@ export function VrmCanvas({
           requestPortraitCapture: () => {
             pendingPortraitFrames = 2;
           },
+          syncOutfit: (outfitPresetId, customOutfitFileName) => {
+            void syncOutfit(outfitPresetId, customOutfitFileName);
+          },
         };
+
+        if (
+          appearanceRef.current.outfitPresetId &&
+          appearanceRef.current.outfitPresetId !== "default"
+        ) {
+          void syncOutfit(
+            appearanceRef.current.outfitPresetId,
+            appearanceRef.current.customOutfitFileName,
+          );
+        }
 
         resizeObs = new ResizeObserver((entries) => {
           if (!renderer || disposed) return;
@@ -2077,7 +2317,19 @@ export function VrmCanvas({
 
         let lastTime = performance.now();
         let elapsed = 0;
-        let phoneBlend = 0;
+        // Two-stage physical phone pickup state in [0, 2]:
+        //   0 -> 1: right hand reaches to resting desk phone (phone stays on desk, left hand stays resting)
+        //   1 -> 2: right hand lifts & rotates phone up toward eyes; left hand rises to meet for two-handed grip
+        let phoneStage = 0;
+        let lastPhoneRingSignal = phoneRingSignalRef.current;
+        let phoneRingAge = 999;
+        let pickupHoldRemaining = 0;
+        let deskGlanceBlend = 0;
+        const deskPhoneFlatQuat = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(-Math.PI / 2, 0.22, 0, "YXZ"),
+        );
+        const tmpLookMat = new THREE.Matrix4();
+        const tmpLookQuat = new THREE.Quaternion();
         let nextBlinkAt = 2.4 + Math.random() * 2.4;
         let blinkProgress = 0;
         let isBlinking = false;
@@ -2119,9 +2371,45 @@ export function VrmCanvas({
           const speech = vrmSpeechBus.sampleSpeech(elapsed);
           const speaking = curMood === "speaking" || speech.level > 0.04;
 
-          // Smoothly lift smartphone off walnut desk while texting (woken plays wake_stretch instead!)
-          const wantPhone = texting && stageModeRef.current !== "call";
-          phoneBlend = damp(phoneBlend, wantPhone ? 1 : 0, 5.2, dt);
+          const smooth01 = (edge0: number, edge1: number, x: number) => {
+            const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+            return t * t * (3 - 2 * t);
+          };
+          const moveTowards = (cur: number, target: number, maxDelta: number) =>
+            Math.abs(target - cur) <= maxDelta ? target : cur + Math.sign(target - cur) * maxDelta;
+
+          // Incoming phone ring reaction: desk phone lights up/vibrates -> eyes saccade -> head turns -> hand reaches
+          if (phoneRingSignalRef.current !== lastPhoneRingSignal) {
+            lastPhoneRingSignal = phoneRingSignalRef.current;
+            phoneRingAge = 0;
+            if (phoneStage < 0.08 && !sleeping && stageModeRef.current !== "call") {
+              pickupHoldRemaining = 0.56;
+            }
+          }
+          phoneRingAge = Math.min(10, phoneRingAge + dt);
+          pickupHoldRemaining = Math.max(0, pickupHoldRemaining - dt);
+
+          // Two-stage physical pickup (0 -> 1 reach, 1 -> 2 lift & left hand meets) and smooth reverse put-down
+          const wantPhone = (texting || waitingMoreRef.current) && stageModeRef.current !== "call";
+          phoneStage = moveTowards(
+            phoneStage,
+            wantPhone ? (pickupHoldRemaining > 0 ? 0 : 2) : 0,
+            dt * (wantPhone ? 3.1 : 2.3),
+          );
+          const reachT = smooth01(0, 1, phoneStage);
+          const liftT = smooth01(1, 2, phoneStage);
+          const leftMeetT = smooth01(1.18, 1.98, phoneStage);
+          const phoneOverallT = smooth01(0, 2, phoneStage);
+
+          const targetDeskGlance =
+            phoneStage > 1
+              ? 1
+              : wantPhone
+                ? phoneRingAge < 0.12 && pickupHoldRemaining > 0
+                  ? 0
+                  : 1
+                : reachT;
+          deskGlanceBlend = damp(deskGlanceBlend, targetDeskGlance, wantPhone ? 8.2 : 10.0, dt);
 
           // Step living seated choreographer (relaxed posture cycling, glances, stretches, waves!)
           const ptr = pointerRef.current;
@@ -2137,10 +2425,23 @@ export function VrmCanvas({
             pokeCount: pokeCountRef.current,
           });
 
-          // Update 360° room panorama & walnut desk props (resting desk phone hides seamlessly on pickup!)
-          const holdingPhone = phoneBlend > 0.22;
-          roomHandle?.update(daylightRef.current, sleeping, woken, elapsed, holdingPhone);
-          deskHandle?.update(daylightRef.current, sleeping, elapsed, holdingPhone);
+          // Update 360° room panorama & walnut desk props (resting desk phone hides seamlessly at pickup handoff!)
+          const holdingPhone = phoneStage >= 0.96;
+          roomHandle?.update(
+            daylightRef.current,
+            sleeping,
+            woken,
+            elapsed,
+            holdingPhone,
+            weatherRef.current,
+          );
+          deskHandle?.update(
+            daylightRef.current,
+            sleeping,
+            elapsed,
+            holdingPhone,
+            phoneRingAge < 1.5 ? phoneRingAge : -1,
+          );
 
           // 0. Keep seated legs subtly alive (ultra-gentle knee/ankle micro-motion, soles grounded!)
           const legBreath = Math.sin(elapsed * 0.55) * 0.012;
@@ -2153,7 +2454,7 @@ export function VrmCanvas({
           if (leftLowerLeg) leftLowerLeg.rotation.set(baseLeftKneeX, 0, 0);
           if (rightLowerLeg) rightLowerLeg.rotation.set(baseRightKneeX, 0, 0);
 
-          // 1. Multi-posture seated arms <-> zero-clipping two-handed phone grip + 10-finger choreography
+          // 1. Multi-posture seated arms <-> two-stage phone pickup/grip + 10-finger choreography
           const breath = Math.sin(elapsed * (sleeping ? 1.1 : 1.75));
           const leftSeated = blendArmPose(leftPostures, choreo.weights);
           const rightSeated = blendArmPose(rightPostures, choreo.weights);
@@ -2164,69 +2465,92 @@ export function VrmCanvas({
           // Playful right-hand wrist wave when wave_hi is active
           const waveZ = choreo.weights.wave_hi * choreo.wavePhase * 0.34;
 
-          const thumbTapL = phoneBlend > 0.3 ? Math.sin(elapsed * 9.8) * 0.075 * phoneBlend : 0;
+          const activelyTyping = texting && !waitingMoreRef.current && phoneStage > 1.82;
+          const burstEnv = Math.max(0, Math.sin(elapsed * 2.15) * 0.5 + 0.55);
+          const typingWeight = activelyTyping
+            ? smooth01(1.82, 1.98, phoneStage) * Math.min(1, burstEnv * 1.15)
+            : 0;
+          const thumbTapL = typingWeight > 0.01 ? Math.sin(elapsed * 10.6) * 0.072 * typingWeight : 0;
           const thumbTapR =
-            phoneBlend > 0.3 ? Math.sin(elapsed * 11.3 + 1.7) * 0.075 * phoneBlend : 0;
-          const microWristL = phoneBlend * Math.sin(elapsed * 4.2) * 0.01;
-          const microWristR = phoneBlend * Math.sin(elapsed * 4.8 + 1.2) * 0.01;
+            typingWeight > 0.01 ? Math.sin(elapsed * 10.6 + Math.PI * 0.85) * 0.072 * typingWeight : 0;
+          const microWristL = typingWeight * Math.sin(elapsed * 4.4) * 0.008;
+          const microWristR = typingWeight * Math.sin(elapsed * 4.9 + 1.2) * 0.008;
 
+          // Left arm stays relaxed on desk during Stage A, rises to meet phone in Stage B (leftMeetT)
           if (leftUpperArm) {
-            leftUpperArm.rotation.x = lerpNum(leftSeated.uX, leftTextPose.uX, phoneBlend);
-            leftUpperArm.rotation.y = lerpNum(leftSeated.uY, leftTextPose.uY, phoneBlend);
+            leftUpperArm.rotation.x = lerpNum(leftSeated.uX, leftTextPose.uX, leftMeetT);
+            leftUpperArm.rotation.y = lerpNum(leftSeated.uY, leftTextPose.uY, leftMeetT);
             leftUpperArm.rotation.z = lerpNum(
               leftSeated.uZ + leftArmDropSign * (breath * 0.01),
               leftTextPose.uZ,
-              phoneBlend,
-            );
-          }
-          if (rightUpperArm) {
-            rightUpperArm.rotation.x = lerpNum(rightSeated.uX, rightTextPose.uX, phoneBlend);
-            rightUpperArm.rotation.y = lerpNum(rightSeated.uY, rightTextPose.uY, phoneBlend);
-            rightUpperArm.rotation.z = lerpNum(
-              rightSeated.uZ + rightArmDropSign * (breath * 0.01),
-              rightTextPose.uZ,
-              phoneBlend,
+              leftMeetT,
             );
           }
           if (leftLowerArm) {
             leftLowerArm.rotation.x = lerpNum(
               leftSeated.lX + speakLiftL,
               leftTextPose.lX,
-              phoneBlend,
+              leftMeetT,
             );
-            leftLowerArm.rotation.y = lerpNum(leftSeated.lY, leftTextPose.lY, phoneBlend);
-            leftLowerArm.rotation.z = lerpNum(leftSeated.lZ, leftTextPose.lZ, phoneBlend);
-          }
-          if (rightLowerArm) {
-            rightLowerArm.rotation.x = lerpNum(
-              rightSeated.lX + speakLiftR,
-              rightTextPose.lX,
-              phoneBlend,
-            );
-            rightLowerArm.rotation.y = lerpNum(rightSeated.lY, rightTextPose.lY, phoneBlend);
-            rightLowerArm.rotation.z = lerpNum(
-              rightSeated.lZ + waveZ * 0.35,
-              rightTextPose.lZ,
-              phoneBlend,
-            );
+            leftLowerArm.rotation.y = lerpNum(leftSeated.lY, leftTextPose.lY, leftMeetT);
+            leftLowerArm.rotation.z = lerpNum(leftSeated.lZ, leftTextPose.lZ, leftMeetT);
           }
           if (leftHandBone) {
-            leftHandBone.rotation.x = lerpNum(leftSeated.hX, leftTextPose.hX + microWristL, phoneBlend);
-            leftHandBone.rotation.y = lerpNum(leftSeated.hY, leftTextPose.hY, phoneBlend);
-            leftHandBone.rotation.z = lerpNum(leftSeated.hZ, leftTextPose.hZ, phoneBlend);
+            leftHandBone.rotation.x = lerpNum(
+              leftSeated.hX,
+              leftTextPose.hX + microWristL,
+              leftMeetT,
+            );
+            leftHandBone.rotation.y = lerpNum(leftSeated.hY, leftTextPose.hY, leftMeetT);
+            leftHandBone.rotation.z = lerpNum(leftSeated.hZ, leftTextPose.hZ, leftMeetT);
+          }
+
+          // Right arm reaches to resting desk phone in Stage A, then lifts it to two-handed grip in Stage B
+          if (rightUpperArm) {
+            rightUpperArm.rotation.x =
+              phoneStage <= 1
+                ? lerpNum(rightSeated.uX, rightPhonePickupPose.uX, reachT)
+                : lerpNum(rightPhonePickupPose.uX, rightTextPose.uX, liftT);
+            rightUpperArm.rotation.y =
+              phoneStage <= 1
+                ? lerpNum(rightSeated.uY, rightPhonePickupPose.uY, reachT)
+                : lerpNum(rightPhonePickupPose.uY, rightTextPose.uY, liftT);
+            rightUpperArm.rotation.z =
+              phoneStage <= 1
+                ? lerpNum(
+                    rightSeated.uZ + rightArmDropSign * (breath * 0.01),
+                    rightPhonePickupPose.uZ,
+                    reachT,
+                  )
+                : lerpNum(rightPhonePickupPose.uZ, rightTextPose.uZ, liftT);
+          }
+          if (rightLowerArm) {
+            rightLowerArm.rotation.x =
+              phoneStage <= 1
+                ? lerpNum(rightSeated.lX + speakLiftR, rightPhonePickupPose.lX, reachT)
+                : lerpNum(rightPhonePickupPose.lX, rightTextPose.lX, liftT);
+            rightLowerArm.rotation.y =
+              phoneStage <= 1
+                ? lerpNum(rightSeated.lY, rightPhonePickupPose.lY, reachT)
+                : lerpNum(rightPhonePickupPose.lY, rightTextPose.lY, liftT);
+            rightLowerArm.rotation.z =
+              phoneStage <= 1
+                ? lerpNum(rightSeated.lZ + waveZ * 0.35, rightPhonePickupPose.lZ, reachT)
+                : lerpNum(rightPhonePickupPose.lZ, rightTextPose.lZ, liftT);
           }
           if (rightHandBone) {
-            rightHandBone.rotation.x = lerpNum(
-              rightSeated.hX,
-              rightTextPose.hX + microWristR,
-              phoneBlend,
-            );
-            rightHandBone.rotation.y = lerpNum(rightSeated.hY, rightTextPose.hY, phoneBlend);
-            rightHandBone.rotation.z = lerpNum(
-              rightSeated.hZ + waveZ,
-              rightTextPose.hZ,
-              phoneBlend,
-            );
+            rightHandBone.rotation.x =
+              phoneStage <= 1
+                ? lerpNum(rightSeated.hX, rightPhonePickupPose.hX, reachT)
+                : lerpNum(rightPhonePickupPose.hX, rightTextPose.hX + microWristR, liftT);
+            rightHandBone.rotation.y =
+              phoneStage <= 1
+                ? lerpNum(rightSeated.hY, rightPhonePickupPose.hY, reachT)
+                : lerpNum(rightPhonePickupPose.hY, rightTextPose.hY, liftT);
+            rightHandBone.rotation.z =
+              phoneStage <= 1
+                ? lerpNum(rightSeated.hZ + waveZ, rightPhonePickupPose.hZ, reachT)
+                : lerpNum(rightPhonePickupPose.hZ, rightTextPose.hZ, liftT);
           }
 
           // Natural posture-aware finger curl + subtle idle finger taps on desk mat
@@ -2247,8 +2571,11 @@ export function VrmCanvas({
             choreo.weights.wake_stretch * 0.14 +
             choreo.weights.yawn_cover * 0.42;
 
-          const fingerCurlL = lerpNum(baseCurlL + choreo.fingerTapL, 1.0, phoneBlend);
-          const fingerCurlR = lerpNum(baseCurlR + choreo.fingerTapR, 1.0, phoneBlend);
+          const fingerCurlL = lerpNum(baseCurlL + choreo.fingerTapL, 1.0, leftMeetT);
+          const fingerCurlR =
+            phoneStage <= 1
+              ? lerpNum(baseCurlR + choreo.fingerTapR, 0.55, reachT)
+              : lerpNum(0.55, 1.0, liftT);
 
           applyHandCurl(
             leftFingers,
@@ -2276,9 +2603,9 @@ export function VrmCanvas({
 
           // 2. Relaxed asymmetric torso posture, breathing & stretch (using probed spineForwardSign!)
           if (spineBone) {
-            const targetPitch = lerpNum(choreo.spinePitch, 0.04, phoneBlend);
-            const targetYaw = lerpNum(choreo.spineYaw, 0.01, phoneBlend);
-            const targetRoll = lerpNum(choreo.spineRoll, 0, phoneBlend);
+            const targetPitch = lerpNum(choreo.spinePitch, 0.04, phoneOverallT);
+            const targetYaw = lerpNum(choreo.spineYaw, 0.01, liftT);
+            const targetRoll = lerpNum(choreo.spineRoll, 0, phoneOverallT);
             spineBone.rotation.x = damp(
               spineBone.rotation.x,
               spineForwardSign * targetPitch,
@@ -2291,24 +2618,23 @@ export function VrmCanvas({
           if (chestBone) {
             chestBone.rotation.x = damp(
               chestBone.rotation.x,
-              spineForwardSign * lerpNum(choreo.chestPitch, 0.015, phoneBlend),
+              spineForwardSign * lerpNum(choreo.chestPitch, 0.015, phoneOverallT),
               4.2,
               dt,
             );
           }
 
-          // 3. Head, neck & eye gaze (living environmental glances + downward phone look)
-          let targetHeadYaw = lerpNum(
-            choreo.headYaw,
-            Math.sin(elapsed * 1.1) * 0.032,
-            phoneBlend,
-          );
-          let targetHeadPitch = headDownSign * lerpNum(
-            choreo.headPitch,
-            0.27 + Math.sin(elapsed * 2.2) * 0.014,
-            phoneBlend,
-          );
-          let targetHeadRoll = lerpNum(choreo.headRoll, 0.025, phoneBlend);
+          // 3. Head, neck & eye gaze (notice ringing desk phone first, reach, then follow lifted screen)
+          let targetHeadYaw =
+            phoneStage <= 1
+              ? lerpNum(choreo.headYaw, -0.22, deskGlanceBlend)
+              : lerpNum(-0.22, Math.sin(elapsed * 1.1) * 0.032, liftT);
+          let targetHeadPitch =
+            headDownSign *
+            (phoneStage <= 1
+              ? lerpNum(choreo.headPitch, 0.34, deskGlanceBlend)
+              : lerpNum(0.34, 0.27 + Math.sin(elapsed * 2.2) * 0.014, liftT));
+          let targetHeadRoll = lerpNum(choreo.headRoll, 0.025, liftT);
 
           if (neckBone) {
             neckBone.rotation.y = damp(neckBone.rotation.y, targetHeadYaw * 0.45, 5.2, dt);
@@ -2356,11 +2682,11 @@ export function VrmCanvas({
               : texting
                 ? 0.15
                 : speaking
-                  ? 0.18
+                  ? 0.12
                   : !sleeping && !woken && !drowsy
                     ? 0.1
                     : 0;
-          const tHappy = Math.min(0.85, baseHappy + (drowsy ? 0 : choreo.smileBoost));
+          const tHappy = Math.min(speaking ? 0.14 : 0.85, baseHappy + (drowsy ? 0 : choreo.smileBoost));
           const tAngry = woken ? 0.36 : 0;
           const tSad = woken ? 0.18 : drowsy ? 0.12 : 0;
           const tRelaxed = Math.min(
@@ -2373,33 +2699,37 @@ export function VrmCanvas({
           curExpr.sad = damp(curExpr.sad, tSad, 7, dt);
           curExpr.relaxed = damp(curExpr.relaxed, tRelaxed, 5, dt);
 
-          curExpr.aa = damp(
-            curExpr.aa,
-            Math.max(speaking ? speech.aa : 0, choreo.yawnAa),
-            18,
-            dt,
-          );
-          curExpr.oh = damp(
-            curExpr.oh,
-            Math.max(speaking ? speech.oh : 0, choreo.yawnOh),
-            16,
-            dt,
-          );
-          curExpr.ou = damp(curExpr.ou, speaking ? speech.ou : 0, 16, dt);
-          curExpr.ih = damp(curExpr.ih, speaking ? speech.ih : 0, 18, dt);
-          curExpr.ee = damp(curExpr.ee, speaking ? speech.ee : 0, 18, dt);
+          const targetAa = Math.max(speaking ? speech.aa : 0, choreo.yawnAa);
+          const targetOh = Math.max(speaking ? speech.oh : 0, choreo.yawnOh);
+          const targetOu = speaking ? speech.ou : 0;
+          const targetIh = speaking ? speech.ih : 0;
+          const targetEe = speaking ? speech.ee : 0;
+
+          curExpr.aa = damp(curExpr.aa, targetAa, targetAa > curExpr.aa ? 22 : 28, dt);
+          curExpr.oh = damp(curExpr.oh, targetOh, targetOh > curExpr.oh ? 22 : 28, dt);
+          curExpr.ou = damp(curExpr.ou, targetOu, targetOu > curExpr.ou ? 22 : 28, dt);
+          curExpr.ih = damp(curExpr.ih, targetIh, targetIh > curExpr.ih ? 22 : 28, dt);
+          curExpr.ee = damp(curExpr.ee, targetEe, targetEe > curExpr.ee ? 22 : 28, dt);
+
+          // Hard additive morph safety clamp so jaw never clips through chin/neck
+          const MAX_MOUTH_SUM = 0.68;
+          const mouthSum = curExpr.aa + curExpr.oh + curExpr.ou + curExpr.ih + curExpr.ee;
+          const mouthScale = mouthSum > MAX_MOUTH_SUM ? MAX_MOUTH_SUM / mouthSum : 1;
 
           setExpr("happy", curExpr.happy);
           setExpr("angry", curExpr.angry);
           setExpr("sad", curExpr.sad);
           setExpr("relaxed", curExpr.relaxed);
-          setExpr("aa", curExpr.aa);
-          setExpr("oh", curExpr.oh);
-          setExpr("ou", curExpr.ou);
-          setExpr("ih", curExpr.ih);
-          setExpr("ee", curExpr.ee);
+          setExpr("aa", curExpr.aa * mouthScale);
+          setExpr("oh", curExpr.oh * mouthScale);
+          setExpr("ou", curExpr.ou * mouthScale);
+          setExpr("ih", curExpr.ih * mouthScale);
+          setExpr("ee", curExpr.ee * mouthScale);
 
           vrm.update(dt);
+          if (activeOutfitVrm) {
+            syncOutfitVrmPose(vrm, activeOutfitVrm, dt, outfitScratch, false);
+          }
 
           // Update beveled 3D smartphone position from live hand/finger geometry (ZERO clipping!)
           if (handPhoneHandle) {
@@ -2434,33 +2764,57 @@ export function VrmCanvas({
                 tmpPhonePos.z = Math.max(tmpPhonePos.z, chestWorld.z + 0.25);
               }
 
-              handPhoneHandle.group.position.copy(tmpPhonePos);
+              // Smoothly interpolate from exact resting desk phone pose to dual-palm grip (zero teleport!)
+              const arcY = Math.sin(liftT * Math.PI) * 0.032;
+              handPhoneHandle.group.position.set(
+                lerpNum(deskPhonePos.x, tmpPhonePos.x, liftT),
+                lerpNum(deskPhonePos.y, tmpPhonePos.y, liftT) + arcY,
+                lerpNum(deskPhonePos.z, tmpPhonePos.z, liftT),
+              );
               tmpEyeLook.set(headWorld.x, headWorld.y + 0.02, headWorld.z + 0.04);
-              handPhoneHandle.group.lookAt(tmpEyeLook);
+              tmpLookMat.lookAt(tmpEyeLook, handPhoneHandle.group.position, THREE.Object3D.DEFAULT_UP);
+              tmpLookQuat.setFromRotationMatrix(tmpLookMat);
+              handPhoneHandle.group.quaternion
+                .copy(deskPhoneFlatQuat)
+                .slerp(tmpLookQuat, smooth01(0.0, 0.85, liftT));
 
               const baseGlow =
                 daylightRef.current === "night" || daylightRef.current === "dusk" ? 1.15 : 0.52;
-              handPhoneHandle.setTypingPulse(baseGlow * phoneBlend, elapsed);
+              const pulseAmount = activelyTyping ? 1 : liftT * 0.65;
+              const handRingBoost =
+                phoneRingAge >= 0 && phoneRingAge < 0.55
+                  ? Math.sin((phoneRingAge / 0.55) * Math.PI) * 0.45
+                  : 0;
+              handPhoneHandle.setTypingPulse(
+                baseGlow * pulseAmount + handRingBoost,
+                activelyTyping ? elapsed : 0,
+              );
 
               // Aim character's eyes directly down at the smartphone screen!
-              lookAtTarget.position.x = damp(lookAtTarget.position.x, tmpPhonePos.x, 8, dt);
-              lookAtTarget.position.y = damp(lookAtTarget.position.y, tmpPhonePos.y, 8, dt);
-              lookAtTarget.position.z = damp(lookAtTarget.position.z, tmpPhonePos.z, 8, dt);
+              lookAtTarget.position.x = damp(lookAtTarget.position.x, handPhoneHandle.group.position.x, 8, dt);
+              lookAtTarget.position.y = damp(lookAtTarget.position.y, handPhoneHandle.group.position.y, 8, dt);
+              lookAtTarget.position.z = damp(lookAtTarget.position.z, handPhoneHandle.group.position.z, 8, dt);
             } else {
               handPhoneHandle.glowLight.intensity = 0;
-              lookAtTarget.position.x = damp(
-                lookAtTarget.position.x,
-                sleeping ? 0 : choreo.eyeOffsetX,
-                7,
-                dt,
-              );
-              lookAtTarget.position.y = damp(
-                lookAtTarget.position.y,
-                sleeping ? headWorld.y - 0.35 : headWorld.y + choreo.eyeOffsetY,
-                7,
-                dt,
-              );
-              lookAtTarget.position.z = damp(lookAtTarget.position.z, 1.8, 6, dt);
+              if (deskGlanceBlend > 0.06 || (wantPhone && phoneRingAge >= 0.08 && phoneRingAge < 1.5)) {
+                lookAtTarget.position.x = damp(lookAtTarget.position.x, deskPhonePos.x, 8, dt);
+                lookAtTarget.position.y = damp(lookAtTarget.position.y, deskPhonePos.y, 8, dt);
+                lookAtTarget.position.z = damp(lookAtTarget.position.z, deskPhonePos.z, 8, dt);
+              } else {
+                lookAtTarget.position.x = damp(
+                  lookAtTarget.position.x,
+                  sleeping ? 0 : choreo.eyeOffsetX,
+                  7,
+                  dt,
+                );
+                lookAtTarget.position.y = damp(
+                  lookAtTarget.position.y,
+                  sleeping ? headWorld.y - 0.35 : headWorld.y + choreo.eyeOffsetY,
+                  7,
+                  dt,
+                );
+                lookAtTarget.position.z = damp(lookAtTarget.position.z, 1.8, 6, dt);
+              }
             }
           }
 
@@ -2534,6 +2888,19 @@ export function VrmCanvas({
       if (rafId) window.cancelAnimationFrame(rafId);
       if (resizeObs) resizeObs.disconnect();
       if (objectUrlToRevoke) URL.revokeObjectURL(objectUrlToRevoke);
+      if (outfitObjectUrlToRevoke) URL.revokeObjectURL(outfitObjectUrlToRevoke);
+      if (disposeOutfitSkinSync) {
+        disposeOutfitSkinSync();
+        disposeOutfitSkinSync = null;
+      }
+      if (activeOutfitVrm && vrmUtilsRef) {
+        try {
+          vrmUtilsRef.deepDispose(activeOutfitVrm.scene);
+        } catch {
+          /* ignore */
+        }
+        activeOutfitVrm = null;
+      }
       if (roomHandle) {
         try {
           roomHandle.dispose();

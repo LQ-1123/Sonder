@@ -21,6 +21,7 @@ export interface SeatedDeskHandle {
     isSleeping: boolean,
     elapsedSec: number,
     holdingPhone: boolean,
+    ringAgeSec?: number,
   ) => void;
   dispose: () => void;
 }
@@ -753,10 +754,15 @@ export function buildSeatedDeskSet(
   group.add(notebookGroup);
 
   // 3c. Resting Beveled Brushed-Titanium Desk Smartphone (clearly visible right of notebook, hides on pickup!)
+  const deskPhoneBaseX = -0.23;
+  const deskPhoneBaseY = anchors.deskTopY + matThick;
+  const deskPhoneBaseZ = anchors.deskNearZ + 0.27;
+  const deskPhoneBaseYaw = 0.22;
+
   const deskPhoneGroup = new THREE.Group();
   deskPhoneGroup.name = "sv2-desk-resting-phone";
-  deskPhoneGroup.position.set(-0.23, anchors.deskTopY + matThick, anchors.deskNearZ + 0.27);
-  deskPhoneGroup.rotation.y = 0.22;
+  deskPhoneGroup.position.set(deskPhoneBaseX, deskPhoneBaseY, deskPhoneBaseZ);
+  deskPhoneGroup.rotation.y = deskPhoneBaseYaw;
 
   const dpChassisGeo = buildHorizontalSlabGeometry(THREE, 0.072, 0.148, 0.008, 0.011, 0.0012);
   const dpTitaniumMat = new THREE.MeshStandardMaterial({
@@ -784,6 +790,52 @@ export function buildSeatedDeskSet(
   dpScreen.rotation.x = -Math.PI / 2;
   dpScreen.position.y = 0.0086;
   deskPhoneGroup.add(dpScreen);
+
+  // Incoming message notification banner + accent dot on resting OLED screen
+  const dpNotifBarMat = new THREE.MeshBasicMaterial({
+    color: 0xf4f9ff,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const dpNotifBar = new THREE.Mesh(
+    new THREE.ShapeGeometry(makeRoundedRectShape(THREE, 0.054, 0.02, 0.004), 10),
+    dpNotifBarMat,
+  );
+  dpNotifBar.rotation.x = -Math.PI / 2;
+  dpNotifBar.position.set(0, 0.0089, -0.032);
+  deskPhoneGroup.add(dpNotifBar);
+
+  const dpNotifAccentMat = new THREE.MeshBasicMaterial({
+    color: 0xe68452,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const dpNotifAccent = new THREE.Mesh(new THREE.CircleGeometry(0.0038, 12), dpNotifAccentMat);
+  dpNotifAccent.rotation.x = -Math.PI / 2;
+  dpNotifAccent.position.set(-0.017, 0.0091, -0.032);
+  deskPhoneGroup.add(dpNotifAccent);
+
+  // Subtle expanding desk ripple ring around ringing phone
+  const dpRingRippleMat = new THREE.MeshBasicMaterial({
+    color: 0xb9dcff,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const dpRingRipple = new THREE.Mesh(new THREE.RingGeometry(0.044, 0.05, 28), dpRingRippleMat);
+  dpRingRipple.rotation.x = -Math.PI / 2;
+  dpRingRipple.position.set(0, 0.0018, 0);
+  dpRingRipple.visible = false;
+  deskPhoneGroup.add(dpRingRipple);
+
+  // Soft local light cast onto felt desk mat when screen wakes up
+  const dpGlowLight = new THREE.PointLight(0xbcdbff, 0, 0.42, 2);
+  dpGlowLight.position.set(0, 0.055, 0);
+  deskPhoneGroup.add(dpGlowLight);
+
   group.add(deskPhoneGroup);
 
   // =========================================================================
@@ -794,13 +846,59 @@ export function buildSeatedDeskSet(
     isSleeping: boolean,
     elapsedSec: number,
     holdingPhone: boolean,
+    ringAgeSec = -1,
   ) => {
     deskPhoneGroup.visible = !holdingPhone;
-    dpScreenMat.emissiveIntensity = isSleeping
+    const baseEmissive = isSleeping
       ? 0.015
       : daylight === "night" || daylight === "dusk"
         ? 0.09
         : 0.04;
+
+    const ringActive = !holdingPhone && ringAgeSec >= 0 && ringAgeSec < 1.35;
+    let ringGlow = 0;
+    if (ringActive) {
+      if (ringAgeSec < 0.08) {
+        ringGlow = ringAgeSec / 0.08;
+      } else if (ringAgeSec < 0.85) {
+        ringGlow = 0.9 + 0.1 * Math.sin(ringAgeSec * 14);
+      } else {
+        ringGlow = Math.max(0, 1 - (ringAgeSec - 0.85) / 0.5);
+      }
+    }
+
+    const nightLike = daylight === "night" || daylight === "dusk";
+    dpScreenMat.emissiveIntensity = baseEmissive + (ringActive ? ringGlow * (nightLike ? 1.35 : 1.15) : 0);
+    dpGlowLight.intensity = ringActive ? ringGlow * (nightLike ? 0.85 : 0.48) : 0;
+    dpNotifBarMat.opacity = ringActive ? ringGlow * 0.92 : 0;
+    dpNotifAccentMat.opacity = ringActive ? ringGlow * 0.95 : 0;
+
+    if (!holdingPhone && ringAgeSec >= 0 && ringAgeSec < 0.72) {
+      const t = ringAgeSec / 0.72;
+      const easeOut = 1 - Math.pow(1 - t, 2);
+      dpRingRipple.visible = true;
+      dpRingRipple.scale.set(0.85 + easeOut * 0.64, 1.45 + easeOut * 0.94, 1);
+      dpRingRippleMat.opacity = (1 - t) * (1 - t) * 0.55;
+    } else {
+      dpRingRipple.visible = false;
+      dpRingRippleMat.opacity = 0;
+    }
+
+    // Two brief vibration buzz windows on the desk, exact rest pose outside them
+    const inBuzz =
+      !holdingPhone &&
+      ((ringAgeSec >= 0.02 && ringAgeSec <= 0.16) || (ringAgeSec >= 0.21 && ringAgeSec <= 0.36));
+    if (inBuzz) {
+      deskPhoneGroup.position.set(
+        deskPhoneBaseX + Math.sin(elapsedSec * 78) * 0.0018,
+        deskPhoneBaseY,
+        deskPhoneBaseZ + Math.cos(elapsedSec * 64) * 0.0014,
+      );
+      deskPhoneGroup.rotation.y = deskPhoneBaseYaw + Math.sin(elapsedSec * 92) * 0.022;
+    } else {
+      deskPhoneGroup.position.set(deskPhoneBaseX, deskPhoneBaseY, deskPhoneBaseZ);
+      deskPhoneGroup.rotation.y = deskPhoneBaseYaw;
+    }
 
     const targetSteamOp = isSleeping ? 0 : daylight === "night" ? 0.11 : 0.15;
     steamMat.opacity += (targetSteamOp - steamMat.opacity) * 0.06;

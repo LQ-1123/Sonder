@@ -3,26 +3,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
-  BellRing,
   BookmarkCheck,
   BookmarkPlus,
-  Brain,
   ChevronDown,
   ChevronUp,
-  EyeOff,
   Image as ImageIcon,
   Languages,
   Mic,
   Moon,
-  PanelRightClose,
-  PanelRightOpen,
   Phone,
   Play,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Square,
-  Sun,
   Volume2,
   X,
 } from "lucide-react";
@@ -31,16 +25,20 @@ import { onAudioStart, stopAudio } from "../w4/audioBus";
 import type { PersonaProfile } from "../w4/v3/api";
 import { callSession } from "../w4/v3/callSession";
 import {
+  enqueueChatBubble,
+  evaluateChatBuffer,
   fetchSleepStatus,
   loadThreadMessages,
   requestPolishSuggestion,
   sendImageMessage,
   sendVoiceMessage,
   speakMessageOnDemand,
+  streamBufferedReply,
   streamChatText,
   translateMessageText,
   wakePenpal,
 } from "./api";
+import { createChatBufferController, type ChatBufferController } from "./chatBufferController";
 import {
   formatDayLabel,
   formatDurationSeconds,
@@ -49,8 +47,6 @@ import {
   type ChatMessage,
   type PenpalFriend,
   type SleepState,
-  type ThemeMode,
-  type WorkbenchTab,
 } from "./types";
 import { computeWakeExpiryDelayMs } from "./vrm/types";
 import { vrmSpeechBus } from "./vrm/audioLipSync";
@@ -59,11 +55,6 @@ import { resolveDaylightPhase } from "./vrm/types";
 
 interface ChatWorkspaceProps {
   friend: PenpalFriend;
-  theme: ThemeMode;
-  onToggleTheme: () => void;
-  inspectorOpen: boolean;
-  onToggleInspector: () => void;
-  onOpenDrawerTab?: (tab: WorkbenchTab) => void;
   onTurnComplete: () => void;
   onSaveExpression: (better: string, original: string, why: string) => Promise<void>;
   personaProfile?: PersonaProfile | null;
@@ -71,30 +62,21 @@ interface ChatWorkspaceProps {
   onSpeakingChange?: (speaking: boolean) => void;
   onThinkingChange?: (thinking: boolean) => void;
   onTextingChange?: (texting: boolean) => void;
+  onWaitingMoreChange?: (waiting: boolean) => void;
+  onIncomingPhoneRing?: () => void;
+  onWakingChange?: (waking: boolean) => void;
   onWoken?: () => void;
+  onOpenDossier?: () => void;
+  burstDebounceMs?: number;
+  incompleteWaitMs?: number;
   externalWakeSignal?: number;
   externalSleepRefreshSignal?: number;
-  hasNewMemory?: boolean;
   onToggleCustomizer?: () => void;
-  onHideChat?: () => void;
   mobileSheetMode?: "half" | "expanded" | "collapsed";
   onChangeMobileSheetMode?: (mode: "half" | "expanded" | "collapsed") => void;
-  previewTexting?: boolean;
   /** Optional fixtures for deterministic SSR / unit tests */
   initialMessages?: ChatMessage[];
   initialSleepState?: SleepState | null;
-}
-
-function formatUserClock(): string {
-  try {
-    return new Intl.DateTimeFormat("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    }).format(new Date());
-  } catch {
-    return "09:41";
-  }
 }
 
 function makeClientId(): string {
@@ -161,11 +143,6 @@ function mergeThreadMessages(existing: ChatMessage[], incoming: ChatMessage[]): 
 
 export function ChatWorkspace({
   friend,
-  theme,
-  onToggleTheme,
-  inspectorOpen,
-  onToggleInspector,
-  onOpenDrawerTab,
   onTurnComplete,
   onSaveExpression,
   personaProfile = null,
@@ -173,15 +150,18 @@ export function ChatWorkspace({
   onSpeakingChange,
   onThinkingChange,
   onTextingChange,
+  onWaitingMoreChange,
+  onIncomingPhoneRing,
+  onWakingChange,
   onWoken,
+  onOpenDossier,
+  burstDebounceMs,
+  incompleteWaitMs,
   externalWakeSignal = 0,
   externalSleepRefreshSignal = 0,
-  hasNewMemory = false,
   onToggleCustomizer,
-  onHideChat,
   mobileSheetMode = "half",
   onChangeMobileSheetMode,
-  previewTexting = false,
   initialMessages,
   initialSleepState = null,
 }: ChatWorkspaceProps) {
@@ -199,12 +179,13 @@ export function ChatWorkspace({
   const lastWakeSignalRef = useRef<number>(externalWakeSignal);
   const lastSleepRefreshSignalRef = useRef<number>(externalSleepRefreshSignal);
   const [localClock, setLocalClock] = useState(() =>
-    formatLocalClock(friend.timezone, friend.localTime),
+    formatLocalClock("Asia/Shanghai", friend.localTime),
   );
-  const [userClock, setUserClock] = useState(() => formatUserClock());
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [activeTyping, setActiveTyping] = useState(false);
+  const typingHoldTimerRef = useRef<number | null>(null);
   const [streamingText, setStreamingText] = useState("");
   const [composerNotice, setComposerNotice] = useState("");
 
@@ -228,16 +209,14 @@ export function ChatWorkspace({
   const composingRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Live local clock (penpal timezone + user phone status bar clock)
+  // Live local clock (Beijing time)
   useEffect(() => {
-    setLocalClock(formatLocalClock(friend.timezone, friend.localTime));
-    setUserClock(formatUserClock());
+    setLocalClock(formatLocalClock("Asia/Shanghai", friend.localTime));
     const timer = window.setInterval(() => {
-      setLocalClock(formatLocalClock(friend.timezone, friend.localTime));
-      setUserClock(formatUserClock());
+      setLocalClock(formatLocalClock("Asia/Shanghai", friend.localTime));
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [friend.timezone, friend.localTime]);
+  }, [friend.localTime]);
 
   // Audio bus listener: reset playingId when another audio starts
   useEffect(() => {
@@ -334,12 +313,16 @@ export function ChatWorkspace({
   }, [sending, streamingText, onThinkingChange]);
 
   useEffect(() => {
-    onTextingChange?.(sending);
-  }, [sending, onTextingChange]);
+    onTextingChange?.(activeTyping);
+  }, [activeTyping, onTextingChange]);
 
   useEffect(() => {
     onSpeakingChange?.(playingId !== null);
   }, [playingId, onSpeakingChange]);
+
+  useEffect(() => {
+    onWakingChange?.(waking);
+  }, [waking, onWakingChange]);
 
   // Cleanup recorder & lip-sync on unmount
   useEffect(() => {
@@ -376,26 +359,22 @@ export function ChatWorkspace({
 
   const playAudioUrl = async (msgId: string, url: string) => {
     stopAudio();
+    vrmSpeechBus.stop();
     detachLipSyncRef.current?.();
     detachLipSyncRef.current = null;
 
-    const audio = new Audio(url);
-    audio.crossOrigin = "anonymous";
-    audioRef.current = audio;
-    detachLipSyncRef.current = vrmSpeechBus.attachHtmlAudio(audio);
     setPlayingId(msgId);
     const finish = () => {
-      detachLipSyncRef.current?.();
       detachLipSyncRef.current = null;
       setPlayingId((cur) => (cur === msgId ? null : cur));
     };
-    audio.onended = finish;
-    audio.onerror = finish;
     try {
-      await audio.play();
+      const stop = await vrmSpeechBus.playUrl(url, {
+        onEnded: finish,
+        onError: finish,
+      });
+      detachLipSyncRef.current = stop;
     } catch {
-      detachLipSyncRef.current?.();
-      detachLipSyncRef.current = null;
       const ok = await fallbackPlayWebAudio(url);
       if (!ok) {
         setPlayingId(null);
@@ -406,8 +385,11 @@ export function ChatWorkspace({
 
   // F2 strictly on-demand click-to-speak
   const handleSpeak = async (msg: ChatMessage) => {
+    // Unlock AudioContext synchronously inside user click gesture (before any await)
+    vrmSpeechBus.unlock();
     if (playingId === msg.id) {
       stopAudio();
+      vrmSpeechBus.stop();
       setPlayingId(null);
       return;
     }
@@ -535,40 +517,149 @@ export function ChatWorkspace({
     }
   };
 
+  const bufferCtrlRef = useRef<ChatBufferController | null>(null);
+  const onWaitingMoreRef = useRef(onWaitingMoreChange);
+  onWaitingMoreRef.current = onWaitingMoreChange;
+  const onTurnCompleteRef = useRef(onTurnComplete);
+  onTurnCompleteRef.current = onTurnComplete;
+
+  useEffect(() => {
+    const ctrl = createChatBufferController({
+      burstDebounceMs,
+      incompleteWaitMs,
+      onWaitingMoreChange: (waiting) => onWaitingMoreRef.current?.(waiting),
+      onPhaseChange: (phase) => {
+        if (typingHoldTimerRef.current !== null) {
+          window.clearTimeout(typingHoldTimerRef.current);
+          typingHoldTimerRef.current = null;
+        }
+        if (phase === "replying") {
+          setSending(true);
+          setActiveTyping(true);
+        } else if (phase === "burst_debouncing" || phase === "evaluating") {
+          setSending(false);
+          setActiveTyping(true);
+        } else if (phase === "waiting_more") {
+          setSending(false);
+          setActiveTyping(false);
+        } else {
+          // Hold 450ms after reply finishes so lowering the phone feels calm and natural
+          setSending(false);
+          typingHoldTimerRef.current = window.setTimeout(() => {
+            typingHoldTimerRef.current = null;
+            setActiveTyping(false);
+          }, 450);
+        }
+      },
+      enqueue: async (cleanText) => {
+        const clientId = makeClientId();
+        const optimisticId = `local-${clientId}`;
+        const optimistic: ChatMessage = {
+          id: optimisticId,
+          clientId,
+          friendId: friend.id,
+          from: "me",
+          kind: "text",
+          text: cleanText,
+          time: new Date().toISOString(),
+          sending: true,
+        };
+        setMessages((prev) => [...prev, optimistic]);
+        try {
+          const { message } = await enqueueChatBubble(friend.id, cleanText, clientId);
+          setMessages((prev) => mergeThreadMessages(prev, [{ ...message, sending: false }]));
+          return { id: message.id };
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : "发送失败，请重试";
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.clientId === clientId || m.id === optimisticId
+                ? { ...m, sending: false, failed: true, failReason: reason }
+                : m,
+            ),
+          );
+          throw err;
+        }
+      },
+      evaluate: (ids) => evaluateChatBuffer(friend.id, ids),
+      replyStream: async (ids, mode, signal) => {
+        setStreamingText("");
+        try {
+          const res = await streamBufferedReply(
+            friend.id,
+            { bufferedMessageIds: ids, mode, clientReplyId: makeClientId(), signal },
+            {
+              onDelta: (delta) => {
+                setStreamingText((prev) => prev + delta);
+              },
+            },
+          );
+          setStreamingText("");
+          if (res.messages.length > 0) {
+            setMessages((prev) => mergeThreadMessages(prev, res.messages));
+          }
+          if (mode === "normal") {
+            onTurnCompleteRef.current();
+          }
+        } catch (err) {
+          setStreamingText("");
+          if (!signal.aborted) {
+            setComposerNotice(err instanceof Error ? err.message : "回复生成失败，请重试");
+          }
+        }
+      },
+    });
+    bufferCtrlRef.current = ctrl;
+    return () => {
+      if (typingHoldTimerRef.current !== null) {
+        window.clearTimeout(typingHoldTimerRef.current);
+        typingHoldTimerRef.current = null;
+      }
+      ctrl.dispose();
+      if (bufferCtrlRef.current === ctrl) {
+        bufferCtrlRef.current = null;
+      }
+    };
+  }, [friend.id, burstDebounceMs, incompleteWaitMs]);
+
   const sendTextInternal = async (textToSend: string, reuseClientId?: string) => {
     const clean = textToSend.trim();
-    if (!clean || sending) return;
-    const clientId = reuseClientId || makeClientId();
-    const optimisticId = `local-${clientId}`;
-
+    if (!clean) return;
+    vrmSpeechBus.unlock();
+    vrmSpeechBus.playPhoneNotification();
+    onIncomingPhoneRing?.();
     setComposerNotice("");
-    setSending(true);
-    setStreamingText("");
-
-    if (reuseClientId) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.clientId === clientId
-            ? { ...m, sending: true, failed: false, failReason: undefined }
-            : m,
-        ),
-      );
-    } else {
+    if (!reuseClientId) {
       setDraft("");
       if (textareaRef.current) textareaRef.current.style.height = "auto";
-      const optimistic: ChatMessage = {
-        id: optimisticId,
-        clientId,
-        friendId: friend.id,
-        from: "me",
-        kind: "text",
-        text: clean,
-        time: new Date().toISOString(),
-        sending: true,
-      };
-      setMessages((prev) => [...prev, optimistic]);
     }
-
+    if (bufferCtrlRef.current && !reuseClientId) {
+      // Immediately start picking up phone & typing when the user hits send
+      if (typingHoldTimerRef.current !== null) {
+        window.clearTimeout(typingHoldTimerRef.current);
+        typingHoldTimerRef.current = null;
+      }
+      setActiveTyping(true);
+      try {
+        await bufferCtrlRef.current.send(clean);
+      } catch {
+        setActiveTyping(false);
+        /* error already reflected on bubble */
+      }
+      return;
+    }
+    // Retry fallback path for failed bubbles
+    const clientId = reuseClientId || makeClientId();
+    const optimisticId = `local-${clientId}`;
+    setSending(true);
+    setStreamingText("");
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.clientId === clientId
+          ? { ...m, sending: true, failed: false, failReason: undefined }
+          : m,
+      ),
+    );
     try {
       const result = await streamChatText(friend.id, clean, clientId, {
         onUserMessage: (confirmedUserMsg) => {
@@ -653,6 +744,7 @@ export function ChatWorkspace({
   };
 
   const startVoiceRecording = async () => {
+    bufferCtrlRef.current?.cancelPending();
     if (recording || uploadingVoice || sending) return;
     setComposerNotice("");
     if (
@@ -699,6 +791,10 @@ export function ChatWorkspace({
         recordChunksRef.current = [];
         if (blob.size === 0) return;
 
+        vrmSpeechBus.unlock();
+        vrmSpeechBus.playPhoneNotification();
+        onIncomingPhoneRing?.();
+
         setUploadingVoice(true);
         try {
           const updated = await sendVoiceMessage(friend.id, blob, durationMs, makeClientId());
@@ -724,6 +820,7 @@ export function ChatWorkspace({
   };
 
   const finishVoiceRecording = (cancel: boolean) => {
+    if (!cancel) vrmSpeechBus.unlock();
     recordCancelRef.current = cancel;
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
@@ -734,9 +831,13 @@ export function ChatWorkspace({
   };
 
   const handleImageSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    bufferCtrlRef.current?.cancelPending();
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || uploadingImage) return;
+    vrmSpeechBus.unlock();
+    vrmSpeechBus.playPhoneNotification();
+    onIncomingPhoneRing?.();
     setUploadingImage(true);
     setComposerNotice("");
     try {
@@ -767,10 +868,14 @@ export function ChatWorkspace({
     return rows;
   }, [messages]);
 
-  const daylightInfo = resolveDaylightPhase(friend.timezone, isSleeping);
+  const daylightInfo = resolveDaylightPhase("Asia/Shanghai", isSleeping);
   const currentActivity = isSleeping
-    ? "深夜睡眠中"
-    : personaProfile?.schedule?.current?.title || friend.localActivity || daylightInfo.label;
+    ? "睡眠中"
+    : sleepState?.wake_phase === "fatigued"
+      ? "犯困中"
+      : sleepState?.wake_phase === "insomnia"
+        ? "睡不着"
+        : personaProfile?.schedule?.current?.title || friend.localActivity || daylightInfo.label;
 
   const cycleMobileSheet = () => {
     if (!onChangeMobileSheetMode) return;
@@ -779,87 +884,45 @@ export function ChatWorkspace({
     else onChangeMobileSheetMode("half");
   };
 
-  const isTextingActive = sending || previewTexting;
-  const islandExpanded = isTextingActive || playingId !== null || isSleeping;
+  const peerInner = (
+    <>
+      <VrmPortraitBadge storageKey={friend.id} name={friend.name} size={32} />
+      <div className="sv2-chat-peer-info">
+        <div className="sv2-chat-peer-title">
+          <span className="sv2-chat-peer-name">{friend.name}</span>
+        </div>
+        <div className="sv2-chat-peer-meta">
+          <span className={`sv2-dot ${isSleeping ? "is-sleeping" : ""}`} aria-hidden />
+          <span>
+            {friend.city || "雨声巷 · 暖灯公寓"}
+            {localClock ? ` · ${localClock}` : ""}
+            {` · ${currentActivity}`}
+          </span>
+        </div>
+      </div>
+    </>
+  );
 
   return (
     <section
       className={`sv2-chat ${isSleeping ? "is-sleeping-mode" : ""}`}
       aria-label={`与 ${friend.name} 的对话`}
     >
-      {/* Desktop Light-Skeuomorphic Smartphone Status Bar + Interactive Dynamic Island */}
-      <div className="sv2-phone-statusbar sv2-desktop-only" aria-hidden="true">
-        <span className="sv2-phone-time">{userClock || "09:41"}</span>
-        <div className={`sv2-phone-island ${islandExpanded ? "is-expanded" : ""}`}>
-          {isTextingActive ? (
-            <span className="sv2-island-state">
-              <span className="sv2-island-dots">
-                <i />
-                <i />
-                <i />
-              </span>
-              <span>正在回复…</span>
-            </span>
-          ) : playingId !== null ? (
-            <span className="sv2-island-state is-speaking">
-              <span className="sv2-eq">
-                <i />
-                <i />
-                <i />
-              </span>
-              <span>朗读中</span>
-            </span>
-          ) : isSleeping ? (
-            <span className="sv2-island-state is-sleep">
-              <Moon size={10} />
-              <span>睡眠中</span>
-            </span>
-          ) : (
-            <span className="sv2-island-lens" />
-          )}
-        </div>
-        <span className="sv2-phone-indicators">
-          <svg width="15" height="10" viewBox="0 0 15 10" fill="currentColor">
-            <rect x="0" y="6.5" width="2.5" height="3.5" rx="0.8" />
-            <rect x="4" y="4.5" width="2.5" height="5.5" rx="0.8" />
-            <rect x="8" y="2.2" width="2.5" height="7.8" rx="0.8" />
-            <rect x="12" y="0" width="2.5" height="10" rx="0.8" opacity="0.45" />
-          </svg>
-          <svg width="20" height="10" viewBox="0 0 22 11" fill="none">
-            <rect x="0.75" y="1" width="17.5" height="9" rx="2.6" stroke="currentColor" strokeWidth="1.2" opacity="0.75" />
-            <rect x="2.6" y="2.8" width="12.6" height="5.4" rx="1.2" fill="currentColor" />
-            <rect x="19.5" y="3.6" width="1.6" height="3.8" rx="0.8" fill="currentColor" opacity="0.55" />
-          </svg>
-        </span>
-      </div>
-
-      {/* Mobile subtle sheet drag handle */}
-      <div className="sv2-mobile-sheet-pill sv2-mobile-only" aria-hidden="true" />
-
       {/* Top minimal frosted correspondence header */}
       <header className="sv2-chat-header">
-        <div className="sv2-chat-peer">
-          <span className="sv2-mobile-only">
-            <VrmPortraitBadge storageKey={friend.id} name={friend.name} size={32} />
-          </span>
-          <div className="sv2-chat-peer-info">
-            <div className="sv2-chat-peer-title">
-              <span className="sv2-chat-peer-name">{friend.name}</span>
-              <span className="sv2-ai-badge">AI</span>
-              <span className="sv2-header-lang-pill sv2-desktop-only">
-                {friend.languageLabel}
-              </span>
-            </div>
-            <div className="sv2-chat-peer-meta">
-              <span className={`sv2-dot ${isSleeping ? "is-sleeping" : ""}`} aria-hidden />
-              <span>
-                {friend.city || friend.country}
-                {localClock ? ` · ${localClock}` : ""}
-                {` · ${currentActivity}`}
-              </span>
-            </div>
-          </div>
-        </div>
+        {onOpenDossier ? (
+          <button
+            type="button"
+            className="sv2-chat-peer sv2-chat-peer-btn"
+            onClick={onOpenDossier}
+            title="查看笔友档案"
+            aria-label={`查看 ${friend.name} 的笔友档案`}
+          >
+            {peerInner}
+          </button>
+        ) : (
+          <div className="sv2-chat-peer">{peerInner}</div>
+        )}
 
         <div className="sv2-chat-header-actions">
           {onToggleCustomizer ? (
@@ -893,18 +956,6 @@ export function ChatWorkspace({
             </button>
           ) : null}
 
-          {isSleeping ? (
-            <button
-              type="button"
-              className="sv2-btn sv2-btn-primary sv2-btn-sm"
-              disabled={waking}
-              onClick={() => void handleWake()}
-            >
-              <BellRing size={14} />
-              {waking ? "叫醒中…" : "叫醒"}
-            </button>
-          ) : null}
-
           <button
             type="button"
             className="sv2-btn sv2-btn-secondary sv2-btn-sm"
@@ -912,46 +963,7 @@ export function ChatWorkspace({
             aria-label="发起语音通话"
           >
             <Phone size={14} />
-            <span className="sv2-desktop-only">通话</span>
-          </button>
-
-          <button
-            type="button"
-            className="sv2-icon-btn"
-            onClick={onToggleTheme}
-            aria-label="切换浅色/深色外观"
-            title="切换外观"
-          >
-            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
-
-          {onHideChat ? (
-            <button
-              type="button"
-              className="sv2-icon-btn sv2-desktop-only"
-              onClick={onHideChat}
-              aria-label="隐藏对话看 3D 全景"
-              title="隐藏对话看 3D 全景"
-            >
-              <EyeOff size={16} />
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            className="sv2-icon-btn sv2-desktop-only"
-            onClick={() => (onOpenDrawerTab ? onOpenDrawerTab("memories") : onToggleInspector())}
-            aria-label={inspectorOpen ? "收起笔记本抽屉" : "打开笔记本抽屉"}
-            title={inspectorOpen ? "收起记忆本与档案" : "打开记忆本与档案"}
-          >
-            {inspectorOpen ? (
-              <PanelRightClose size={17} />
-            ) : (
-              <span style={{ position: "relative", display: "inline-flex" }}>
-                {hasNewMemory ? <Brain size={17} /> : <PanelRightOpen size={17} />}
-                {hasNewMemory ? <span className="sv2-new-dot-corner" aria-hidden /> : null}
-              </span>
-            )}
+            <span>通话</span>
           </button>
         </div>
       </header>
@@ -985,7 +997,7 @@ export function ChatWorkspace({
             </div>
           ) : renderedRows.length === 0 ? (
             <div className="sv2-sys-note">
-              你正在与由 AI 生成的外国笔友 {friend.name} 对话。发一句打招呼，开始你们的第一封信。
+              刚才手机桌面上似乎多出了这个奇怪的窗口，发一句看看对面有没有人。
             </div>
           ) : (
             renderedRows.map((row) => {
@@ -999,6 +1011,9 @@ export function ChatWorkspace({
 
               const msg = row.msg;
               if (msg.from === "system" || msg.kind === "system") {
+                if (msg.text.includes("AI 外国笔友") || msg.text.includes("AI 模型生成")) {
+                  return null;
+                }
                 return (
                   <div key={msg.id} className="sv2-sys-note">
                     {msg.text}
@@ -1063,57 +1078,28 @@ export function ChatWorkspace({
                   {/* Per-message quiet utility bar */}
                   <div className="sv2-msg-meta">
                     <span>{formatMessageClock(msg.time)}</span>
-                    {!isMe ? <span style={{ fontFamily: "var(--sv2-font-mono)" }}>AI</span> : null}
 
-                    {/* Penpal actions: F2 on-demand click-to-speak + translate */}
+                    {/* Companion actions: F2 on-demand click-to-speak */}
                     {!isMe && hasText && msg.kind !== "call" ? (
-                      <>
-                        <button
-                          type="button"
-                          className={`sv2-msg-action ${isPlaying ? "is-active" : ""}`}
-                          disabled={speakLoading}
-                          onClick={() => void handleSpeak(msg)}
-                        >
-                          {isPlaying ? (
-                            <>
-                              <Square size={11} /> 停止
-                            </>
-                          ) : speakLoading ? (
-                            <>
-                              <Volume2 size={12} /> 合成中…
-                            </>
-                          ) : (
-                            <>
-                              <Volume2 size={12} /> 朗读
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className={`sv2-msg-action ${msg.translationOpen ? "is-active" : ""}`}
-                          disabled={msg.translationLoading}
-                          onClick={() => void handleTranslate(msg)}
-                        >
-                          <Languages size={12} />
-                          {msg.translationLoading
-                            ? "翻译中…"
-                            : msg.translationOpen
-                              ? "收起译文"
-                              : "翻译"}
-                        </button>
-                      </>
-                    ) : null}
-
-                    {/* User actions: F8 polish suggestion + send retry */}
-                    {isMe && hasText && !msg.sending && !msg.failed ? (
                       <button
                         type="button"
-                        className={`sv2-msg-action ${msg.suggestion ? "is-active" : ""}`}
-                        disabled={msg.suggestionLoading}
-                        onClick={() => void handlePolish(msg)}
+                        className={`sv2-msg-action ${isPlaying ? "is-active" : ""}`}
+                        disabled={speakLoading}
+                        onClick={() => void handleSpeak(msg)}
                       >
-                        <Sparkles size={12} />
-                        {msg.suggestionLoading ? "润色中…" : "润色"}
+                        {isPlaying ? (
+                          <>
+                            <Square size={11} /> 停止
+                          </>
+                        ) : speakLoading ? (
+                          <>
+                            <Volume2 size={12} /> 合成中…
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 size={12} /> 朗读
+                          </>
+                        )}
                       </button>
                     ) : null}
 
@@ -1218,21 +1204,13 @@ export function ChatWorkspace({
         </div>
       ) : null}
 
-      {/* Sleeping inline banner (F7) */}
+      {/* Sleeping inline notice (F7: primary wake action lives in top-left 3D HUD) */}
       {isSleeping ? (
-        <div className="sv2-sleep-banner">
+        <div className="sv2-sleep-banner is-notice">
+          <Moon size={14} className="sv2-sleep-banner-icon" aria-hidden />
           <p>
-            {friend.name} 当地现在正在睡觉。你可以直接留言等 TA 醒来回复，或者现在把 TA 叫醒。
+            {friend.name} 当地正在睡觉，可以直接留言等 TA 醒来回复，或在左侧轻敲叫醒 TA。
           </p>
-          <button
-            type="button"
-            className="sv2-btn sv2-btn-primary sv2-btn-sm"
-            disabled={waking}
-            onClick={() => void handleWake()}
-          >
-            <BellRing size={13} />
-            {waking ? "叫醒中…" : "叫醒 TA"}
-          </button>
         </div>
       ) : null}
 
@@ -1342,7 +1320,7 @@ export function ChatWorkspace({
               <button
                 type="button"
                 className="sv2-send-btn"
-                disabled={sending || !draft.trim()}
+                disabled={!draft.trim()}
                 onClick={() => void sendTextInternal(draft)}
                 aria-label="发送消息"
               >
@@ -1351,11 +1329,6 @@ export function ChatWorkspace({
             </div>
           )}
         </div>
-      </div>
-
-      {/* Desktop Light-Skeuomorphic Smartphone Home Indicator Bar */}
-      <div className="sv2-phone-homebar sv2-desktop-only" aria-hidden="true">
-        <span />
       </div>
 
       {lightboxUrl ? (

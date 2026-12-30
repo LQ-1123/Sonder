@@ -252,6 +252,8 @@ def create_app() -> FastAPI:
     from app.v3.teen_router import router as teen_router  # noqa: PLC0415
     from app.v3.penpal import router as penpal_router  # noqa: PLC0415
     from app.v3.memory_book import router as memory_book_router  # noqa: PLC0415
+    from app.v3.world_weather import router as world_weather_router  # noqa: PLC0415
+    from app.v3.message_buffer import router as message_buffer_router  # noqa: PLC0415
 
     app.include_router(accounts_router)
     app.include_router(ads_router)
@@ -260,6 +262,8 @@ def create_app() -> FastAPI:
     app.include_router(teen_router)
     app.include_router(penpal_router)
     app.include_router(memory_book_router)
+    app.include_router(world_weather_router)
+    app.include_router(message_buffer_router)
     app.include_router(calls_router)
     app.include_router(client_router)
 

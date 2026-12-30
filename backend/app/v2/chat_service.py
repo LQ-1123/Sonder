@@ -2231,6 +2231,182 @@ class ChatService:
     def _reply_language(self, friend: dict) -> str:
         return _language_of(friend)
 
+    async def handle_buffered_reply_stream(
+        self,
+        friend_id: str,
+        buffered_message_ids: list[str],
+        *,
+        mode: str = "normal",
+        client_reply_id: str = "",
+    ):
+        """微信式分段气泡合并流式回复（不重复插入用户消息行）。
+
+        - ``mode="normal"``：一次合并回复固定计 ``total_turns + 1``，并调度记忆提炼；
+        - ``mode="incomplete_timeout"``：针对半句话发表自然困惑，不增轮次且跳过记忆提炼。
+        """
+        from app.v3 import message_buffer, prompt_composer
+        from app.v3.identity import current_user_id
+
+        uid = current_user_id()
+        async with self.foreground_turn(uid, friend_id):
+            self.mark_replying(friend_id)
+            try:
+                friend = await asyncio.to_thread(self.db.get_friend, friend_id, owner_user_id=uid)
+                if friend is None:
+                    raise KeyError(friend_id)
+
+                pending = await asyncio.to_thread(
+                    message_buffer.get_pending_user_messages, self.db, friend_id, buffered_message_ids
+                )
+                if not pending:
+                    raise ValueError("没有待回复消息")
+
+                last_user_msg = pending[-1]
+                last_id = str(last_user_msg["id"])
+
+                # 幂等（严格加锁读取）：若该批气泡末尾已有对应 AI 回复，或命中 client_reply_id，直接返回
+                def _lookup_existing_reply() -> dict[str, Any] | None:
+                    with self.db._lock:  # noqa: SLF001
+                        row = self.db.conn.execute(
+                            "SELECT * FROM messages WHERE friend_id=? AND sender='friend' AND reply_to_message_id=? ORDER BY rowid DESC LIMIT 1",
+                            (friend_id, last_id),
+                        ).fetchone()
+                        if row is None and client_reply_id:
+                            row = self.db.conn.execute(
+                                "SELECT * FROM messages WHERE friend_id=? AND sender='friend' AND client_message_id=? ORDER BY rowid DESC LIMIT 1",
+                                (friend_id, client_reply_id),
+                            ).fetchone()
+                        return self.db._row_to_dict(row, "messages") if row is not None else None  # noqa: SLF001
+
+                reply_dict = await asyncio.to_thread(_lookup_existing_reply)
+                if reply_dict is not None:
+                    yield {
+                        "type": "done",
+                        "user_message": last_user_msg,
+                        "friend_messages": [reply_dict],
+                        "suggestion_pending": False,
+                        "closeness_level": int(friend.get("closeness_level") or 1),
+                        "total_turns": int(friend.get("total_turns") or 0),
+                        "memory_updated": False,
+                        "reply_language": self._reply_language(friend),
+                        "stt": {"backend": "text", "latency_ms": 0.0},
+                        "ad_message": None,
+                    }
+                    return
+
+                bubbles = [str(m.get("transcript") or "").strip() for m in pending if str(m.get("transcript") or "").strip()]
+                combined_text = message_buffer.combine_bubbles(bubbles)
+                is_companion = prompt_composer.is_living_companion(friend)
+                is_timeout = mode == "incomplete_timeout"
+                old_turns = int(friend.get("total_turns") or 0)
+                new_turns = old_turns if is_timeout else (old_turns + 1)
+                level = social.closeness_level(new_turns)
+
+                # 读取历史（排除本批待回复气泡本身，避免重复出现在 messages 列表）
+                pending_id_set = {str(m["id"]) for m in pending}
+                all_recent = await asyncio.to_thread(self.db.recent_messages, friend_id, 24)
+                history = [m for m in all_recent if str(m.get("id") or "") not in pending_id_set]
+
+                extra_directive = ""
+                if is_timeout:
+                    if old_turns <= 5:
+                        extra_directive = (
+                            f"对方刚发出「{combined_text}」后已经安静等了约一分钟没有下文。"
+                            "请保持初见的礼貌分寸感，自然简短地表达一点困惑（例如询问是不是只发了一半、被什么事打断了），不要脑补未说完的话，也不要自来熟。"
+                        )
+                    else:
+                        extra_directive = (
+                            f"对方刚发出「{combined_text}」后一分钟没再发消息。"
+                            "请自然简短地表达困惑并轻轻追问下文，不要替对方脑补。"
+                        )
+
+                review_exprs = [] if is_companion else await asyncio.to_thread(self.db.pick_review_expressions, 2)
+                plan = await asyncio.to_thread(self._turn_plan, friend, combined_text, history=history)
+                sys_prompt = await asyncio.to_thread(
+                    self._system_prompt,
+                    friend,
+                    review_exprs,
+                    user_text=combined_text,
+                    plan=plan,
+                    extra_directive=extra_directive,
+                )
+
+                messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+                for item in history[-10:]:
+                    if item.get("msg_type") == "call_summary":
+                        continue
+                    role = "user" if item.get("sender") == "user" else "assistant"
+                    content = (item.get("transcript") or "").strip()
+                    if content:
+                        messages.append({"role": role, "content": content})
+                messages.append({"role": "user", "content": combined_text})
+
+                raw_reply = ""
+                if getattr(self.engines.llm, "uses_mock", False):
+                    if is_timeout:
+                        raw_reply = f"……嗯？你刚才那句「{combined_text}」好像只发了一半，是被什么事打断了吗？"
+                    else:
+                        raw_reply = self._mock_reply(friend, combined_text, plan=plan)
+                    display_mock, _ = split_emotion(raw_reply)
+                    if display_mock:
+                        yield {"type": "delta", "text": display_mock}
+                else:
+                    stream_filter = EmotionStreamFilter()
+                    chunks: list[str] = []
+                    async for delta in self.engines.llm.stream_chat(messages, temperature=0.85, max_tokens=600):
+                        if not delta:
+                            continue
+                        chunks.append(delta)
+                        visible = stream_filter.feed(delta)
+                        if visible:
+                            yield {"type": "delta", "text": visible}
+                    tail = stream_filter.flush()
+                    if tail:
+                        yield {"type": "delta", "text": tail}
+                    raw_reply = _clean_reply("".join(chunks))
+                    if not raw_reply:
+                        raw_reply = (
+                            f"……嗯？你刚才那句「{combined_text}」好像只发了一半，是被什么事打断了吗？"
+                            if is_timeout
+                            else self._mock_reply(friend, combined_text, plan=plan)
+                        )
+                        d_fb, _ = split_emotion(raw_reply)
+                        if d_fb:
+                            yield {"type": "delta", "text": d_fb}
+
+                display_text, speech_text = split_emotion(raw_reply)
+                friend_msg = await self.store_friend_voice(
+                    friend, display_text, speech_text, reply_to=last_id
+                )
+
+                if not is_timeout:
+                    def _bump_turn() -> None:
+                        with self.db._lock, self.db.conn:  # noqa: SLF001
+                            self.db.conn.execute(
+                                "UPDATE friends SET total_turns=?, closeness_level=? WHERE id=?",
+                                (new_turns, level, friend_id),
+                            )
+                    await asyncio.to_thread(_bump_turn)
+                    await asyncio.to_thread(self._after_reply_hooks, friend, plan, combined_text)
+                    self._schedule_memory(friend_id)
+                    if not is_companion:
+                        self.spawn_bg(self._expression_mastery_worker(combined_text))
+
+                yield {
+                    "type": "done",
+                    "user_message": last_user_msg,
+                    "friend_messages": [friend_msg],
+                    "suggestion_pending": False,
+                    "closeness_level": level,
+                    "total_turns": new_turns,
+                    "memory_updated": False,
+                    "reply_language": self._reply_language(friend),
+                    "stt": {"backend": "text", "latency_ms": 0.0},
+                    "ad_message": None,
+                }
+            finally:
+                self.clear_replying(friend_id)
+
     def _system_prompt(
         self,
         friend: dict,
@@ -2240,6 +2416,7 @@ class ChatService:
         plan: Any = None,
         wake_event_id: str | None = None,
         is_first_wake_reply: bool | None = None,
+        extra_directive: str = "",
     ) -> str:
         """文字/图片回合的 system prompt。
 
@@ -2268,6 +2445,7 @@ class ChatService:
                 memory_context=str(memory_ctx or ""),
                 wake_event_id=wake_event_id,
                 is_first_wake_reply=is_first_wake_reply,
+                extra_directive=extra_directive,
             )
             log.debug("system prompt composed: %s", composed.summary())
             return composed.text
@@ -2278,6 +2456,12 @@ class ChatService:
     def _fallback_system_prompt(self, friend: dict) -> str:
         """composer 完全不可用时的最小 prompt（保持人设与语言，绝不 500）。"""
         name = str(friend.get("name") or "a friend")
+        if str(friend.get("archetype_id") or "").startswith("companion_"):
+            return (
+                f"你是{name}，住在另一间屋子里的普通人。刚才你的手机桌面上莫名多出一个删不掉的 App，"
+                "你正通过它和对方自然聊天。保持普通人视角，不要说自己是 AI 或外国笔友；"
+                "镜像用户本轮使用的语言（中文回中文、英文回英文、混搭自然混搭）。"
+            )
         lang_name = LANGUAGE_NAMES.get(_language_of(friend), "English")
         return (
             f"You are {name}, a fictional AI foreign pen pal, not a real human, chatting on a messaging app. "

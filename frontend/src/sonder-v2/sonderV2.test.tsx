@@ -9,6 +9,7 @@ import { MemoryInspector } from "./MemoryInspector";
 import { PanoramicHud } from "./PanoramicHud";
 import { PenpalDossier } from "./PenpalDossier";
 import { PenpalStudio } from "./PenpalStudio";
+import { PhoneAppShell } from "./PhoneAppShell";
 import { speakMessageOnDemand, streamChatText, wakePenpal } from "./api";
 import { callSession } from "../w4/v3/callSession";
 import {
@@ -89,7 +90,7 @@ describe("Sonder v2 UI views", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders PenpalStudio with permanent AI badge, one-time lock notice, and zero Discover/Contacts chrome", () => {
+  it("renders PenpalStudio as dual-hero 3D onboarding (桑妮薇娅 / 桑尼维亚) with zero legacy form fields", () => {
     const html = renderToStaticMarkup(
       <PenpalStudio
         theme="light"
@@ -98,13 +99,13 @@ describe("Sonder v2 UI views", () => {
         initialOptions={SAMPLE_OPTIONS}
       />,
     );
-    expect(html).toContain("AI 外国笔友");
-    expect(html).toContain("只有一次创建机会");
-    expect(html).toContain("锁定");
-    expect(html).toContain("语言与所在地");
-    expect(html).toContain("笔友昵称");
-    expect(html).toContain("性格特点");
-    expect(html).toContain("职业");
+    expect(html).toContain("桑妮薇娅");
+    expect(html).toContain("桑尼维亚");
+    expect(html).toContain("试听声音");
+    expect(html).not.toContain("AI 外国笔友");
+    expect(html).not.toContain("语言与所在地");
+    expect(html).not.toContain("笔友昵称");
+    expect(html).not.toContain("性格特点");
     expect(html).not.toContain("发现广场");
     expect(html).not.toContain("通讯录");
   });
@@ -208,16 +209,18 @@ describe("Sonder v2 UI views", () => {
         initialProfile={profile}
       />,
     );
-    expect(html).toContain("AI 外国笔友");
-    expect(html).toContain("已锁定 · 不可更换");
-    expect(html).toContain("TA 的今日日程");
-    expect(html).toContain("整理设计图纸");
+    expect(html).not.toContain("AI 外国笔友");
+    expect(html).not.toContain("已锁定 · 不可更换");
+    expect(html).not.toContain("交流语言");
+    expect(html).toContain("名片");
+    expect(html).toContain("北京时间");
+    expect(html).not.toContain("TA 的今日日程");
     expect(html).not.toContain("删除好友");
     expect(html).not.toContain("发现");
     expect(html).not.toContain("重新捏人");
   });
 
-  it("renders ChatWorkspace with AI badge, prominent voice button, click-to-speak, wake button, and preserves text on TTS failure", () => {
+  it("renders ChatWorkspace with AI badge, call CTA, prominent voice button, click-to-speak, sleep notice, and preserves text on TTS failure", () => {
     const messages: ChatMessage[] = [
       {
         id: "sys-1",
@@ -241,10 +244,6 @@ describe("Sonder v2 UI views", () => {
     const html = renderToStaticMarkup(
       <ChatWorkspace
         friend={SAMPLE_FRIEND}
-        theme="light"
-        onToggleTheme={() => undefined}
-        inspectorOpen={true}
-        onToggleInspector={() => undefined}
         onTurnComplete={() => undefined}
         onSaveExpression={async () => undefined}
         initialMessages={messages}
@@ -252,14 +251,17 @@ describe("Sonder v2 UI views", () => {
       />,
     );
     expect(html).toContain("AI");
+    expect(html).toContain("通话");
     expect(html).toContain("说语音");
-    expect(html).toContain("叫醒");
     expect(html).toContain("Bom dia! Como estás hoje?");
     expect(html).toContain("朗读");
     expect(html).toContain("TTS 尚未配置，请稍后重试");
     expect(html).toContain("重试");
-    expect(html).toContain("sv2-phone-statusbar");
-    expect(html).toContain("sv2-phone-island");
+    expect(html).toContain("在左侧轻敲叫醒");
+    expect(html).not.toContain("sv2-phone-statusbar");
+    expect(html).not.toContain("sv2-phone-island");
+    expect(html).not.toContain("切换浅色/深色外观");
+    expect(html).not.toContain("打开笔记本抽屉");
   });
 
   it("renders ExpressionsPanel with saved items, weekly practice summary, and filter tabs", () => {
@@ -318,7 +320,7 @@ describe("Sonder v2 UI views", () => {
     expect(VRM_PRESETS.every((p) => p.url.startsWith("/vrm/") && p.url.endsWith(".vrm"))).toBe(true);
   });
 
-  it("renders PanoramicHud in SSR safely with AI badge, 3D customizer, drawer dock, wake CTA, and ZERO 2D toggle", () => {
+  it("renders PanoramicHud with AI status, wake CTA, 3D customizer, panorama toggle, and NO duplicate sleep label or phone tabs", () => {
     const html = renderToStaticMarkup(
       <PanoramicHud
         friend={SAMPLE_FRIEND}
@@ -326,12 +328,6 @@ describe("Sonder v2 UI views", () => {
         onChangeAppearance={() => undefined}
         sleepState={{ state: "waiting_sleep", next_wake_at: null, wake_until: null }}
         personaProfile={null}
-        memoryCount={4}
-        hasNewMemory={true}
-        expressionCount={2}
-        practiceSummary={null}
-        activeDrawer={null}
-        onOpenDrawer={() => undefined}
         chatHidden={false}
         onToggleChatHidden={() => undefined}
         customizerOpen={false}
@@ -342,14 +338,83 @@ describe("Sonder v2 UI views", () => {
       />,
     );
     expect(html).toContain("Tim");
-    expect(html).toContain("AI");
+    expect(html).not.toContain("sv2-window-ai-pill");
     expect(html).toContain("换装");
+    expect(html).toContain("看全景");
     expect(html).toContain("轻敲叫醒");
-    expect(html).toContain("TA 眼里的你");
-    expect(html).toContain("表达本");
-    expect(html).toContain("笔友档案");
-    expect(html).toContain("有新记忆");
+    expect(html.match(/深夜睡眠中/g)?.length).toBe(1);
+    expect(html).not.toContain("TA 眼里的你");
+    expect(html).not.toContain("表达本");
+    expect(html).not.toContain("笔友档案");
     expect(html).not.toContain("2D 省电");
+
+    const hiddenHtml = renderToStaticMarkup(
+      <PanoramicHud
+        friend={SAMPLE_FRIEND}
+        appearance={defaultAppearanceForFriend(SAMPLE_FRIEND)}
+        onChangeAppearance={() => undefined}
+        sleepState={null}
+        personaProfile={null}
+        chatHidden={true}
+        onToggleChatHidden={() => undefined}
+        customizerOpen={false}
+        onToggleCustomizer={() => undefined}
+        isOrbitOffCenter={false}
+        onResetOrbit={() => undefined}
+      />,
+    );
+    expect(hiddenHtml).toContain("打开手机");
+  });
+
+  it("renders PhoneAppShell with status bar, dynamic island, 2-tab bar (对话/名片), and keeps chatSlot mounted across tabs", () => {
+    const sleepingHtml = renderToStaticMarkup(
+      <PhoneAppShell
+        activeTab="chat"
+        onSelectTab={() => undefined}
+        isTextingActive={false}
+        isSpeaking={false}
+        isSleeping={true}
+        memoryCount={4}
+        hasNewMemory={true}
+        expressionCount={2}
+        chatSlot={<div>CHAT_CONTENT</div>}
+        memoriesSlot={<div>MEMORIES_CONTENT</div>}
+        expressionsSlot={<div>EXPRESSIONS_CONTENT</div>}
+        dossierSlot={<div>DOSSIER_CONTENT</div>}
+      />,
+    );
+    expect(sleepingHtml).toContain("sv2-phone-statusbar");
+    expect(sleepingHtml).toContain("sv2-phone-island");
+    expect(sleepingHtml).toContain("睡眠中");
+    expect(sleepingHtml).toContain("sv2-phone-tabbar");
+    expect(sleepingHtml).toContain("对话");
+    expect(sleepingHtml).toContain("名片");
+    expect(sleepingHtml).not.toContain("印象");
+    expect(sleepingHtml).not.toContain("表达本");
+    expect(sleepingHtml).toContain("sv2-phone-homebar");
+    expect(sleepingHtml).toContain("CHAT_CONTENT");
+    expect(sleepingHtml).not.toContain("MEMORIES_CONTENT");
+
+    const dossierHtml = renderToStaticMarkup(
+      <PhoneAppShell
+        activeTab="dossier"
+        onSelectTab={() => undefined}
+        isTextingActive={true}
+        isSpeaking={false}
+        isSleeping={false}
+        memoryCount={4}
+        hasNewMemory={false}
+        expressionCount={2}
+        chatSlot={<div>CHAT_CONTENT</div>}
+        memoriesSlot={<div>MEMORIES_CONTENT</div>}
+        expressionsSlot={<div>EXPRESSIONS_CONTENT</div>}
+        dossierSlot={<div>DOSSIER_CONTENT</div>}
+      />,
+    );
+    expect(dossierHtml).toContain("正在回复…");
+    expect(dossierHtml).toContain("DOSSIER_CONTENT");
+    expect(dossierHtml).toContain("CHAT_CONTENT");
+    expect(dossierHtml).toContain("sv2-phone-pane-chat is-hidden");
   });
 
   it("renders CallOverlayV2 cleanly in active preview mode without 2D fallback toggle", async () => {

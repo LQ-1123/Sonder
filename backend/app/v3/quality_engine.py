@@ -147,6 +147,8 @@ JSON: {"content":"repaired message itself","proposed_facts":[],"used_fact_ids":[
 
 
 def _language_valid(text: str, language: str) -> bool:
+    if str(language or "").strip().lower() in ("auto", "mirror"):
+        return True
     from app.v2.chat_service import _matches_language
 
     return _matches_language(text, language)

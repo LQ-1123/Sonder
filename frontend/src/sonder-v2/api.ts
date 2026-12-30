@@ -27,8 +27,12 @@ import {
 } from "../w4/v3/clientApi";
 import type { Message as LegacyMessage } from "../w4/model";
 import type {
+  BufferEvalResponse,
+  BufferedReplyMode,
   ChatMessage,
   ExpressionItem,
+  HeroGender,
+  LocalWeatherSnapshot,
   PenpalFriend,
   PenpalLockState,
   PracticeSummary,
@@ -397,6 +401,227 @@ export const expressionApi = {
     await deleteExpressionOnServer(id);
   },
 };
+
+// ---------------------------------------------------------------------------
+// Stage 1: Dual-Hero Quick-Start, Local Weather & WeChat-Style Message Buffer
+// ---------------------------------------------------------------------------
+
+export interface QuickStartHeroResult {
+  created: boolean;
+  idempotent: boolean;
+  locked: boolean;
+  hero: {
+    name: string;
+    gender: HeroGender;
+    vrm_preset: "shino" | "male_casual";
+    archetype_id: string;
+  };
+  penpal: {
+    friend_id: string;
+    persona_id: string;
+    locked_at?: string;
+  } | null;
+}
+
+export async function quickStartHero(
+  gender: HeroGender,
+  requestId?: string,
+): Promise<QuickStartHeroResult> {
+  const res = await fetch("/api/v3/penpal/quick-start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ gender, request_id: requestId ?? "" }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String(err.detail || "开启初见失败，请重试"));
+  }
+  return res.json();
+}
+
+export async function previewHeroVoice(
+  gender: HeroGender,
+): Promise<{ audio_url: string | null; fallback: boolean; sample_text: string }> {
+  try {
+    const res = await fetch("/api/v3/penpal/preview-voice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ gender }),
+    });
+    if (!res.ok) {
+      return { audio_url: null, fallback: true, sample_text: "你好，刚刚这边好像接通了。" };
+    }
+    return res.json();
+  } catch {
+    return { audio_url: null, fallback: true, sample_text: "你好，刚刚这边好像接通了。" };
+  }
+}
+
+export async function resetCompanion(): Promise<{ reset: boolean; had_penpal: boolean }> {
+  const res = await fetch("/api/v3/penpal/reset", { method: "POST" });
+  if (!res.ok) {
+    throw new Error("重置失败，请稍后重试");
+  }
+  return res.json();
+}
+
+function buildFallbackWeather(): LocalWeatherSnapshot {
+  let hhmm = "12:00";
+  let hour = 12;
+  try {
+    const parts = new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date());
+    const h = parts.find((p) => p.type === "hour")?.value ?? "12";
+    const m = parts.find((p) => p.type === "minute")?.value ?? "00";
+    hhmm = `${h}:${m}`;
+    hour = Number(h) || 12;
+  } catch {
+    /* keep default */
+  }
+  const daylight_phase: LocalWeatherSnapshot["daylight_phase"] =
+    hour >= 5 && hour <= 7
+      ? "dawn"
+      : hour >= 8 && hour <= 16
+        ? "day"
+        : hour >= 17 && hour <= 18
+          ? "dusk"
+          : "night";
+  return {
+    condition: "cloudy",
+    label_zh: "多云",
+    temp_c: null,
+    daylight_phase,
+    beijing_time: hhmm,
+    source: "fallback",
+  };
+}
+
+export async function fetchLocalWeather(coords?: {
+  lat: number;
+  lon: number;
+}): Promise<LocalWeatherSnapshot> {
+  try {
+    const qs = coords
+      ? `?lat=${encodeURIComponent(String(coords.lat))}&lon=${encodeURIComponent(String(coords.lon))}`
+      : "";
+    const res = await fetch(`/api/v3/world/local-weather${qs}`);
+    if (!res.ok) return buildFallbackWeather();
+    return (await res.json()) as LocalWeatherSnapshot;
+  } catch {
+    return buildFallbackWeather();
+  }
+}
+
+export async function enqueueChatBubble(
+  friendId: string,
+  text: string,
+  clientMessageId: string,
+): Promise<{ message: ChatMessage; inserted: boolean }> {
+  const res = await fetch(`/api/v3/chat/${encodeURIComponent(friendId)}/enqueue`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, client_message_id: clientMessageId }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String(err.detail || "消息发送失败"));
+  }
+  const data = await res.json();
+  const mappedLegacy = data.message ? mapMessage(data.message, friendId) : null;
+  const mapped = mappedLegacy ? toChatMessage(mappedLegacy) : null;
+  if (!mapped) throw new Error("消息格式异常");
+  return { message: mapped, inserted: Boolean(data.inserted) };
+}
+
+export async function evaluateChatBuffer(
+  friendId: string,
+  messageIds?: string[],
+): Promise<BufferEvalResponse> {
+  const res = await fetch(`/api/v3/chat/${encodeURIComponent(friendId)}/evaluate-buffer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(messageIds ? { message_ids: messageIds } : {}),
+  });
+  if (!res.ok) {
+    return {
+      status: "complete",
+      pending_ids: messageIds ?? [],
+      combined_text: "",
+      wait_seconds: 60,
+      judge: "fallback",
+    };
+  }
+  return res.json();
+}
+
+export async function streamBufferedReply(
+  friendId: string,
+  params: {
+    bufferedMessageIds: string[];
+    mode: BufferedReplyMode;
+    clientReplyId?: string;
+    signal?: AbortSignal;
+  },
+  callbacks: {
+    onDelta?: (delta: string) => void;
+  },
+): Promise<{ messages: ChatMessage[]; totalTurns?: number }> {
+  const res = await fetch(`/api/v3/chat/${encodeURIComponent(friendId)}/reply/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal: params.signal,
+    body: JSON.stringify({
+      buffered_message_ids: params.bufferedMessageIds,
+      mode: params.mode,
+      client_reply_id: params.clientReplyId ?? "",
+    }),
+  });
+  if (!res.ok || !res.body) {
+    throw new Error("回复生成失败，请重试");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let messages: ChatMessage[] = [];
+  let totalTurns: number | undefined;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let ev: Record<string, unknown>;
+      try {
+        ev = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+      if (ev.type === "delta" && typeof ev.text === "string") {
+        callbacks.onDelta?.(ev.text);
+      } else if (ev.type === "error") {
+        throw new Error(String(ev.detail || "回复生成失败"));
+      } else if (ev.type === "done") {
+        const rawFriendMsgs = Array.isArray(ev.friend_messages) ? ev.friend_messages : [];
+        messages = rawFriendMsgs
+          .map((raw) => mapMessage(raw as Record<string, unknown>, friendId))
+          .filter((m): m is LegacyMessage => m !== null)
+          .map(toChatMessage)
+          .filter((m): m is ChatMessage => m !== null);
+        if (typeof ev.total_turns === "number") totalTurns = ev.total_turns;
+      }
+    }
+  }
+  return { messages, totalTurns };
+}
 
 const THEME_SETTINGS_KEY = "se.theme.settings.v2";
 

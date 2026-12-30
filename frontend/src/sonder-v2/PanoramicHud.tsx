@@ -3,27 +3,46 @@
 import React, { useEffect, useState } from "react";
 import {
   BellRing,
-  BookMarked,
-  Brain,
+  Cloud,
+  CloudFog,
+  CloudLightning,
+  CloudRain,
+  CloudSnow,
   Compass,
-  Eye,
   EyeOff,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
-  UserRound,
+  Sun,
 } from "lucide-react";
 
 import type { PersonaProfile } from "../w4/v3/api";
 import {
   formatLocalClock,
+  type LocalWeatherSnapshot,
   type PenpalFriend,
-  type PracticeSummary,
   type SleepState,
-  type WorkbenchTab,
+  type WeatherCondition,
 } from "./types";
 import { resolveDaylightPhase, type VrmAppearanceConfig } from "./vrm/types";
 import { VrmCustomizer } from "./vrm/VrmCustomizerPopover";
+
+function WeatherIcon({ condition }: { condition: WeatherCondition }) {
+  switch (condition) {
+    case "clear":
+      return <Sun size={12} aria-hidden />;
+    case "rain":
+      return <CloudRain size={12} aria-hidden />;
+    case "storm":
+      return <CloudLightning size={12} aria-hidden />;
+    case "snow":
+      return <CloudSnow size={12} aria-hidden />;
+    case "fog":
+      return <CloudFog size={12} aria-hidden />;
+    default:
+      return <Cloud size={12} aria-hidden />;
+  }
+}
 
 interface PanoramicHudProps {
   friend: PenpalFriend;
@@ -31,18 +50,13 @@ interface PanoramicHudProps {
   onChangeAppearance: (next: VrmAppearanceConfig) => void;
   sleepState: SleepState | null;
   personaProfile: PersonaProfile | null;
-  memoryCount: number;
-  hasNewMemory: boolean;
-  expressionCount: number;
-  practiceSummary: PracticeSummary | null;
-  activeDrawer: WorkbenchTab | null;
-  onOpenDrawer: (tab: WorkbenchTab) => void;
   chatHidden: boolean;
   onToggleChatHidden: () => void;
   customizerOpen: boolean;
   onToggleCustomizer: () => void;
   isOrbitOffCenter: boolean;
   onResetOrbit: () => void;
+  weather?: LocalWeatherSnapshot | null;
   onWake?: () => void;
   waking?: boolean;
   pokeCaption?: string;
@@ -57,18 +71,13 @@ export function PanoramicHud({
   onChangeAppearance,
   sleepState,
   personaProfile,
-  memoryCount,
-  hasNewMemory,
-  expressionCount,
-  practiceSummary,
-  activeDrawer,
-  onOpenDrawer,
   chatHidden,
   onToggleChatHidden,
   customizerOpen,
   onToggleCustomizer,
   isOrbitOffCenter,
   onResetOrbit,
+  weather = null,
   onWake,
   waking = false,
   pokeCaption = "",
@@ -77,19 +86,24 @@ export function PanoramicHud({
   onTogglePreviewTexting,
 }: PanoramicHudProps) {
   const [localClock, setLocalClock] = useState(() =>
-    formatLocalClock(friend.timezone, friend.localTime),
+    formatLocalClock("Asia/Shanghai", weather?.beijing_time || friend.localTime),
   );
 
   useEffect(() => {
-    setLocalClock(formatLocalClock(friend.timezone, friend.localTime));
+    setLocalClock(formatLocalClock("Asia/Shanghai", weather?.beijing_time || friend.localTime));
     const timer = window.setInterval(() => {
-      setLocalClock(formatLocalClock(friend.timezone, friend.localTime));
+      setLocalClock(formatLocalClock("Asia/Shanghai", weather?.beijing_time || friend.localTime));
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [friend.timezone, friend.localTime]);
+  }, [weather?.beijing_time, friend.localTime]);
 
   const isSleeping = sleepState?.state === "waiting_sleep";
-  const daylightInfo = resolveDaylightPhase(friend.timezone, isSleeping);
+  const daylightInfo = resolveDaylightPhase("Asia/Shanghai", isSleeping);
+  const clockDaylight = resolveDaylightPhase("Asia/Shanghai", false);
+  const clockPeriodLabel =
+    isSleeping && clockDaylight.hour >= 0 && clockDaylight.hour < 5
+      ? "凌晨"
+      : clockDaylight.label;
 
   const scheduleEntries = personaProfile?.schedule?.entries ?? [];
   const currentSlot =
@@ -108,27 +122,36 @@ export function PanoramicHud({
           ? "犯困中 · 随时可能睡回去"
           : currentSlot?.title || friend.localActivity || daylightInfo.label;
 
+  const statusLineText = pokeCaption || activityText;
+
   return (
-    <div className="sv2-pano-hud" aria-label={`${friend.name} 的 3D 异地空间状态`}>
-      {/* Top-left floating identity & live city clock */}
+    <div className="sv2-pano-hud" aria-label={`${friend.name} 的房间状态`}>
+      {/* Top-left floating identity & live Beijing clock + local weather */}
       <div className="sv2-hud-top">
         <div className="sv2-hud-identity">
           <div className="sv2-window-name-row">
             <span className="sv2-window-name">{friend.name}</span>
-            <span className="sv2-window-ai-pill">AI</span>
-            <span className="sv2-hud-lang-chip">{friend.languageLabel}</span>
           </div>
           <div className="sv2-window-city">
-            {friend.flag} {[friend.city, friend.country].filter(Boolean).join(", ")}
+            {friend.city || "雨声巷 · 暖灯公寓"}
           </div>
           <div className="sv2-hud-clock-line">
             <span className="sv2-window-clock">{localClock || "--:--"}</span>
-            <span className="sv2-window-period">{daylightInfo.label}</span>
+            <span className="sv2-window-period">{clockPeriodLabel}</span>
+            {weather ? (
+              <span className="sv2-hud-weather-chip" title="窗外天气">
+                <WeatherIcon condition={weather.condition} />
+                <span>{weather.label_zh}</span>
+                {weather.temp_c !== null ? <span>{weather.temp_c}°</span> : null}
+              </span>
+            ) : null}
           </div>
-          <div className="sv2-window-activity">
-            <span className={`sv2-dot ${isSleeping ? "is-sleeping" : ""}`} aria-hidden />
-            <span>{pokeCaption || activityText}</span>
-          </div>
+          {statusLineText && statusLineText !== clockPeriodLabel ? (
+            <div className="sv2-window-activity">
+              <span className={`sv2-dot ${isSleeping ? "is-sleeping" : ""}`} aria-hidden />
+              <span>{statusLineText}</span>
+            </div>
+          ) : null}
           {nextSlot && !isSleeping ? (
             <div className="sv2-hud-next-slot">
               <Sparkles size={11} aria-hidden />
@@ -171,7 +194,7 @@ export function PanoramicHud({
         </div>
       ) : null}
 
-      {/* Bottom-left sleek glass dock (Desktop) */}
+      {/* Bottom-left sleek glass dock (Desktop: direct 3D & AI scene actions only) */}
       <div className="sv2-hud-dock sv2-desktop-only" role="toolbar" aria-label="笔友空间工具栏">
         <button
           type="button"
@@ -185,50 +208,13 @@ export function PanoramicHud({
 
         <button
           type="button"
-          className={`sv2-glass-dock-btn ${activeDrawer === "memories" ? "is-active" : ""}`}
-          onClick={() => onOpenDrawer("memories")}
-        >
-          <Brain size={14} />
-          <span>TA 眼里的你</span>
-          {memoryCount > 0 ? <em className="sv2-glass-count">{memoryCount}</em> : null}
-          {hasNewMemory ? (
-            <span className="sv2-new-dot" title="TA 刚刚记住了新细节" aria-label="有新记忆" />
-          ) : null}
-        </button>
-
-        <button
-          type="button"
-          className={`sv2-glass-dock-btn ${activeDrawer === "expressions" ? "is-active" : ""}`}
-          onClick={() => onOpenDrawer("expressions")}
-          title={
-            practiceSummary
-              ? `近 ${practiceSummary.windowDays} 天练习量 ${practiceSummary.practiceUnits}`
-              : undefined
-          }
-        >
-          <BookMarked size={14} />
-          <span>表达本</span>
-          {expressionCount > 0 ? <em className="sv2-glass-count">{expressionCount}</em> : null}
-        </button>
-
-        <button
-          type="button"
-          className={`sv2-glass-dock-btn ${activeDrawer === "dossier" ? "is-active" : ""}`}
-          onClick={() => onOpenDrawer("dossier")}
-        >
-          <UserRound size={14} />
-          <span>笔友档案</span>
-        </button>
-
-        <button
-          type="button"
           className={`sv2-glass-dock-btn ${chatHidden ? "is-active" : ""}`}
           onClick={onToggleChatHidden}
-          aria-label={chatHidden ? "显示对话窗" : "隐藏对话看全景"}
-          title={chatHidden ? "显示对话窗" : "隐藏对话看 3D 全景"}
+          aria-label={chatHidden ? "打开手机" : "隐藏手机看全景"}
+          title={chatHidden ? "打开手机" : "隐藏手机看 3D 全景"}
         >
-          {chatHidden ? <Eye size={14} /> : <EyeOff size={14} />}
-          <span>{chatHidden ? "显示对话" : "看全景"}</span>
+          {chatHidden ? <Smartphone size={14} /> : <EyeOff size={14} />}
+          <span>{chatHidden ? "打开手机" : "看全景"}</span>
         </button>
 
         {showPreviewTexting && onTogglePreviewTexting ? (
