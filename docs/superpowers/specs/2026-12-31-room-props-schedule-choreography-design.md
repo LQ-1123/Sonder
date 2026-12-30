@@ -34,7 +34,7 @@
 - 不引入外部 `.glb` 房间模型或 `.vrma` 关键帧动画管线。
 - 不做“离开房间出门”的室外场景切换（活人日程均围绕书房桌面与休息展开）。
 - 不修改旧版非活人陪伴笔友（legacy penpal）的通用模板标题与既有管理端工坊行为。
-- 不在正常界面暴露“手动切换 AI 动作”的破坏沉浸感控件（仅 `?preview=1` 预览模式提供调试切换条）。
+- 原型验证期在 HUD 底部工具栏直接常驻一组轻量动作快捷触发按钮（`自动` / `电脑` / `画画` / `游戏` / `看书` / `喝茶` / `放空` / `小憩`），方便快速检查全部 3D 动作与对话联动；后续正式版可收敛回 `?preview=1` 调试模式。
 
 ### 反目标（Anti-Goals）
 - 禁止桌椅腿悬空、或相机拖动/缩放穿出房间墙体。
@@ -213,7 +213,11 @@
    - `ChatWorkspace.tsx` 复用每 20s 的 `fetchSleepStatus` 轮询，并额外挂载精确到 `schedule_activity.end_at + 500ms` 的一次性定时器，跨日程块时立即刷新，动作与 HUD 秒级切换。
    - `VrmCanvas.tsx` 接收 `currentActivity`（主活动）与 `forcedMicroAction`（仅预览模式用），并在微动作开始/结束时回调 `onMicroActionChange(action)`；`App.tsx` 更新本地 HUD 微状态并异步 fire-and-forget 上报 `POST /api/v2/friends/{id}/activity-pulse`。
    - `PanoramicHud.tsx` 优先显示实时 `schedule_activity.title`；若正在喝茶/放空则柔和拼接展示（如 `在素描本上画窗外光影 · 刚端起热茶抿了一口`）；消息输入/被戳/叫醒/犯困等即时提示优先级更高；同步更新 `稍后：{next_schedule_activity.title}`。
-   - 仅在 `?preview=1` 模式下，于 HUD 底部工具栏增加紧凑的「动作预览（自动 / 画画 / 用电脑 / 打游戏 / 看书 / 喝茶 / 放空）」切条，便于直观检查全部 3D 动作与道具。
+   - **原型动作快捷触发按钮条**（当前原型阶段直接常驻于 HUD 底部工具栏，不局限于 `?preview=1`）：
+     - 提供 `自动` / `电脑` / `画画` / `游戏` / `看书` / `喝茶` / `放空` / `小憩` 按钮；
+     - 点击主活动按钮（`电脑` / `画画` / `游戏` / `看书` / `小憩`）立即覆盖 3D 姿势与 HUD 文案，并异步调用 `POST /api/v2/friends/{id}/activity-pulse` 写入 `override_activity`（TTL `300s`），方便马上发消息验证“你在干嘛”是否同步；
+     - 点击微动作按钮（`喝茶` / `放空`）立即触发对应短时微动作周期并上报 `micro_action`（TTL `120s`）；
+     - 点击 `自动` 清除覆盖并恢复实时每日日程编排。
 
 ---
 
