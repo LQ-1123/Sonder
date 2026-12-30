@@ -269,4 +269,21 @@ describe("browser authentication handshake", () => {
     expect(controller.getSnapshot()?.phase).toBe("listening");
     await controller.end();
   });
+
+  it("emits fell_asleep end notice when server ends call due to sleepiness", async () => {
+    await setup();
+    const notices: Array<{ reason: string; message: string }> = [];
+    const controller = new CallSessionController();
+    const off = controller.onEndNotice((notice) => notices.push(notice));
+    controller.startPreview({ id: "friend1", name: "Chloe" });
+    controller.handleNativeEvent({
+      detail: {
+        type: "call",
+        event: { type: "ended", reason: "fell_asleep", message: "对方太困，迷迷糊糊睡着挂断了电话" },
+      },
+    } as never);
+    off();
+    expect(notices).toEqual([{ reason: "fell_asleep", message: "对方太困，迷迷糊糊睡着挂断了电话" }]);
+    expect(controller.getSnapshot()).toBeNull();
+  });
 });

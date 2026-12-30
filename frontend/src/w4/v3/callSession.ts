@@ -7,6 +7,11 @@ import { SpeechGate } from "./speechGate";
 import { vrmSpeechBus } from "../../sonder-v2/vrm/audioLipSync";
 
 export type CallPhase = "idle" | "connecting" | "listening" | "responding" | "speaking" | "reconnecting" | "error";
+
+export interface CallEndNotice {
+  reason: string;
+  message: string;
+}
 export interface CallCaption {
   /** 去重键：同一 turn 的同一句只出现一次。 */
   key: string;
@@ -159,6 +164,7 @@ class BrowserAudio {
 export class CallSessionController {
   private snapshot: CallSnapshot | null = null;
   private listeners = new Set<Listener>();
+  private endNoticeListeners = new Set<(notice: CallEndNotice) => void>();
   private socket?: WebSocket;
   private audio?: BrowserAudio;
   private playback?: OrderedPlayback<{ url: string; audioId: string; turnId: string }>;
@@ -183,6 +189,13 @@ export class CallSessionController {
   }
 
   getSnapshot = (): CallSnapshot | null => this.snapshot;
+
+  onEndNotice(listener: (notice: CallEndNotice) => void): () => void {
+    this.endNoticeListeners.add(listener);
+    return () => {
+      this.endNoticeListeners.delete(listener);
+    };
+  }
 
   private update(patch: Partial<CallSnapshot> | null): void {
     if (patch) this.snapshot = this.snapshot ? { ...this.snapshot, ...patch } : patch as CallSnapshot;
@@ -475,7 +488,18 @@ export class CallSessionController {
         this.update({ phase: "error", error: String(event.message ?? "通话出现问题，请重试。") });
         break;
       }
-      case "ended": void this.finish(false); break;
+      case "ended": {
+        const reason = String(event.reason ?? "").trim();
+        if (reason) {
+          const notice: CallEndNotice = {
+            reason,
+            message: String(event.message ?? "").trim(),
+          };
+          for (const listener of this.endNoticeListeners) listener(notice);
+        }
+        void this.finish(false);
+        break;
+      }
     }
   }
 

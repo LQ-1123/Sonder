@@ -133,7 +133,7 @@ async def renew_ticket(call_id: str, request: Request) -> dict:
     return payload(REGISTRY.get_resumable(call_id, user), ticket)
 
 
-async def finish_call(app, call_id: str, user: str, *, erase: bool = False) -> None:
+async def finish_call(app, call_id: str, user: str, *, erase: bool = False, reason: str = "", message: str = "") -> None:
     CALL_SESSIONS.pop(call_id, None)
     call = REGISTRY.owned(call_id, user)
     runtime = RUNTIMES.pop(call_id, None)
@@ -164,8 +164,13 @@ async def finish_call(app, call_id: str, user: str, *, erase: bool = False) -> N
             directory.rmdir()
     if runtime.socket:
         with contextlib.suppress(Exception):
-            await runtime.socket.send_json({"type": "ended", "call_id": call_id,
-                                           "sequence": runtime.sequence + 1, "turn_id": ""})
+            payload_end = {"type": "ended", "call_id": call_id,
+                           "sequence": runtime.sequence + 1, "turn_id": ""}
+            if reason:
+                payload_end["reason"] = reason
+            if message:
+                payload_end["message"] = message
+            await runtime.socket.send_json(payload_end)
             await runtime.socket.close(code=1000)
     if erase:
         runtime.history.clear()
@@ -276,6 +281,7 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
     streamer = None
     stt_task = None
     heartbeat = None
+    sleepy_watcher = None
     finalize_task = None
     final_segments: list[str] = []
     finalized = asyncio.Event()
@@ -334,7 +340,7 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
             return
         if runtime.begin_turn(turn_id, text.strip()):
             from app.v3 import sleep_chat
-            await asyncio.to_thread(sleep_chat.touch,services.db,friend)
+            await asyncio.to_thread(sleep_chat.touch,services.db,friend,count_turn=True)
             from app.v3.automatic_moderation import enqueue
             await asyncio.to_thread(enqueue,services.db,call.user_id,'voice_transcript',f'{call_id}:{turn_id}',text.strip(),
                 context={'messages':runtime.history[-8:]})
@@ -418,6 +424,40 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
                 await candidate.close()
         await emit("ready", language=call.language, streaming_stt=streamer is not None)
         heartbeat = asyncio.create_task(keepalive(), name=f"call-heartbeat:{call_id}")
+
+        from app.v3 import sleep_chat
+        if sleep_chat.enabled():
+            init_sleep = await asyncio.to_thread(sleep_chat.status, services.db, friend)
+            if init_sleep.get("wake_phase") == "fatigued" and init_sleep.get("wake_until"):
+                async def watch_sleepy_silence():
+                    from datetime import datetime
+                    try:
+                        while True:
+                            cur_state = await asyncio.to_thread(sleep_chat.status, services.db, friend)
+                            if len(runtime.seen_turns) > 0:
+                                return
+                            if cur_state.get("state") == "waiting_sleep":
+                                nonlocal ended
+                                ended = True
+                                await finish_call(
+                                    ws.app,
+                                    call_id,
+                                    call.user_id,
+                                    reason="fell_asleep",
+                                    message="对方太困，迷迷糊糊睡着挂断了电话",
+                                )
+                                return
+                            if cur_state.get("wake_phase") != "fatigued" or not cur_state.get("wake_until"):
+                                return
+                            try:
+                                target_ts = datetime.fromisoformat(str(cur_state["wake_until"])).timestamp()
+                            except ValueError:
+                                return
+                            delay = max(0.05, min(60.0, target_ts - time.time() + 0.05))
+                            await asyncio.sleep(delay)
+                    except asyncio.CancelledError:
+                        return
+                sleepy_watcher = asyncio.create_task(watch_sleepy_silence(), name=f"call-sleepy:{call_id}")
         while True:
             message = await ws.receive()
             last_received = time.monotonic()
@@ -499,7 +539,7 @@ async def call_stream(ws: WebSocket, call_id: str) -> None:
         owns_socket = runtime.socket is ws
         if owns_socket:
             runtime.interrupt()
-        for task in (runtime.generation if owns_socket else None, stt_task, heartbeat, finalize_task):
+        for task in (runtime.generation if owns_socket else None, stt_task, heartbeat, sleepy_watcher, finalize_task):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):

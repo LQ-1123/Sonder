@@ -118,6 +118,99 @@ def test_creation_request_id_is_idempotent(client):
     assert a['ticket']!=b['ticket']
 
 
+def test_sleepy_call_hangs_up_when_silent_past_fatigue_window(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.v3 import sleep_chat
+
+    c, f, h, _, _ = client
+    deadline = datetime.now(timezone.utc) + timedelta(milliseconds=150)
+
+    def _status(*_a, **_kw):
+        now = datetime.now(timezone.utc)
+        if now < deadline:
+            return {
+                'state': 'awake',
+                'wake_phase': 'fatigued',
+                'wake_until': deadline.isoformat(),
+                'next_wake_at': (deadline + timedelta(hours=5)).isoformat(),
+            }
+        return {
+            'state': 'waiting_sleep',
+            'wake_phase': 'none',
+            'wake_until': deadline.isoformat(),
+            'next_wake_at': (deadline + timedelta(hours=5)).isoformat(),
+        }
+
+    monkeypatch.setattr(sleep_chat, 'status', _status)
+    session = c.post('/api/v3/calls', headers=h, json={'friend_id': f['id'], 'request_id': 'sleepy-silent'}).json()
+    with c.websocket_connect(session['ws_path']) as ws:
+        ws.send_json({'type': 'auth', 'ticket': session['ticket']})
+        assert ws.receive_json()['type'] == 'ready'
+        ended = ws.receive_json()
+        assert ended['type'] == 'ended'
+        assert ended['reason'] == 'fell_asleep'
+        assert '睡着' in ended['message']
+
+
+def test_sleepy_call_stays_connected_after_user_speaks(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.v3 import sleep_chat
+
+    c, f, h, _, _ = client
+    deadline = datetime.now(timezone.utc) + timedelta(milliseconds=250)
+
+    def _status(*_a, **_kw):
+        now = datetime.now(timezone.utc)
+        if now < deadline:
+            return {
+                'state': 'awake',
+                'wake_phase': 'fatigued',
+                'wake_until': deadline.isoformat(),
+                'next_wake_at': (deadline + timedelta(hours=5)).isoformat(),
+            }
+        return {
+            'state': 'waiting_sleep',
+            'wake_phase': 'none',
+            'wake_until': deadline.isoformat(),
+            'next_wake_at': (deadline + timedelta(hours=5)).isoformat(),
+        }
+
+    monkeypatch.setattr(sleep_chat, 'status', _status)
+    monkeypatch.setattr(sleep_chat, 'touch', lambda *a, **kw: _status())
+    session = c.post('/api/v3/calls', headers=h, json={'friend_id': f['id'], 'request_id': 'sleepy-spoke'}).json()
+    with c.websocket_connect(session['ws_path']) as ws:
+        ws.send_json({'type': 'auth', 'ticket': session['ticket']})
+        assert ws.receive_json()['type'] == 'ready'
+        ws.send_json({'type': 'text', 'text': 'Wait, stay awake!', 'turn_id': 't1'})
+        assert ws.receive_json()['type'] == 'transcript'
+        assert ws.receive_json()['type'] == 'responding'
+        assert ws.receive_json()['type'] == 'audio'
+        assert ws.receive_json()['type'] == 'turn_done'
+        import time as _t
+        _t.sleep(0.35)
+        ws.send_json({'type': 'ping'})
+        assert ws.receive_json()['type'] == 'pong'
+    assert c.delete('/api/v3/calls/' + session['call_id'], headers=h).status_code == 200
+
+
+def test_daytime_call_never_auto_hangs_up_on_silence(client, monkeypatch):
+    from app.v3 import sleep_chat
+
+    c, f, h, _, _ = client
+    monkeypatch.setattr(sleep_chat, 'status', lambda *a, **kw: {
+        'state': 'awake', 'wake_phase': 'none', 'wake_until': None, 'next_wake_at': None
+    })
+    session = c.post('/api/v3/calls', headers=h, json={'friend_id': f['id'], 'request_id': 'daytime-silent'}).json()
+    with c.websocket_connect(session['ws_path']) as ws:
+        ws.send_json({'type': 'auth', 'ticket': session['ticket']})
+        assert ws.receive_json()['type'] == 'ready'
+        import time as _t
+        _t.sleep(0.25)
+        ws.send_json({'type': 'ping'})
+        assert ws.receive_json()['type'] == 'pong'
+    assert c.delete('/api/v3/calls/' + session['call_id'], headers=h).status_code == 200
+
+
 def test_authorized_resume_takes_over_stale_connected_socket(client):
     c,f,h,_,_=client
     session=c.post('/api/v3/calls',headers=h,json={'friend_id':f['id']}).json()
