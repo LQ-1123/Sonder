@@ -1421,13 +1421,32 @@ def _build_wake_event(ctx: _Context) -> PromptModule:
             key="wake_event", layer="C", title="叫醒事件上下文", text="", source="runtime", enabled=False
         )
     stage = "first reply after being woken up" if info["is_first_reply"] else "follow-up reply during the same wake-up window (grogginess gradually easing)"
+    phase_lines: list[str] = []
+    wake_phase = str(info.get("wake_phase") or "none")
+    if wake_phase == "fatigued":
+        phase_lines.append(
+            "Fatigue window: You are still very sleepy and struggling to keep your eyes open; keep replies brief and groggy. "
+            "If the conversation does not pick up quickly, you may fall back asleep soon."
+        )
+    elif wake_phase == "insomnia":
+        ins_time = str(info.get("insomnia_local_time") or info.get("local_time") or "")
+        phase_lines.append(
+            f"Insomnia: After chatting back and forth rapidly (since {ins_time}), you are now wide awake and unable to fall back asleep. "
+            "You may naturally mention that your sleepiness is gone."
+        )
+    if info.get("low_willingness"):
+        phase_lines.append(
+            "Low chat willingness: You have been woken up too many times tonight, so your willingness to keep chatting is noticeably low. "
+            "Give short, reluctant replies, avoid expanding topics or asking follow-up questions, and lightly mention wanting to go back to sleep."
+        )
+    extra_block = ("\n" + "\n".join(phase_lines)) if phase_lines else ""
     text = (
         "[Wake event]\n"
         f"You were asleep and the user just woke you up. Your local time is {info['local_time']} ({info['timezone']}). "
         f"During this sleep period you have been woken {info['current_sleep_count']} time(s); "
         f"recently you have been woken {info['recent_count']} time(s) in total. "
         f"Previous wake-up: {info['previous_wake_local_time']}. "
-        f"Current turn: {stage}.\n"
+        f"Current turn: {stage}.{extra_block}\n"
         "Respond in your own language and character, showing realistic grogginess and grumpy wake-up mood: "
         "the deeper into late night locally and the more times you were woken recently, the more openly "
         "you may complain about being woken up. Then keep chatting naturally. "

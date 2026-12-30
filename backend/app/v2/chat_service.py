@@ -833,7 +833,7 @@ class ChatService:
             if sleep_protocol:
                 from app.v3 import sleep_chat
                 sleep_admitted = sleep_chat.status(self.db,friend)['state']=='awake'
-                if sleep_admitted:await asyncio.to_thread(sleep_chat.touch,self.db,friend)
+                if sleep_admitted:await asyncio.to_thread(sleep_chat.touch,self.db,friend,count_turn=False)
 
             if existing is not None:
                 # A failed reply already has a durable recording/transcript. Retrying
@@ -1604,7 +1604,7 @@ class ChatService:
 
         from app.v3 import sleep_chat
         sleep_admitted=sleep_protocol and sleep_chat.status(self.db,friend)['state']=='awake'
-        if sleep_protocol and sleep_admitted:await asyncio.to_thread(sleep_chat.touch,self.db,friend)
+        if sleep_protocol and sleep_admitted:await asyncio.to_thread(sleep_chat.touch,self.db,friend,count_turn=False)
 
         image_name = await asyncio.to_thread(
             self.media.save_image, image_bytes, content_type, filename
@@ -1613,6 +1613,8 @@ class ChatService:
 
         if sleep_protocol and (not sleep_admitted or sleep_chat.pending(self.db,friend)):
             return await self._sleep_turn(friend,text,msg_type='image',image_path=image_name,client_message_id=client_message_id,admitted=sleep_admitted)
+        if sleep_protocol and sleep_admitted:
+            await asyncio.to_thread(sleep_chat.touch,self.db,friend,count_turn=True)
 
         history = await asyncio.to_thread(self.db.recent_messages, friend_id, 20)
         user_msg = await asyncio.to_thread(
@@ -2017,7 +2019,7 @@ class ChatService:
         friend=await asyncio.to_thread(self.db.get_friend,friend['id'])
         history=await asyncio.to_thread(self.db.recent_messages,friend['id'],20)
         await self._moderate_message(friend,message,history)
-        state=await asyncio.to_thread(sleep_chat.touch,self.db,friend)
+        state=await asyncio.to_thread(sleep_chat.touch,self.db,friend,count_turn=bool(admitted))
         replies=await asyncio.to_thread(sleep_chat.replies_for,self.db,friend,message['id'])
         if admitted or state['state']=='awake':
             await sleep_chat.drain(self,friend,admitted=admitted)

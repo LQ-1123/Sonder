@@ -277,3 +277,146 @@ def test_legacy_sleep_chat_wakes_migration_fallback(tmp_path, monkeypatch):
         assert expired["wake_phase"] == "none"
     finally:
         db.close()
+
+
+def test_wake_prompt_variants_for_fatigued_insomnia_and_low_willingness(tmp_path, monkeypatch):
+    from app.v3 import prompt_composer
+
+    db = _make_db(tmp_path, monkeypatch)
+    try:
+        t0 = datetime(2026, 12, 29, 16, 30, tzinfo=timezone.utc)
+        uid = "u_prompt_vars"
+        friend, _ = _create_penpal_friend(db, uid, t0)
+
+        w1 = sleep_chat.record_wake_event(db, friend, user_id=uid, request_id="pv-1", now=t0)
+        real_status = sleep_chat.status
+        t_eval = t0 + timedelta(seconds=10)
+        monkeypatch.setattr(sleep_chat, "status", lambda d, f, now=None: real_status(d, f, now=t_eval))
+
+        # 1. Fatigued state (text & call)
+        for mode in ("text", "call"):
+            p = prompt_composer.compose_prompt(
+                db, friend, user_text="hey", mode=mode, wake_event_id=w1["event"]["id"], is_first_wake_reply=True
+            )
+            assert "[Wake event]" in p.text
+            assert "very sleepy" in p.text.lower() or "fall back asleep" in p.text.lower()
+            assert "Never insult, attack, or guilt-trip" in p.text
+
+        # 2. Low willingness (> 2 wakes) while fatigued
+        t2 = t0 + timedelta(seconds=65)
+        sleep_chat.record_wake_event(db, friend, user_id=uid, request_id="pv-2", now=t2)
+        t3 = t2 + timedelta(seconds=65)
+        w3 = sleep_chat.record_wake_event(db, friend, user_id=uid, request_id="pv-3", now=t3)
+        t_eval = t3 + timedelta(seconds=10)
+
+        for mode in ("text", "call"):
+            p_low = prompt_composer.compose_prompt(
+                db, friend, user_text="you up?", mode=mode, wake_event_id=w3["event"]["id"], is_first_wake_reply=False
+            )
+            assert "low" in p_low.text.lower() and "willingness" in p_low.text.lower()
+            assert "Never insult, attack, or guilt-trip" in p_low.text
+
+        # 3. Insomnia after 5 turns within 60s
+        for i in range(5):
+            sleep_chat.touch(db, friend, now=t3 + timedelta(seconds=5 * (i + 1)), count_turn=True)
+        t_eval = t3 + timedelta(seconds=30)
+        ins_local = db.conn.execute(
+            "SELECT local_time FROM sleep_insomnia_events WHERE friend_id=?", (friend["id"],)
+        ).fetchone()[0]
+
+        for mode in ("text", "call"):
+            p_ins = prompt_composer.compose_prompt(
+                db, friend, user_text="still there?", mode=mode, wake_event_id=w3["event"]["id"], is_first_wake_reply=False
+            )
+            assert "wide awake" in p_ins.text.lower()
+            assert "can't fall back asleep" in p_ins.text.lower() or "unable to fall back asleep" in p_ins.text.lower()
+            assert ins_local in p_ins.text
+            assert "Never insult, attack, or guilt-trip" in p_ins.text
+    finally:
+        db.close()
+
+
+def test_single_turn_counting_for_voice_image_and_pending_queue(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.v2.audio_store import AudioStore
+    from app.v2.chat_service import ChatService
+    from app.v2.media_store import MediaStore
+    from app.v2.memory import MemoryManager
+    from app.v2.spawner import PersonaSpawner
+
+    db = _make_db(tmp_path, monkeypatch)
+    try:
+        t0 = datetime(2026, 12, 29, 16, 30, tzinfo=timezone.utc)
+        uid = "u_single_count"
+        friend, _ = _create_penpal_friend(db, uid, t0)
+
+        class _FakeLLM:
+            uses_mock = False
+            async def complete(self, *_a, **_kw):
+                return "ok"
+            async def stream_chat(self, *_a, **_kw):
+                yield "ok"
+
+        audio = AudioStore(str(tmp_path / "audio"))
+        media = MediaStore(str(tmp_path / "media"))
+        fake_llm = _FakeLLM()
+        engines = SimpleNamespace(llm=fake_llm, tts=None, stt=None, settings=SimpleNamespace(data_path=str(tmp_path)))
+        class _NoVoice:
+            async def synth_to_wav(self, *args, **kwargs):
+                return None
+
+        chat = ChatService(engines, db, MemoryManager(db, fake_llm), _NoVoice(), PersonaSpawner(db, fake_llm), audio, media, memory_idle_s=0)
+
+        real_touch = sleep_chat.touch
+        touch_calls: list[bool] = []
+        monkeypatch.setattr(sleep_chat, "touch", lambda d, f, now=None, count_turn=True: (touch_calls.append(count_turn), real_touch(d, f, now=t0 + timedelta(seconds=10), count_turn=count_turn))[1])
+        real_status = sleep_chat.status
+        monkeypatch.setattr(sleep_chat, "status", lambda d, f, now=None: real_status(d, f, now=now or (t0 + timedelta(seconds=10))))
+        monkeypatch.setattr(audio, "decode_upload", lambda *_a, **_kw: {"pcm16": b"pcm", "duration_ms": 200, "audio_filename": "v.wav"})
+        monkeypatch.setattr(media, "save_image", lambda *_a, **_kw: "i.jpg")
+
+        async def _fake_transcribe(*_a, **_kw):
+            return "hello voice", {"backend": "fake"}
+
+        async def _fake_reply(*_a, **_kw):
+            return "hi there"
+
+        monkeypatch.setattr(chat, "_transcribe", _fake_transcribe)
+        monkeypatch.setattr(chat, "_llm_reply", _fake_reply)
+        monkeypatch.setattr(chat, "_llm_reply_with_image", _fake_reply)
+        monkeypatch.setattr(chat, "_moderate_message", lambda *_a, **_kw: asyncio.sleep(0))
+
+        async def _run():
+            token = set_current_user(uid)
+            try:
+                w = sleep_chat.record_wake_event(db, friend, user_id=uid, request_id="sc-1", now=t0)
+
+                # 0. Wake initial grumpy reply does NOT count as a user turn
+                touch_calls.clear()
+                await chat.generate_wake_reply(friend, wake_event=w["event"])
+                assert touch_calls.count(True) == 0
+
+                # 1. One voice turn -> exactly 1 counted touch
+                touch_calls.clear()
+                await chat.handle_voice(friend["id"], b"bytes", "v.wav", client_message_id="sc-voice-1", sleep_protocol=True)
+                assert touch_calls.count(True) == 1
+
+                # 2. One image turn (no pending queue) -> exactly 1 counted touch
+                touch_calls.clear()
+                await chat.handle_image(friend["id"], b"img", "i.jpg", "image/jpeg", "pic", client_message_id="sc-img-1", sleep_protocol=True)
+                assert touch_calls.count(True) == 1
+
+                # 3. One image turn while pending queue exists -> routed to _sleep_turn, still exactly 1 counted touch
+                sleep_chat.record(db, friend, "queued note", client_message_id="sc-queued-1")
+                touch_calls.clear()
+                await chat.handle_image(friend["id"], b"img", "i2.jpg", "image/jpeg", "pic2", client_message_id="sc-img-2", sleep_protocol=True)
+                assert touch_calls.count(True) == 1
+            finally:
+                reset_current_user(token)
+                await chat.aclose()
+
+        asyncio.run(_run())
+        assert sleep_chat.status(db, friend, now=t0 + timedelta(seconds=15))["wake_turns"] == 3
+    finally:
+        db.close()
