@@ -1213,7 +1213,7 @@ export function VrmCanvas({
           minHandY: number;
           minHandZ: number;
           headClearance?: number;
-          wristMode: "palm_down" | "chin_cup" | "wave_front";
+          wristMode: "palm_down" | "chin_cup" | "wave_front" | "stretch_open" | "yawn_cover";
           curlForWrist: number;
         }): ArmPoseAngles => {
           const {
@@ -1383,6 +1383,25 @@ export function VrmCanvas({
                 if (tipW.distanceTo(headWorld) < 0.075) pen += 6.0;
                 if (tipW.y < curW.y + 0.02) pen += 2.5;
                 return tipW.distanceTo(targetTip) * 2.2 + pen;
+              }
+              if (wristMode === "yawn_cover") {
+                const targetTip = new THREE.Vector3(
+                  headWorld.x - 0.04,
+                  headWorld.y - 0.032,
+                  headWorld.z + 0.105,
+                );
+                if (tipW.distanceTo(headWorld) < 0.088) pen += 6.0;
+                if (tipW.y < curW.y + 0.015) pen += 2.0;
+                return tipW.distanceTo(targetTip) * 2.4 + pen;
+              }
+              if (wristMode === "stretch_open") {
+                // Fingers reaching upward & slightly outward, open palm facing forward
+                if (tipW.y < curW.y + 0.05) pen += 3.5;
+                return (
+                  Math.abs(tipW.z - curW.z) * 1.4 -
+                  (tipW.y - curW.y) * 2.2 +
+                  pen
+                );
               }
               // wave_front: fingers point UP (+Y), palm faces camera (+Z)
               if (tipW.y < curW.y + 0.07) pen += 4.0;
@@ -1624,12 +1643,102 @@ export function VrmCanvas({
           curlForWrist: 0.12,
         });
 
+        const rightWakeStretch = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          targetHandPos: new THREE.Vector3(
+            headWorld.x - 0.26,
+            headWorld.y + 0.16,
+            headWorld.z + 0.04,
+          ),
+          minElbowY: dY + 0.08,
+          minHandY: headWorld.y - 0.02,
+          minHandZ: chestWorld.z + 0.02,
+          headClearance: 0.16,
+          wristMode: "stretch_open",
+          curlForWrist: 0.14,
+        });
+        const leftWakeStretch = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          targetHandPos: new THREE.Vector3(
+            headWorld.x + 0.26,
+            headWorld.y + 0.16,
+            headWorld.z + 0.04,
+          ),
+          minElbowY: dY + 0.08,
+          minHandY: headWorld.y - 0.02,
+          minHandZ: chestWorld.z + 0.02,
+          headClearance: 0.16,
+          wristMode: "stretch_open",
+          curlForWrist: 0.14,
+        });
+        const rightYawnCover = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          targetHandPos: new THREE.Vector3(
+            headWorld.x - 0.055,
+            headWorld.y - 0.045,
+            headWorld.z + 0.105,
+          ),
+          minElbowY: dY + 0.028,
+          minHandY: dY + 0.12,
+          minHandZ: headWorld.z + 0.05,
+          headClearance: 0.095,
+          wristMode: "yawn_cover",
+          curlForWrist: 0.42,
+        });
+
         const rightPostures: Record<SeatedPostureId, ArmPoseAngles> = {
           desk_relaxed: rightDeskRelaxed,
           chin_rest: rightChinRest,
           lean_back: rightLeanBack,
           desk_nap: rightDeskNap,
           wave_hi: rightWaveHi,
+          wake_stretch: rightWakeStretch,
+          yawn_cover: rightYawnCover,
         };
         const leftPostures: Record<SeatedPostureId, ArmPoseAngles> = {
           desk_relaxed: leftDeskRelaxed,
@@ -1637,6 +1746,8 @@ export function VrmCanvas({
           lean_back: leftLeanBack,
           desk_nap: leftDeskNap,
           wave_hi: leftDeskRelaxed,
+          wake_stretch: leftWakeStretch,
+          yawn_cover: leftDeskRelaxed,
         };
 
         // Restore initial casual desk_relaxed pose after calibration
@@ -1932,62 +2043,27 @@ export function VrmCanvas({
         const blendArmPose = (
           map: Record<SeatedPostureId, ArmPoseAngles>,
           w: Record<SeatedPostureId, number>,
-        ): ArmPoseAngles => ({
-          uX:
-            map.desk_relaxed.uX * w.desk_relaxed +
-            map.chin_rest.uX * w.chin_rest +
-            map.lean_back.uX * w.lean_back +
-            map.desk_nap.uX * w.desk_nap +
-            map.wave_hi.uX * w.wave_hi,
-          uY:
-            map.desk_relaxed.uY * w.desk_relaxed +
-            map.chin_rest.uY * w.chin_rest +
-            map.lean_back.uY * w.lean_back +
-            map.desk_nap.uY * w.desk_nap +
-            map.wave_hi.uY * w.wave_hi,
-          uZ:
-            map.desk_relaxed.uZ * w.desk_relaxed +
-            map.chin_rest.uZ * w.chin_rest +
-            map.lean_back.uZ * w.lean_back +
-            map.desk_nap.uZ * w.desk_nap +
-            map.wave_hi.uZ * w.wave_hi,
-          lX:
-            map.desk_relaxed.lX * w.desk_relaxed +
-            map.chin_rest.lX * w.chin_rest +
-            map.lean_back.lX * w.lean_back +
-            map.desk_nap.lX * w.desk_nap +
-            map.wave_hi.lX * w.wave_hi,
-          lY:
-            map.desk_relaxed.lY * w.desk_relaxed +
-            map.chin_rest.lY * w.chin_rest +
-            map.lean_back.lY * w.lean_back +
-            map.desk_nap.lY * w.desk_nap +
-            map.wave_hi.lY * w.wave_hi,
-          lZ:
-            map.desk_relaxed.lZ * w.desk_relaxed +
-            map.chin_rest.lZ * w.chin_rest +
-            map.lean_back.lZ * w.lean_back +
-            map.desk_nap.lZ * w.desk_nap +
-            map.wave_hi.lZ * w.wave_hi,
-          hX:
-            map.desk_relaxed.hX * w.desk_relaxed +
-            map.chin_rest.hX * w.chin_rest +
-            map.lean_back.hX * w.lean_back +
-            map.desk_nap.hX * w.desk_nap +
-            map.wave_hi.hX * w.wave_hi,
-          hY:
-            map.desk_relaxed.hY * w.desk_relaxed +
-            map.chin_rest.hY * w.chin_rest +
-            map.lean_back.hY * w.lean_back +
-            map.desk_nap.hY * w.desk_nap +
-            map.wave_hi.hY * w.wave_hi,
-          hZ:
-            map.desk_relaxed.hZ * w.desk_relaxed +
-            map.chin_rest.hZ * w.chin_rest +
-            map.lean_back.hZ * w.lean_back +
-            map.desk_nap.hZ * w.desk_nap +
-            map.wave_hi.hZ * w.wave_hi,
-        });
+        ): ArmPoseAngles => {
+          const sum = (key: keyof ArmPoseAngles) =>
+            map.desk_relaxed[key] * w.desk_relaxed +
+            map.chin_rest[key] * w.chin_rest +
+            map.lean_back[key] * w.lean_back +
+            map.desk_nap[key] * w.desk_nap +
+            map.wave_hi[key] * w.wave_hi +
+            map.wake_stretch[key] * w.wake_stretch +
+            map.yawn_cover[key] * w.yawn_cover;
+          return {
+            uX: sum("uX"),
+            uY: sum("uY"),
+            uZ: sum("uZ"),
+            lX: sum("lX"),
+            lY: sum("lY"),
+            lZ: sum("lZ"),
+            hX: sum("hX"),
+            hY: sum("hY"),
+            hZ: sum("hZ"),
+          };
+        };
 
         let lastTime = performance.now();
         let elapsed = 0;
@@ -2024,6 +2100,7 @@ export function VrmCanvas({
           const sleeping = curMood === "sleeping";
           const texting = curMood === "texting";
           const woken = curMood === "woken";
+          const drowsy = curMood === "drowsy";
           const poked = curMood === "poked" || pokeImpulseRef.current > 0.05;
           if (pokeImpulseRef.current > 0) {
             pokeImpulseRef.current = Math.max(0, pokeImpulseRef.current - dt);
@@ -2032,8 +2109,8 @@ export function VrmCanvas({
           const speech = vrmSpeechBus.sampleSpeech(elapsed);
           const speaking = curMood === "speaking" || speech.level > 0.04;
 
-          // Smoothly lift smartphone off walnut desk while texting or woken at night
-          const wantPhone = (texting || woken) && stageModeRef.current !== "call";
+          // Smoothly lift smartphone off walnut desk while texting (woken plays wake_stretch instead!)
+          const wantPhone = texting && stageModeRef.current !== "call";
           phoneBlend = damp(phoneBlend, wantPhone ? 1 : 0, 5.2, dt);
 
           // Step living seated choreographer (relaxed posture cycling, glances, stretches, waves!)
@@ -2148,13 +2225,17 @@ export function VrmCanvas({
             choreo.weights.chin_rest * 0.3 +
             choreo.weights.lean_back * 0.28 +
             choreo.weights.desk_nap * 0.45 +
-            choreo.weights.wave_hi * 0.3;
+            choreo.weights.wave_hi * 0.3 +
+            choreo.weights.wake_stretch * 0.14 +
+            choreo.weights.yawn_cover * 0.3;
           const baseCurlR =
             choreo.weights.desk_relaxed * 0.32 +
             choreo.weights.chin_rest * 0.62 +
             choreo.weights.lean_back * 0.28 +
             choreo.weights.desk_nap * 0.45 +
-            choreo.weights.wave_hi * 0.1;
+            choreo.weights.wave_hi * 0.1 +
+            choreo.weights.wake_stretch * 0.14 +
+            choreo.weights.yawn_cover * 0.42;
 
           const fingerCurlL = lerpNum(baseCurlL + choreo.fingerTapL, 1.0, phoneBlend);
           const fingerCurlR = lerpNum(baseCurlR + choreo.fingerTapR, 1.0, phoneBlend);
@@ -2255,7 +2336,12 @@ export function VrmCanvas({
                 blinkVal = Math.sin(blinkProgress * Math.PI);
               }
             }
-            blinkVal = Math.max(blinkVal, choreo.stretchBlink);
+            blinkVal = Math.max(
+              blinkVal,
+              choreo.stretchBlink,
+              choreo.drowsyBlink,
+              choreo.yawnBlink,
+            );
           }
           setExpr("blink", blinkVal);
 
@@ -2267,15 +2353,15 @@ export function VrmCanvas({
                 ? 0.15
                 : speaking
                   ? 0.18
-                  : !sleeping && !woken
+                  : !sleeping && !woken && !drowsy
                     ? 0.1
                     : 0;
-          const tHappy = Math.min(0.85, baseHappy + choreo.smileBoost);
-          const tAngry = woken ? 0.46 : 0;
-          const tSad = woken ? 0.24 : 0;
+          const tHappy = Math.min(0.85, baseHappy + (drowsy ? 0 : choreo.smileBoost));
+          const tAngry = woken ? 0.36 : 0;
+          const tSad = woken ? 0.18 : drowsy ? 0.12 : 0;
           const tRelaxed = Math.min(
             0.55,
-            (sleeping ? 0.34 : texting ? 0.14 : 0.06) + choreo.relaxedBoost,
+            (sleeping ? 0.34 : drowsy ? 0.28 : texting ? 0.14 : 0.06) + choreo.relaxedBoost,
           );
 
           curExpr.happy = damp(curExpr.happy, tHappy, 7, dt);
@@ -2283,8 +2369,18 @@ export function VrmCanvas({
           curExpr.sad = damp(curExpr.sad, tSad, 7, dt);
           curExpr.relaxed = damp(curExpr.relaxed, tRelaxed, 5, dt);
 
-          curExpr.aa = damp(curExpr.aa, speaking ? speech.aa : 0, 18, dt);
-          curExpr.oh = damp(curExpr.oh, speaking ? speech.oh : 0, 16, dt);
+          curExpr.aa = damp(
+            curExpr.aa,
+            Math.max(speaking ? speech.aa : 0, choreo.yawnAa),
+            18,
+            dt,
+          );
+          curExpr.oh = damp(
+            curExpr.oh,
+            Math.max(speaking ? speech.oh : 0, choreo.yawnOh),
+            16,
+            dt,
+          );
           curExpr.ou = damp(curExpr.ou, speaking ? speech.ou : 0, 16, dt);
           curExpr.ih = damp(curExpr.ih, speaking ? speech.ih : 0, 18, dt);
           curExpr.ee = damp(curExpr.ee, speaking ? speech.ee : 0, 18, dt);

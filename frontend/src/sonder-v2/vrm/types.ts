@@ -7,6 +7,7 @@ export type VrmMoodState =
   | "speaking"
   | "sleeping"
   | "woken"
+  | "drowsy"
   | "poked";
 export type DaylightPhase = "dawn" | "day" | "dusk" | "night";
 export type VrmStageMode = "desk" | "panorama" | "call" | "studio";

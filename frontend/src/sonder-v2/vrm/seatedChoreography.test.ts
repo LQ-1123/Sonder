@@ -109,9 +109,67 @@ describe("seatedChoreography", () => {
     expect(maxTiltRoll).toBeGreaterThan(0.08);
   });
 
+  it("plays wake_stretch with chest arch and squinted blink when mood is woken", () => {
+    const choreo = createSeatedChoreographer(33);
+    const frames = runSeconds(choreo, 3.6, { mood: "woken" }, 0);
+
+    const maxStretchWeight = Math.max(...frames.map((f) => f.weights.wake_stretch));
+    const minChestPitch = Math.min(...frames.map((f) => f.chestPitch));
+    const minSpinePitch = Math.min(...frames.map((f) => f.spinePitch));
+    const maxStretchBlink = Math.max(...frames.map((f) => f.stretchBlink));
+    const maxYawnOh = Math.max(...frames.map((f) => f.yawnOh));
+
+    expect(maxStretchWeight).toBeGreaterThan(0.7);
+    expect(minChestPitch).toBeLessThan(0);
+    expect(minSpinePitch).toBeLessThan(0);
+    expect(maxStretchBlink).toBeGreaterThan(0.5);
+    expect(maxYawnOh).toBeGreaterThan(0.1);
+  });
+
+  it("plays yawning mouth/blink/yawn_cover and head nod-off droop + snap-back when mood is drowsy", () => {
+    const choreo = createSeatedChoreographer(77);
+    const frames = runSeconds(choreo, 20, { mood: "drowsy" }, 0);
+
+    expect(Math.max(...frames.map((f) => f.yawnAa))).toBeGreaterThan(0.7);
+    expect(Math.max(...frames.map((f) => f.yawnOh))).toBeGreaterThan(0.4);
+    expect(Math.max(...frames.map((f) => f.yawnBlink))).toBeGreaterThan(0.7);
+    expect(Math.max(...frames.map((f) => f.weights.yawn_cover))).toBeGreaterThan(0.7);
+    expect(Math.max(...frames.map((f) => f.drowsyBlink))).toBeGreaterThan(0.6);
+
+    // Verify nod-off droop (> 0.18) followed by a snap-back (< 0.08)
+    let sawPeak = false;
+    let sawSnapBack = false;
+    for (const f of frames) {
+      if (f.headPitch > 0.18) sawPeak = true;
+      else if (sawPeak && f.headPitch < 0.08) {
+        sawSnapBack = true;
+        break;
+      }
+    }
+    expect(sawPeak).toBe(true);
+    expect(sawSnapBack).toBe(true);
+  });
+
+  it("returns smoothly to normal idle cycle with zero yawn/drowsy bleed when leaving drowsy", () => {
+    const choreo = createSeatedChoreographer(123);
+    runSeconds(choreo, 10, { mood: "drowsy" }, 0);
+    const recovered = runSeconds(choreo, 4, { mood: "idle" }, 10);
+    const last = recovered[recovered.length - 1];
+
+    expect(last.yawnAa).toBeLessThan(0.05);
+    expect(last.yawnOh).toBeLessThan(0.05);
+    expect(last.yawnBlink).toBeLessThan(0.05);
+    expect(last.drowsyBlink).toBeLessThan(0.05);
+    expect(last.weights.yawn_cover).toBeLessThan(0.05);
+  });
+
   it("keeps all output angles finite and safely bounded across 120 seconds", () => {
     const choreo = createSeatedChoreographer(555);
-    const frames = runSeconds(choreo, 120);
+    const frames = [
+      ...runSeconds(choreo, 40, { mood: "idle" }, 0),
+      ...runSeconds(choreo, 20, { mood: "woken" }, 40),
+      ...runSeconds(choreo, 60, { mood: "drowsy" }, 60),
+    ];
 
     for (const f of frames) {
       const vals = [
@@ -128,11 +186,19 @@ describe("seatedChoreography", () => {
         f.fingerTapL,
         f.fingerTapR,
         f.stretchBlink,
+        f.yawnAa,
+        f.yawnOh,
+        f.yawnBlink,
+        f.drowsyBlink,
         f.smileBoost,
         f.relaxedBoost,
       ];
       for (const v of vals) {
         expect(Number.isFinite(v)).toBe(true);
+      }
+      for (const b of [f.yawnAa, f.yawnOh, f.yawnBlink, f.drowsyBlink]) {
+        expect(b).toBeGreaterThanOrEqual(0);
+        expect(b).toBeLessThanOrEqual(1);
       }
       expect(Math.abs(f.spinePitch)).toBeLessThanOrEqual(0.25);
       expect(Math.abs(f.headYaw)).toBeLessThanOrEqual(0.5);
