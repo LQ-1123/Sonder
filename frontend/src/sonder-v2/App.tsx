@@ -37,6 +37,7 @@ import { loadAppearance, saveAppearance } from "./vrm/storage";
 import {
   defaultAppearanceForFriend,
   resolveDaylightPhase,
+  resolveVrmMood,
   type VrmAppearanceConfig,
   type VrmMoodState,
   type VrmStageMode,
@@ -78,6 +79,7 @@ function SonderV2Shell() {
   const [glanceSmileUntil, setGlanceSmileUntil] = useState(0);
   const [pokeCaption, setPokeCaption] = useState("");
   const [wakeSignal, setWakeSignal] = useState(0);
+  const [sleepRefreshSignal, setSleepRefreshSignal] = useState(0);
 
   const isPreviewMode =
     typeof window !== "undefined" &&
@@ -110,7 +112,18 @@ function SonderV2Shell() {
   useEffect(() => {
     installAudioBus();
     applyThemePreference(readStoredThemeMode(), false);
+    const offEndNotice = callSession.onEndNotice((notice) => {
+      if (notice.reason === "fell_asleep") {
+        setPokeCaption(notice.message || "对方太困睡着挂断了");
+        setSleepRefreshSignal((n) => n + 1);
+        if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current);
+        pokeTimerRef.current = window.setTimeout(() => {
+          setPokeCaption("");
+        }, 4200);
+      }
+    });
     return () => {
+      offEndNotice();
       if (memoryTimerRef.current) window.clearTimeout(memoryTimerRef.current);
       if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current);
       if (wokenTimerRef.current) window.clearTimeout(wokenTimerRef.current);
@@ -222,29 +235,33 @@ function SonderV2Shell() {
   }, [handleChangeTheme]);
 
   const handleTurnComplete = useCallback(() => {
-    // Penpal finishes texting, glances back up with a brief warm smile, then puts phone down
-    const until = Date.now() + 2400;
-    setGlanceSmileUntil(until);
-    if (glanceTimerRef.current) window.clearTimeout(glanceTimerRef.current);
-    glanceTimerRef.current = window.setTimeout(() => {
-      setGlanceSmileUntil(0);
-    }, 2400);
+    // Skip cheerful glance smile while fatigued or low willingness so drowsiness stays natural
+    const stayDrowsy =
+      sleepState?.wake_phase === "fatigued" || Boolean(sleepState?.low_willingness);
+    if (!stayDrowsy) {
+      const until = Date.now() + 2400;
+      setGlanceSmileUntil(until);
+      if (glanceTimerRef.current) window.clearTimeout(glanceTimerRef.current);
+      glanceTimerRef.current = window.setTimeout(() => {
+        setGlanceSmileUntil(0);
+      }, 2400);
+    }
 
     if (memoryTimerRef.current) window.clearTimeout(memoryTimerRef.current);
     memoryTimerRef.current = window.setTimeout(() => {
       setMemoryRefreshTick((n) => n + 1);
     }, 4500);
-  }, []);
+  }, [sleepState?.wake_phase, sleepState?.low_willingness]);
 
   const handleWoken = useCallback(() => {
-    const until = Date.now() + 7500;
+    const until = Date.now() + 3600;
     setWokenUntil(until);
-    setPokeCaption("刚被吵醒，还有点起床气…");
+    setPokeCaption("刚被吵醒，正伸着懒腰…");
     if (wokenTimerRef.current) window.clearTimeout(wokenTimerRef.current);
     wokenTimerRef.current = window.setTimeout(() => {
       setWokenUntil(0);
       setPokeCaption("");
-    }, 7500);
+    }, 3600);
   }, []);
 
   const handlePoke = useCallback(() => {
@@ -300,22 +317,21 @@ function SonderV2Shell() {
   );
   const callThinking = Boolean(isCallFullScreen && call?.phase === "responding");
 
-  const vrmMood: VrmMoodState =
-    speaking || callSpeaking
-      ? "speaking"
-      : wokenUntil > nowTs
-        ? "woken"
-        : texting || previewTexting || callThinking
-          ? "texting"
-          : isSleeping && !isCallFullScreen
-            ? pokedUntil > nowTs
-              ? "poked"
-              : "sleeping"
-            : pokedUntil > nowTs || glanceSmileUntil > nowTs
-              ? "poked"
-              : thinking
-                ? "thinking"
-                : "idle";
+  const vrmMood: VrmMoodState = resolveVrmMood({
+    speaking,
+    callSpeaking,
+    isWoken: wokenUntil > nowTs,
+    texting,
+    previewTexting,
+    callThinking,
+    isSleeping,
+    isCallFullScreen,
+    isPoked: pokedUntil > nowTs,
+    isGlanceSmile: glanceSmileUntil > nowTs,
+    thinking,
+    wakePhase: sleepState?.wake_phase,
+    lowWillingness: sleepState?.low_willingness,
+  });
 
   const stageMode: VrmStageMode = isCallFullScreen
     ? "call"
@@ -448,6 +464,7 @@ function SonderV2Shell() {
               onTextingChange={setTexting}
               onWoken={handleWoken}
               externalWakeSignal={wakeSignal}
+              externalSleepRefreshSignal={sleepRefreshSignal}
               hasNewMemory={hasNewMemory}
               onToggleCustomizer={() => setCustomizerOpen((prev) => !prev)}
               onHideChat={() => setChatHidden(true)}

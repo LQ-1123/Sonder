@@ -122,7 +122,19 @@ export interface CallTicket {
   expires_in: number;
 }
 
-export interface SleepState { state: "awake" | "waiting_sleep"; next_wake_at: string | null; wake_until: string | null }
+export type WakePhase = "none" | "fatigued" | "insomnia";
+export interface SleepState {
+  state: "awake" | "waiting_sleep";
+  next_wake_at: string | null;
+  wake_until: string | null;
+  wake_phase?: WakePhase;
+  wake_count?: number;
+  low_willingness?: boolean;
+  wake_turns?: number;
+  insomnia_turns_target?: number;
+  wake_started_at?: string | null;
+  insomnia_recorded?: boolean;
+}
 export interface WakeFriendResponse extends SleepState {
   woken?: boolean;
   wake_event?: Record<string, unknown> | null;

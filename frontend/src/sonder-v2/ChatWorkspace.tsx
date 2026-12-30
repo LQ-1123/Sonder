@@ -52,6 +52,7 @@ import {
   type ThemeMode,
   type WorkbenchTab,
 } from "./types";
+import { computeWakeExpiryDelayMs } from "./vrm/types";
 import { vrmSpeechBus } from "./vrm/audioLipSync";
 import { VrmPortraitBadge } from "./vrm/portraitStore";
 import { resolveDaylightPhase } from "./vrm/types";
@@ -72,6 +73,7 @@ interface ChatWorkspaceProps {
   onTextingChange?: (texting: boolean) => void;
   onWoken?: () => void;
   externalWakeSignal?: number;
+  externalSleepRefreshSignal?: number;
   hasNewMemory?: boolean;
   onToggleCustomizer?: () => void;
   onHideChat?: () => void;
@@ -173,6 +175,7 @@ export function ChatWorkspace({
   onTextingChange,
   onWoken,
   externalWakeSignal = 0,
+  externalSleepRefreshSignal = 0,
   hasNewMemory = false,
   onToggleCustomizer,
   onHideChat,
@@ -194,6 +197,7 @@ export function ChatWorkspace({
   const wakeRequestIdRef = useRef<string>("");
   const detachLipSyncRef = useRef<(() => void) | null>(null);
   const lastWakeSignalRef = useRef<number>(externalWakeSignal);
+  const lastSleepRefreshSignalRef = useRef<number>(externalSleepRefreshSignal);
   const [localClock, setLocalClock] = useState(() =>
     formatLocalClock(friend.timezone, friend.localTime),
   );
@@ -289,6 +293,26 @@ export function ChatWorkspace({
       window.removeEventListener("focus", onFocus);
     };
   }, [refreshSleep, initialSleepState]);
+
+  // Exact one-shot timer at wake_until + 350ms so 60s fatigue or 30m insomnia expires immediately
+  useEffect(() => {
+    const delayMs = computeWakeExpiryDelayMs(sleepState, Date.now());
+    if (delayMs === null) return;
+    const timer = window.setTimeout(() => {
+      void refreshSleep();
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [sleepState?.state, sleepState?.wake_until, refreshSleep]);
+
+  // Immediate refresh triggered by external events (e.g. sleepy call auto-hangup)
+  useEffect(() => {
+    if (externalSleepRefreshSignal > lastSleepRefreshSignalRef.current) {
+      lastSleepRefreshSignalRef.current = externalSleepRefreshSignal;
+      void refreshSleep();
+    }
+  }, [externalSleepRefreshSignal, refreshSleep]);
 
   // Auto-scroll to bottom on new messages or streaming deltas
   useEffect(() => {

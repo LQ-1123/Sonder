@@ -168,3 +168,46 @@ export function defaultAppearanceForFriend(friend: {
     accessory: "none",
   };
 }
+
+export interface ResolveVrmMoodInput {
+  speaking: boolean;
+  callSpeaking: boolean;
+  isWoken: boolean;
+  texting: boolean;
+  previewTexting: boolean;
+  callThinking: boolean;
+  isSleeping: boolean;
+  isCallFullScreen: boolean;
+  isPoked: boolean;
+  isGlanceSmile: boolean;
+  thinking: boolean;
+  wakePhase?: "none" | "fatigued" | "insomnia";
+  lowWillingness?: boolean;
+}
+
+export function resolveVrmMood(input: ResolveVrmMoodInput): VrmMoodState {
+  if (input.speaking || input.callSpeaking) return "speaking";
+  if (input.isWoken) return "woken";
+  if (input.texting || input.previewTexting || input.callThinking) return "texting";
+  if (input.isSleeping && !input.isCallFullScreen) {
+    return input.isPoked ? "poked" : "sleeping";
+  }
+  if (input.isPoked) return "poked";
+  if (input.wakePhase === "fatigued") return "drowsy";
+  // Insomnia returns 3D to normal idle/thinking even when low_willingness is true.
+  if (input.wakePhase === "insomnia") return input.thinking ? "thinking" : "idle";
+  if (input.lowWillingness) return "drowsy";
+  if (input.isGlanceSmile) return "poked";
+  if (input.thinking) return "thinking";
+  return "idle";
+}
+
+export function computeWakeExpiryDelayMs(
+  state: { state: string; wake_until: string | null } | null | undefined,
+  nowMs = Date.now(),
+): number | null {
+  if (!state || state.state !== "awake" || !state.wake_until) return null;
+  const targetMs = Date.parse(state.wake_until);
+  if (!Number.isFinite(targetMs)) return null;
+  return Math.max(50, targetMs + 350 - nowMs);
+}

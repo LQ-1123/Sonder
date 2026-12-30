@@ -535,4 +535,94 @@ describe("Sonder v2 API streaming and on-demand TTS contracts", () => {
     expect(res.friendMessages).toHaveLength(1);
     expect(res.friendMessages[0].text).toContain("2am");
   });
+
+  it("preserves extended wake_phase / wake_count / low_willingness / wake_turns fields in wakePenpal", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          state: "awake",
+          next_wake_at: "2026-12-30T07:00:00Z",
+          wake_until: "2026-12-30T02:01:00Z",
+          wake_phase: "fatigued",
+          wake_count: 3,
+          low_willingness: true,
+          wake_turns: 2,
+          insomnia_turns_target: 5,
+          wake_started_at: "2026-12-30T02:00:00Z",
+          insomnia_recorded: false,
+          woken: true,
+          reply_failed: false,
+          retry_event_id: "",
+          friend_messages: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await wakePenpal("friend-tim", { requestId: "wake-ext-1" });
+    expect(res.sleepState).toMatchObject({
+      state: "awake",
+      wake_phase: "fatigued",
+      wake_count: 3,
+      low_willingness: true,
+      wake_turns: 2,
+      insomnia_turns_target: 5,
+      wake_started_at: "2026-12-30T02:00:00Z",
+      insomnia_recorded: false,
+    });
+  });
+
+  it("resolves vrmMood priority accurately across woken, fatigued, low_willingness, and insomnia", async () => {
+    const vrmTypes = await import("./vrm/types");
+    const resolveVrmMood = (vrmTypes as Record<string, unknown>).resolveVrmMood as (
+      input: Record<string, unknown>,
+    ) => string;
+
+    const base = {
+      speaking: false,
+      callSpeaking: false,
+      isWoken: false,
+      texting: false,
+      previewTexting: false,
+      callThinking: false,
+      isSleeping: false,
+      isCallFullScreen: false,
+      isPoked: false,
+      isGlanceSmile: false,
+      thinking: false,
+      wakePhase: "none",
+      lowWillingness: false,
+    };
+
+    expect(resolveVrmMood({ ...base, speaking: true, isWoken: true })).toBe("speaking");
+    expect(resolveVrmMood({ ...base, isWoken: true, texting: true })).toBe("woken");
+    expect(resolveVrmMood({ ...base, texting: true, isSleeping: true })).toBe("texting");
+    expect(resolveVrmMood({ ...base, isSleeping: true, isPoked: true })).toBe("poked");
+    expect(resolveVrmMood({ ...base, isSleeping: true })).toBe("sleeping");
+    expect(resolveVrmMood({ ...base, isPoked: true, wakePhase: "fatigued" })).toBe("poked");
+    expect(resolveVrmMood({ ...base, wakePhase: "fatigued" })).toBe("drowsy");
+    // Insomnia returns to normal idle/thinking EVEN WHEN low_willingness is true!
+    expect(resolveVrmMood({ ...base, wakePhase: "insomnia", lowWillingness: true })).toBe("idle");
+    expect(resolveVrmMood({ ...base, wakePhase: "insomnia", lowWillingness: true, thinking: true })).toBe("thinking");
+    expect(resolveVrmMood({ ...base, wakePhase: "none", lowWillingness: true })).toBe("drowsy");
+    expect(resolveVrmMood({ ...base, isGlanceSmile: true })).toBe("poked");
+    expect(resolveVrmMood({ ...base, thinking: true })).toBe("thinking");
+    expect(resolveVrmMood(base)).toBe("idle");
+  });
+
+  it("schedules and replaces wake_until expiry refresh timer cleanly when wake_until changes", async () => {
+    const vrmTypes = await import("./vrm/types");
+    const computeWakeExpiryDelayMs = (vrmTypes as Record<string, unknown>).computeWakeExpiryDelayMs as (
+      state: { state: string; wake_until: string | null } | null,
+      nowMs: number,
+    ) => number | null;
+
+    const nowMs = Date.parse("2026-12-30T02:00:00.000Z");
+    expect(computeWakeExpiryDelayMs(null, nowMs)).toBeNull();
+    expect(computeWakeExpiryDelayMs({ state: "waiting_sleep", wake_until: "2026-12-30T02:00:10.000Z" }, nowMs)).toBeNull();
+    expect(computeWakeExpiryDelayMs({ state: "awake", wake_until: "2026-12-30T02:00:10.000Z" }, nowMs)).toBe(10_350);
+    expect(computeWakeExpiryDelayMs({ state: "awake", wake_until: "2026-12-30T02:01:00.000Z" }, nowMs)).toBe(60_350);
+    expect(computeWakeExpiryDelayMs({ state: "awake", wake_until: "2026-12-30T01:59:50.000Z" }, nowMs)).toBe(50);
+  });
 });

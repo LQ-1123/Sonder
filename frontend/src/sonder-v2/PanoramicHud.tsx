@@ -100,7 +100,13 @@ export function PanoramicHud({
 
   const activityText = isSleeping
     ? "深夜睡眠中"
-    : currentSlot?.title || friend.localActivity || daylightInfo.label;
+    : sleepState?.wake_phase === "insomnia"
+      ? "彻底聊精神了，现在睡不着"
+      : sleepState?.low_willingness
+        ? "被吵醒太多次，有点不想聊"
+        : sleepState?.wake_phase === "fatigued"
+          ? "犯困中 · 随时可能睡回去"
+          : currentSlot?.title || friend.localActivity || daylightInfo.label;
 
   return (
     <div className="sv2-pano-hud" aria-label={`${friend.name} 的 3D 异地空间状态`}>
