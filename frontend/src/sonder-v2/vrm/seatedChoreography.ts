@@ -60,6 +60,7 @@ export interface ChoreographyOutput {
   teaStage: number;
   drawStrokeX: number;
   drawStrokeZ: number;
+  drawStrokePressure: number;
   gameThumbL: number;
   gameThumbR: number;
   pageTurnPhase: number;
@@ -238,6 +239,7 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
   let curYawnBlink = 0;
   let curDrowsyBlink = 0;
   let curTeaStage = 0;
+  let curDrawStrokePressure = 0;
   let curDrawStrokeX = 0;
   let curDrawStrokeZ = 0;
   let curGameThumbL = 0;
@@ -556,13 +558,26 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
     const targetLaptopTapR =
       wLaptop > 0.05 ? wLaptop * typingBurst * (0.5 + 0.5 * Math.sin(t * 12.2 + 1.9)) : 0;
 
+    // Smooth sketching phrase envelope (~3.2s cycle: active stroke burst -> brief reposition lift)
+    const drawPhase = ((t % 3.2) + 3.2) % 3.2;
+    const drawLiftDip =
+      smoothstep(2.15, 2.5, drawPhase) * (1 - smoothstep(2.75, 3.15, drawPhase));
+    const drawPhraseEnv =
+      wDrawing > 0.05 ? clamp(0.92 - drawLiftDip * 0.68, 0.2, 1) : 0;
+    const targetDrawStrokePressure = wDrawing > 0.05 ? wDrawing * drawPhraseEnv : 0;
+    const strokeSpeedScale = 0.35 + 0.65 * drawPhraseEnv;
+
     const targetDrawStrokeX =
       wDrawing > 0.05
-        ? wDrawing * (Math.sin(t * 2.7) * 0.65 + Math.sin(t * 5.9 + 0.8) * 0.35)
+        ? wDrawing *
+          strokeSpeedScale *
+          (Math.sin(t * 2.7) * 0.65 + Math.sin(t * 5.9 + 0.8) * 0.35)
         : 0;
     const targetDrawStrokeZ =
       wDrawing > 0.05
-        ? wDrawing * (Math.cos(t * 2.1 + 0.4) * 0.6 + Math.sin(t * 4.7) * 0.35)
+        ? wDrawing *
+          strokeSpeedScale *
+          (Math.cos(t * 2.1 + 0.4) * 0.6 + Math.sin(t * 4.7) * 0.35)
         : 0;
 
     const targetGameThumbL =
@@ -599,6 +614,11 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
     curLaptopTapR = clamp(damp(curLaptopTapR, targetLaptopTapR, 14, dt), 0, 1);
     curDrawStrokeX = clamp(damp(curDrawStrokeX, targetDrawStrokeX, 10, dt), -1, 1);
     curDrawStrokeZ = clamp(damp(curDrawStrokeZ, targetDrawStrokeZ, 10, dt), -1, 1);
+    curDrawStrokePressure = clamp(
+      damp(curDrawStrokePressure, targetDrawStrokePressure, 8.5, dt),
+      0,
+      1,
+    );
     curGameThumbL = clamp(damp(curGameThumbL, targetGameThumbL, 14, dt), -1, 1);
     curGameThumbR = clamp(damp(curGameThumbR, targetGameThumbR, 14, dt), -1, 1);
     curPageTurnPhase = clamp(damp(curPageTurnPhase, targetPageTurnPhase, 14, dt), 0, 1);
@@ -814,6 +834,7 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       teaStage: curTeaStage,
       drawStrokeX: curDrawStrokeX,
       drawStrokeZ: curDrawStrokeZ,
+      drawStrokePressure: curDrawStrokePressure,
       gameThumbL: curGameThumbL,
       gameThumbR: curGameThumbR,
       pageTurnPhase: curPageTurnPhase,

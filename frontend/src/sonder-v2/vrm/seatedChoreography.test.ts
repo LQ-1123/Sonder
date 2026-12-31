@@ -215,10 +215,21 @@ describe("seatedChoreography", () => {
     expect(Math.max(...laptopFrames.map((f) => f.laptopTapR))).toBeGreaterThan(0.1);
 
     const drawingChoreo = createSeatedChoreographer(22);
-    const drawingFrames = runSeconds(drawingChoreo, 3.5, { activity: "drawing" }, 0);
+    const drawingFrames = runSeconds(drawingChoreo, 6, { activity: "drawing" }, 0);
     expect(drawingFrames[drawingFrames.length - 1].weights.act_drawing).toBeGreaterThan(0.85);
     expect(Math.max(...drawingFrames.map((f) => Math.abs(f.drawStrokeX)))).toBeGreaterThan(0.1);
     expect(Math.max(...drawingFrames.map((f) => Math.abs(f.drawStrokeZ)))).toBeGreaterThan(0.1);
+    const settledDraw = drawingFrames.slice(Math.floor(drawingFrames.length / 3));
+    expect(Math.max(...settledDraw.map((f) => f.drawStrokePressure))).toBeGreaterThan(0.75);
+    expect(Math.min(...settledDraw.map((f) => f.drawStrokePressure))).toBeLessThan(0.55);
+    for (const f of drawingFrames) {
+      expect(f.drawStrokePressure).toBeGreaterThanOrEqual(0);
+      expect(f.drawStrokePressure).toBeLessThanOrEqual(1);
+    }
+
+    const idleChoreo = createSeatedChoreographer(23);
+    const idleFrames = runSeconds(idleChoreo, 2, { mood: "idle" }, 0);
+    expect(Math.max(...idleFrames.map((f) => f.drawStrokePressure))).toBe(0);
 
     const gamingChoreo = createSeatedChoreographer(33);
     const gamingFrames = runSeconds(gamingChoreo, 3.5, { activity: "gaming" }, 0);
