@@ -5,6 +5,7 @@ import {
   type ChoreographyInput,
   type ChoreographyOutput,
 } from "./seatedChoreography";
+import { computeScheduleRefreshDelayMs } from "./types";
 
 function runSeconds(
   choreo: ReturnType<typeof createSeatedChoreographer>,
@@ -204,5 +205,181 @@ describe("seatedChoreography", () => {
       expect(Math.abs(f.headYaw)).toBeLessThanOrEqual(0.5);
       expect(Math.abs(f.headRoll)).toBeLessThanOrEqual(0.3);
     }
+  });
+
+  it("settles main activities to matching act_* weights > 0.85 and emits procedural channels", () => {
+    const laptopChoreo = createSeatedChoreographer(11);
+    const laptopFrames = runSeconds(laptopChoreo, 3.5, { activity: "laptop" }, 0);
+    expect(laptopFrames[laptopFrames.length - 1].weights.act_laptop).toBeGreaterThan(0.85);
+    expect(Math.max(...laptopFrames.map((f) => f.laptopTapL))).toBeGreaterThan(0.1);
+    expect(Math.max(...laptopFrames.map((f) => f.laptopTapR))).toBeGreaterThan(0.1);
+
+    const drawingChoreo = createSeatedChoreographer(22);
+    const drawingFrames = runSeconds(drawingChoreo, 3.5, { activity: "drawing" }, 0);
+    expect(drawingFrames[drawingFrames.length - 1].weights.act_drawing).toBeGreaterThan(0.85);
+    expect(Math.max(...drawingFrames.map((f) => Math.abs(f.drawStrokeX)))).toBeGreaterThan(0.1);
+    expect(Math.max(...drawingFrames.map((f) => Math.abs(f.drawStrokeZ)))).toBeGreaterThan(0.1);
+
+    const gamingChoreo = createSeatedChoreographer(33);
+    const gamingFrames = runSeconds(gamingChoreo, 3.5, { activity: "gaming" }, 0);
+    expect(gamingFrames[gamingFrames.length - 1].weights.act_gaming).toBeGreaterThan(0.85);
+    expect(Math.max(...gamingFrames.map((f) => Math.abs(f.gameThumbL)))).toBeGreaterThan(0.1);
+    expect(Math.max(...gamingFrames.map((f) => Math.abs(f.gameThumbR)))).toBeGreaterThan(0.1);
+
+    const readingChoreo = createSeatedChoreographer(44);
+    const readingFrames = runSeconds(readingChoreo, 6, { activity: "reading" }, 0);
+    expect(readingFrames[readingFrames.length - 1].weights.act_reading).toBeGreaterThan(0.85);
+    expect(Math.max(...readingFrames.map((f) => f.pageTurnPhase))).toBeGreaterThan(0.5);
+  });
+
+  it("plays tea micro-action on trigger, ramps teaStage 0 -> 2 -> 0, and returns to main activity", () => {
+    const choreo = createSeatedChoreographer(61);
+    runSeconds(choreo, 2.5, { activity: "laptop" }, 0);
+
+    const trigger = { kind: "tea" as const, seq: 1 };
+    const teaFrames = runSeconds(
+      choreo,
+      19.5,
+      { activity: "laptop", microActionTrigger: trigger },
+      2.5,
+    );
+
+    expect(teaFrames[0].activeMicroAction).toBe("tea");
+    expect(Math.max(...teaFrames.map((f) => f.weights.micro_tea_reach))).toBeGreaterThan(0.6);
+    expect(Math.max(...teaFrames.map((f) => f.weights.micro_tea_sip))).toBeGreaterThan(0.7);
+    expect(Math.max(...teaFrames.map((f) => f.teaStage))).toBeGreaterThan(1.85);
+
+    const peakIdx = teaFrames.reduce(
+      (best, cur, idx, arr) => (cur.teaStage > arr[best].teaStage ? idx : best),
+      0,
+    );
+    expect(teaFrames[0].teaStage).toBeLessThan(0.4);
+    expect(teaFrames[peakIdx].teaStage).toBeGreaterThan(1.85);
+
+    const endFrame = teaFrames[teaFrames.length - 1];
+    expect(endFrame.activeMicroAction).toBe("none");
+    expect(endFrame.teaStage).toBeLessThan(0.05);
+    expect(endFrame.weights.act_laptop).toBeGreaterThan(0.85);
+  });
+
+  it("plays relaxing micro-action with lean_back > 0.7 and returns to main activity", () => {
+    const choreo = createSeatedChoreographer(62);
+    runSeconds(choreo, 2.5, { activity: "reading" }, 0);
+
+    const trigger = { kind: "relaxing" as const, seq: 2 };
+    const relaxFrames = runSeconds(
+      choreo,
+      17,
+      { activity: "reading", microActionTrigger: trigger },
+      2.5,
+    );
+
+    expect(relaxFrames[0].activeMicroAction).toBe("relaxing");
+    expect(Math.max(...relaxFrames.map((f) => f.weights.lean_back))).toBeGreaterThan(0.7);
+
+    const endFrame = relaxFrames[relaxFrames.length - 1];
+    expect(endFrame.activeMicroAction).toBe("none");
+    expect(endFrame.weights.act_reading).toBeGreaterThan(0.85);
+  });
+
+  it("interrupts sleep desk_nap and mid-tea immediately when mood switches to texting or speaking", () => {
+    const sleepChoreo = createSeatedChoreographer(71);
+    const asleep = runSeconds(sleepChoreo, 3, { mood: "idle", activity: "sleep" }, 0);
+    expect(asleep[asleep.length - 1].weights.desk_nap).toBeGreaterThan(0.85);
+
+    const interruptText = runSeconds(
+      sleepChoreo,
+      0.8,
+      { mood: "texting", activity: "sleep" },
+      3,
+    );
+    expect(interruptText[interruptText.length - 1].weights.desk_nap).toBeLessThan(0.15);
+
+    for (const wakeMood of ["speaking", "woken", "poked"] as const) {
+      const c = createSeatedChoreographer(75);
+      runSeconds(c, 3, { mood: "idle", activity: "sleep" }, 0);
+      const wakeFrames = runSeconds(
+        c,
+        0.8,
+        { mood: wakeMood, activity: "sleep" },
+        3,
+      );
+      expect(wakeFrames[wakeFrames.length - 1].weights.desk_nap).toBeLessThan(0.15);
+    }
+
+    const teaChoreo = createSeatedChoreographer(72);
+    runSeconds(
+      teaChoreo,
+      7,
+      { activity: "laptop", microActionTrigger: { kind: "tea", seq: 1 } },
+      0,
+    );
+    const interrupted = runSeconds(
+      teaChoreo,
+      0.8,
+      {
+        mood: "speaking",
+        speechLevel: 0.5,
+        activity: "laptop",
+        microActionTrigger: { kind: "tea", seq: 1 },
+      },
+      7,
+    );
+    expect(interrupted[0].activeMicroAction).toBe("none");
+    expect(interrupted[interrupted.length - 1].teaStage).toBeLessThan(0.15);
+  });
+
+  it("keeps all new outputs finite and bounded across 180s and computes schedule refresh delays", () => {
+    const choreo = createSeatedChoreographer(88);
+    const frames = [
+      ...runSeconds(choreo, 60, { activity: "laptop" }, 0),
+      ...runSeconds(choreo, 60, { activity: "drawing" }, 60),
+      ...runSeconds(choreo, 60, { activity: "gaming" }, 120),
+    ];
+
+    for (const f of frames) {
+      const vals = [
+        f.teaStage,
+        f.drawStrokeX,
+        f.drawStrokeZ,
+        f.gameThumbL,
+        f.gameThumbR,
+        f.pageTurnPhase,
+        f.laptopTapL,
+        f.laptopTapR,
+      ];
+      for (const v of vals) {
+        expect(Number.isFinite(v)).toBe(true);
+      }
+      expect(f.teaStage).toBeGreaterThanOrEqual(0);
+      expect(f.teaStage).toBeLessThanOrEqual(2);
+      expect(f.pageTurnPhase).toBeGreaterThanOrEqual(0);
+      expect(f.pageTurnPhase).toBeLessThanOrEqual(1);
+      expect(f.laptopTapL).toBeGreaterThanOrEqual(0);
+      expect(f.laptopTapL).toBeLessThanOrEqual(1);
+      expect(f.laptopTapR).toBeGreaterThanOrEqual(0);
+      expect(f.laptopTapR).toBeLessThanOrEqual(1);
+      expect(Math.abs(f.drawStrokeX)).toBeLessThanOrEqual(1);
+      expect(Math.abs(f.drawStrokeZ)).toBeLessThanOrEqual(1);
+      expect(Math.abs(f.gameThumbL)).toBeLessThanOrEqual(1);
+      expect(Math.abs(f.gameThumbR)).toBeLessThanOrEqual(1);
+    }
+
+    const now = Date.UTC(2026, 11, 31, 10, 0, 0);
+    const futureIso = new Date(now + 12_000).toISOString();
+    const pastIso = new Date(now - 5_000).toISOString();
+
+    expect(computeScheduleRefreshDelayMs(futureIso, now)).toBe(12_500);
+    expect(computeScheduleRefreshDelayMs(pastIso, now)).toBe(50);
+    expect(computeScheduleRefreshDelayMs(null, now)).toBeNull();
+    expect(computeScheduleRefreshDelayMs(undefined, now)).toBeNull();
+    expect(computeScheduleRefreshDelayMs("", now)).toBeNull();
+    expect(computeScheduleRefreshDelayMs("not-a-date", now)).toBeNull();
+
+    // Deterministic PRNG triggers a micro-action within 150-270s during awake activity
+    const prngChoreo = createSeatedChoreographer(2026);
+    const longFrames = runSeconds(prngChoreo, 275, { activity: "laptop" }, 0);
+    const sawAutoMicro = longFrames.some((f) => f.activeMicroAction !== "none");
+    expect(sawAutoMicro).toBe(true);
   });
 });

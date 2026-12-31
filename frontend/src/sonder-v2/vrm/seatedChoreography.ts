@@ -1,4 +1,10 @@
-import type { VrmMoodState, VrmStageMode } from "./types";
+import type {
+  DeskActivityId,
+  MicroActionId,
+  MicroActionTrigger,
+  VrmMoodState,
+  VrmStageMode,
+} from "./types";
 
 export type SeatedPostureId =
   | "desk_relaxed"
@@ -7,7 +13,13 @@ export type SeatedPostureId =
   | "desk_nap"
   | "wave_hi"
   | "wake_stretch"
-  | "yawn_cover";
+  | "yawn_cover"
+  | "act_laptop"
+  | "act_drawing"
+  | "act_gaming"
+  | "act_reading"
+  | "micro_tea_reach"
+  | "micro_tea_sip";
 
 export interface ChoreographyInput {
   dt: number;
@@ -19,6 +31,8 @@ export interface ChoreographyInput {
   pointerX: number;
   pointerY: number;
   pokeCount: number;
+  activity?: DeskActivityId;
+  microActionTrigger?: MicroActionTrigger | null;
 }
 
 export interface ChoreographyOutput {
@@ -42,6 +56,15 @@ export interface ChoreographyOutput {
   drowsyBlink: number;
   smileBoost: number;
   relaxedBoost: number;
+  activeMicroAction: MicroActionId;
+  teaStage: number;
+  drawStrokeX: number;
+  drawStrokeZ: number;
+  gameThumbL: number;
+  gameThumbR: number;
+  pageTurnPhase: number;
+  laptopTapL: number;
+  laptopTapR: number;
 }
 
 export interface SeatedChoreographer {
@@ -56,6 +79,12 @@ const POSTURE_IDS: SeatedPostureId[] = [
   "wave_hi",
   "wake_stretch",
   "yawn_cover",
+  "act_laptop",
+  "act_drawing",
+  "act_gaming",
+  "act_reading",
+  "micro_tea_reach",
+  "micro_tea_sip",
 ];
 
 // Organic idle posture rotation pattern (never freezes in one rigid stance!)
@@ -66,12 +95,35 @@ const IDLE_CYCLE: SeatedPostureId[] = [
   "lean_back",
 ];
 
+const TEA_DURATION_S = 18.0;
+const RELAXING_DURATION_S = 15.0;
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
 function damp(cur: number, target: number, lambda: number, dt: number): number {
   return cur + (target - cur) * (1 - Math.exp(-lambda * dt));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const u = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return u * u * (3 - 2 * u);
+}
+
+function resolveActivityPosture(activity: DeskActivityId): SeatedPostureId | null {
+  switch (activity) {
+    case "laptop":
+      return "act_laptop";
+    case "drawing":
+      return "act_drawing";
+    case "gaming":
+      return "act_gaming";
+    case "reading":
+      return "act_reading";
+    default:
+      return null;
+  }
 }
 
 /**
@@ -89,10 +141,12 @@ function createRng(seed: number): () => number {
 }
 
 /**
- * Living seated idle & gesture choreographer.
- * Drives smooth transitions across relaxed desk postures, spontaneous window/mug glances
- * (eyes leading head), occasional shoulder/neck stretches, conversational speech emphasis,
- * thinking chin-rest, desk nap, and playful alternating poke reactions (friendly wave / tilt).
+ * Living seated idle & dual-layer activity choreographer.
+ * Drives smooth transitions across relaxed desk postures, scheduled desk activities
+ * (laptop, drawing, gaming, reading, sleep), spontaneous or triggered tea/relaxing
+ * micro-breaks, spontaneous window/mug glances (eyes leading head), occasional
+ * shoulder/neck stretches, conversational speech emphasis, thinking chin-rest,
+ * desk nap, drowsy yawns/nods, and playful alternating poke reactions.
  */
 export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer {
   const rng = createRng(seed);
@@ -107,6 +161,12 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
     wave_hi: 0,
     wake_stretch: 0,
     yawn_cover: 0,
+    act_laptop: 0,
+    act_drawing: 0,
+    act_gaming: 0,
+    act_reading: 0,
+    micro_tea_reach: 0,
+    micro_tea_sip: 0,
   };
 
   // Idle posture cycle state
@@ -150,6 +210,19 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
   let nodCycleDur = 4.8;
   let nodTiltDir = 1;
 
+  // Dual-layer micro-action state (tea 18s / relaxing 15s)
+  let activeMicroAction: MicroActionId = "none";
+  let microStartAt = -1;
+  let microEndAt = -1;
+  let nextMicroActionAt = randRange(150.0, 270.0);
+  let lastMicroSeq: number | null = null;
+
+  // Reading page-turn cadence state
+  let wasReading = false;
+  let nextPageTurnAt = -1;
+  let pageTurnStartAt = -1;
+  let pageTurnEndAt = -1;
+
   // Smoothed continuous channels
   let curSpinePitch = 0.05;
   let curSpineYaw = 0.04;
@@ -164,19 +237,39 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
   let curYawnOh = 0;
   let curYawnBlink = 0;
   let curDrowsyBlink = 0;
+  let curTeaStage = 0;
+  let curDrawStrokeX = 0;
+  let curDrawStrokeZ = 0;
+  let curGameThumbL = 0;
+  let curGameThumbR = 0;
+  let curPageTurnPhase = 0;
+  let curLaptopTapL = 0;
+  let curLaptopTapR = 0;
 
   const step = (input: ChoreographyInput): ChoreographyOutput => {
     const dt = clamp(input.dt, 0.001, 0.08);
     const t = Math.max(0, input.elapsed);
-    const { mood, stageMode, speechLevel, userMicLevel, pointerX, pointerY, pokeCount } = input;
+    const {
+      mood,
+      stageMode,
+      speechLevel,
+      userMicLevel,
+      pointerX,
+      pointerY,
+      pokeCount,
+      microActionTrigger,
+    } = input;
+    const activity: DeskActivityId = input.activity ?? "idle";
 
-    const sleeping = mood === "sleeping";
-    const thinking = mood === "thinking";
-    const texting = mood === "texting";
-    const woken = mood === "woken";
-    const drowsy = mood === "drowsy";
     const speaking = mood === "speaking" || speechLevel > 0.04;
-    const isIdle = mood === "idle" && !speaking;
+    const speakingOrCall = speaking || stageMode === "call";
+    const woken = mood === "woken";
+    const texting = mood === "texting";
+    const sleeping =
+      mood === "sleeping" || (mood === "idle" && !speakingOrCall && activity === "sleep");
+    const thinking = mood === "thinking";
+    const drowsy = mood === "drowsy";
+    const isIdle = mood === "idle" && !speakingOrCall && activity !== "sleep";
 
     // Detect fresh woken entry for big morning stretch (~3.5s)
     if (woken && !wasWoken) {
@@ -224,20 +317,17 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       }
       const u = clamp((t - nodCycleStartAt) / nodCycleDur, 0, 1);
       if (u < 0.72) {
-        // Slow heavy head droop + eyelids sinking
         const p = u / 0.72;
         const ease = p * p * (3 - 2 * p);
         nodPitch = 0.04 + ease * 0.22;
         nodRoll = nodTiltDir * ease * 0.085;
         nodBlinkTarget = 0.15 + ease * 0.63;
       } else if (u < 0.84) {
-        // Quick wake-jerk snap back up
         const p = (u - 0.72) / 0.12;
         nodPitch = 0.26 * (1 - p) + 0.02 * p;
         nodRoll = nodTiltDir * 0.085 * (1 - p);
         nodBlinkTarget = 0.78 * (1 - p) + 0.05 * p;
       } else {
-        // Brief groggy pause before next nod
         const p = (u - 0.84) / 0.16;
         nodPitch = 0.02 + p * 0.02;
         nodBlinkTarget = 0.05 + p * 0.1;
@@ -261,9 +351,49 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
 
     const waveActive = !sleeping && !texting && !woken && t < waveUntil;
     const tiltActive = !sleeping && !texting && !woken && t < tiltUntil;
+    const pokedActive = mood === "poked" || waveActive || tiltActive;
 
-    // 1. Advance organic idle posture rotation
-    if (isIdle && !waveActive && !tiltActive && t >= nextPostureAt) {
+    const higherPriorityEngaged =
+      speakingOrCall || woken || texting || sleeping || pokedActive || drowsy || thinking;
+
+    // Consume external micro-action trigger sequence changes
+    let pendingTriggerKind: Exclude<MicroActionId, "none"> | null = null;
+    if (microActionTrigger && microActionTrigger.seq !== lastMicroSeq) {
+      lastMicroSeq = microActionTrigger.seq;
+      pendingTriggerKind = microActionTrigger.kind;
+    }
+
+    // Strict priority: cancel active micro-action immediately on higher-priority mood
+    if (higherPriorityEngaged || activity === "sleep") {
+      activeMicroAction = "none";
+      microStartAt = -1;
+      microEndAt = -1;
+    } else {
+      if (activeMicroAction !== "none" && t >= microEndAt) {
+        activeMicroAction = "none";
+        microStartAt = -1;
+        microEndAt = -1;
+      }
+      if (pendingTriggerKind) {
+        activeMicroAction = pendingTriggerKind;
+        microStartAt = t;
+        microEndAt =
+          t + (pendingTriggerKind === "tea" ? TEA_DURATION_S : RELAXING_DURATION_S);
+        nextMicroActionAt = microEndAt + randRange(150.0, 270.0);
+      } else if (activeMicroAction === "none" && t >= nextMicroActionAt) {
+        const picked: Exclude<MicroActionId, "none"> = rng() < 0.55 ? "tea" : "relaxing";
+        activeMicroAction = picked;
+        microStartAt = t;
+        microEndAt = t + (picked === "tea" ? TEA_DURATION_S : RELAXING_DURATION_S);
+        nextMicroActionAt = microEndAt + randRange(150.0, 270.0);
+      }
+    }
+
+    const isClassicIdle =
+      isIdle && activity === "idle" && activeMicroAction === "none" && !pokedActive;
+
+    // 1. Advance organic idle posture rotation (only during classic idle)
+    if (isClassicIdle && t >= nextPostureAt) {
       cycleIdx = (cycleIdx + 1) % IDLE_CYCLE.length;
       const nextId = IDLE_CYCLE[cycleIdx];
       const dwell =
@@ -271,26 +401,69 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       nextPostureAt = t + dwell;
     }
 
-    // Resolve target posture
-    let targetPosture: SeatedPostureId = IDLE_CYCLE[cycleIdx];
-    if (sleeping) {
-      targetPosture = "desk_nap";
-    } else if (woken) {
-      targetPosture = "wake_stretch";
-    } else if (inYawn) {
-      targetPosture = "yawn_cover";
-    } else if (waveActive) {
-      targetPosture = "wave_hi";
-    } else if (thinking) {
-      targetPosture = "chin_rest";
-    } else if (drowsy) {
-      targetPosture = "desk_relaxed";
-    } else if (speaking || texting || stageMode === "call") {
-      targetPosture = "desk_relaxed";
+    // Resolve tea micro-action phase & target teaStage [0, 2]
+    let teaTargetPosture: SeatedPostureId | null = null;
+    let targetTeaStage = 0;
+    if (activeMicroAction === "tea" && microStartAt >= 0) {
+      const e = clamp(t - microStartAt, 0, TEA_DURATION_S);
+      if (e < 2.5) {
+        teaTargetPosture = "micro_tea_reach";
+        targetTeaStage = smoothstep(0, 2.5, e);
+      } else if (e < 5.0) {
+        teaTargetPosture = "micro_tea_sip";
+        targetTeaStage = 1 + smoothstep(2.5, 5.0, e);
+      } else if (e < 12.0) {
+        teaTargetPosture = "micro_tea_sip";
+        targetTeaStage = 2;
+      } else if (e < 14.5) {
+        teaTargetPosture = "micro_tea_reach";
+        targetTeaStage = 2 - smoothstep(12.0, 14.5, e);
+      } else if (e < 17.0) {
+        teaTargetPosture = "micro_tea_reach";
+        targetTeaStage = 1 - smoothstep(14.5, 17.0, e);
+      } else {
+        teaTargetPosture = resolveActivityPosture(activity) ?? IDLE_CYCLE[cycleIdx];
+        targetTeaStage = 0;
+      }
     }
 
-    // Smoothly blend posture weights (~1.1s organic ease; faster for wave/yawn/stretch response)
-    const blendRate = waveActive || inYawn ? 5.8 : woken ? 4.8 : 2.3;
+    // Resolve target posture following strict priority order
+    let targetPosture: SeatedPostureId = IDLE_CYCLE[cycleIdx];
+    if (speakingOrCall) {
+      targetPosture = "desk_relaxed";
+    } else if (woken) {
+      targetPosture = "wake_stretch";
+    } else if (texting) {
+      targetPosture = "desk_relaxed";
+    } else if (sleeping) {
+      targetPosture = "desk_nap";
+    } else if (waveActive) {
+      targetPosture = "wave_hi";
+    } else if (tiltActive || mood === "poked") {
+      targetPosture = "desk_relaxed";
+    } else if (inYawn) {
+      targetPosture = "yawn_cover";
+    } else if (drowsy) {
+      targetPosture = "desk_relaxed";
+    } else if (thinking) {
+      targetPosture = "chin_rest";
+    } else if (activeMicroAction === "tea" && teaTargetPosture) {
+      targetPosture = teaTargetPosture;
+    } else if (activeMicroAction === "relaxing") {
+      targetPosture = "lean_back";
+    } else {
+      targetPosture = resolveActivityPosture(activity) ?? IDLE_CYCLE[cycleIdx];
+    }
+
+    // Smoothly blend posture weights
+    const blendRate =
+      waveActive || inYawn || speaking || texting
+        ? 5.8
+        : woken || pokedActive
+          ? 4.8
+          : activeMicroAction !== "none"
+            ? 3.2
+            : 2.3;
     let weightSum = 0;
     for (const id of POSTURE_IDS) {
       const targetW = id === targetPosture ? 1 : 0;
@@ -305,8 +478,14 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       weights.desk_relaxed = 1;
     }
 
+    curTeaStage = clamp(
+      damp(curTeaStage, targetTeaStage, activeMicroAction === "tea" ? 6.0 : 7.5, dt),
+      0,
+      2,
+    );
+
     // 2. Spontaneous environmental glances (window or coffee mug/notebook)
-    if (isIdle && !waveActive && !tiltActive && stageMode !== "call") {
+    if (isClassicIdle) {
       if (t >= nextGlanceAt && t > glanceEndAt) {
         glanceStartAt = t;
         const dur = randRange(2.2, 3.4);
@@ -316,17 +495,14 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
 
         const pick = rng();
         if (pick < 0.45) {
-          // Glance warmly out the sunlit window to the left/right
           glanceTargetYaw = (rng() < 0.5 ? -1 : 1) * randRange(0.28, 0.38);
           glanceTargetPitch = -randRange(0.02, 0.06);
         } else if (pick < 0.8) {
-          // Glance down toward the stoneware coffee mug & notebook on the desk
           glanceTargetYaw = randRange(0.18, 0.28);
           glanceTargetPitch = randRange(0.14, 0.21);
         } else {
-          // Glance slightly off-side thoughtfully
-          glanceTargetYaw = -randRange(0.20, 0.30);
-          glanceTargetPitch = randRange(0.04, 0.10);
+          glanceTargetYaw = -randRange(0.2, 0.3);
+          glanceTargetPitch = randRange(0.04, 0.1);
         }
       }
     } else {
@@ -334,7 +510,6 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
     }
 
     const inGlance = t >= glanceStartAt && t <= glanceEndAt;
-    // Eyes lead head by ~150ms when starting a glance, and settle back slightly earlier
     const glanceElapsed = t - glanceStartAt;
     const glanceRemain = glanceEndAt - t;
     const eyeGlanceEnv = inGlance
@@ -345,13 +520,13 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       : 0;
 
     // 3. Spontaneous gentle shoulder relax & neck stretch roll
-    if (isIdle && !waveActive && !inGlance && t >= nextStretchAt && t > stretchEndAt) {
+    if (isClassicIdle && !inGlance && t >= nextStretchAt && t > stretchEndAt) {
       stretchStartAt = t;
       stretchEndAt = t + 2.6;
       stretchDir = rng() < 0.5 ? 1 : -1;
       nextStretchAt = stretchEndAt + randRange(20.0, 30.0);
     }
-    const inStretch = isIdle && t >= stretchStartAt && t <= stretchEndAt;
+    const inStretch = isClassicIdle && t >= stretchStartAt && t <= stretchEndAt;
     const stretchU = inStretch ? clamp((t - stretchStartAt) / 2.6, 0, 1) : 0;
     const stretchBell = inStretch ? Math.sin(stretchU * Math.PI) : 0;
     const stretchBlink = woken
@@ -361,13 +536,72 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
         : 0;
 
     // 4. Subtle occasional finger-tapping on desk mat in desk_relaxed
-    if (isIdle && weights.desk_relaxed > 0.65 && t >= nextTapAt && t > tapEndAt) {
+    if (isClassicIdle && weights.desk_relaxed > 0.65 && t >= nextTapAt && t > tapEndAt) {
       tapEndAt = t + randRange(1.8, 3.0);
       nextTapAt = tapEndAt + randRange(7.5, 14.0);
     }
-    const tapActive = isIdle && weights.desk_relaxed > 0.55 && t <= tapEndAt ? 1 : 0;
+    const tapActive = isClassicIdle && weights.desk_relaxed > 0.55 && t <= tapEndAt ? 1 : 0;
     const fingerTapL = tapActive * Math.max(0, Math.sin(t * 5.6)) * 0.16;
     const fingerTapR = tapActive * Math.max(0, Math.sin(t * 5.6 + 1.5)) * 0.18;
+
+    // 4b. Procedural activity channels scaled by matching posture weights
+    const wLaptop = weights.act_laptop;
+    const wDrawing = weights.act_drawing;
+    const wGaming = weights.act_gaming;
+    const wReading = weights.act_reading;
+
+    const typingBurst = clamp(Math.sin(t * 0.85) * 0.6 + 0.75, 0.2, 1);
+    const targetLaptopTapL =
+      wLaptop > 0.05 ? wLaptop * typingBurst * (0.5 + 0.5 * Math.sin(t * 11.4)) : 0;
+    const targetLaptopTapR =
+      wLaptop > 0.05 ? wLaptop * typingBurst * (0.5 + 0.5 * Math.sin(t * 12.2 + 1.9)) : 0;
+
+    const targetDrawStrokeX =
+      wDrawing > 0.05
+        ? wDrawing * (Math.sin(t * 2.7) * 0.65 + Math.sin(t * 5.9 + 0.8) * 0.35)
+        : 0;
+    const targetDrawStrokeZ =
+      wDrawing > 0.05
+        ? wDrawing * (Math.cos(t * 2.1 + 0.4) * 0.6 + Math.sin(t * 4.7) * 0.35)
+        : 0;
+
+    const targetGameThumbL =
+      wGaming > 0.05
+        ? wGaming * (Math.sin(t * 4.3) * 0.6 + Math.cos(t * 9.1) * 0.35)
+        : 0;
+    const targetGameThumbR =
+      wGaming > 0.05
+        ? wGaming * (Math.cos(t * 5.1 + 1.1) * 0.55 + Math.sin(t * 11.7) * 0.4)
+        : 0;
+
+    const isReadingNow = activity === "reading" && !higherPriorityEngaged && activeMicroAction === "none";
+    if (isReadingNow && !wasReading) {
+      nextPageTurnAt = t + randRange(1.4, 2.4);
+      pageTurnStartAt = -1;
+      pageTurnEndAt = -1;
+    }
+    wasReading = isReadingNow;
+    if (isReadingNow && wReading > 0.4) {
+      if (t >= nextPageTurnAt && t > pageTurnEndAt) {
+        pageTurnStartAt = t;
+        pageTurnEndAt = t + 1.3;
+        nextPageTurnAt = pageTurnEndAt + randRange(5.0, 9.0);
+      }
+    } else {
+      pageTurnEndAt = -1;
+    }
+    const inPageTurn =
+      isReadingNow && t >= pageTurnStartAt && t <= pageTurnEndAt && wReading > 0.25;
+    const pageTurnU = inPageTurn ? clamp((t - pageTurnStartAt) / 1.3, 0, 1) : 0;
+    const targetPageTurnPhase = inPageTurn ? Math.sin(pageTurnU * Math.PI) * wReading : 0;
+
+    curLaptopTapL = clamp(damp(curLaptopTapL, targetLaptopTapL, 14, dt), 0, 1);
+    curLaptopTapR = clamp(damp(curLaptopTapR, targetLaptopTapR, 14, dt), 0, 1);
+    curDrawStrokeX = clamp(damp(curDrawStrokeX, targetDrawStrokeX, 10, dt), -1, 1);
+    curDrawStrokeZ = clamp(damp(curDrawStrokeZ, targetDrawStrokeZ, 10, dt), -1, 1);
+    curGameThumbL = clamp(damp(curGameThumbL, targetGameThumbL, 14, dt), -1, 1);
+    curGameThumbR = clamp(damp(curGameThumbR, targetGameThumbR, 14, dt), -1, 1);
+    curPageTurnPhase = clamp(damp(curPageTurnPhase, targetPageTurnPhase, 14, dt), 0, 1);
 
     // 5. Layered organic breathing + relaxed asymmetric torso offsets per posture
     const breathPrimary = Math.sin(t * (sleeping ? 1.05 : 1.72));
@@ -382,6 +616,8 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
     const wWave = weights.wave_hi;
     const wStretch = weights.wake_stretch;
     const wYawn = weights.yawn_cover;
+    const wTeaReach = weights.micro_tea_reach;
+    const wTeaSip = weights.micro_tea_sip;
 
     // Positive spinePitch = gentle forward cozy lean; negative = lean back / chest arch
     const targetSpinePitch =
@@ -392,6 +628,12 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       wWave * 0.03 +
       wStretch * -0.08 +
       wYawn * -0.035 +
+      wLaptop * 0.07 +
+      wDrawing * 0.1 +
+      wGaming * 0.03 +
+      wReading * 0.06 +
+      wTeaReach * 0.06 +
+      wTeaSip * 0.01 +
       (drowsy && !inYawn ? 0.04 : 0) +
       (speaking ? 0.025 + speechLevel * 0.03 : 0) +
       breath * 0.013 -
@@ -404,6 +646,10 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       wNap * 0.03 +
       wWave * 0.04 +
       wStretch * Math.sin(t * 2.2) * 0.035 +
+      wLaptop * 0.01 +
+      wDrawing * -0.03 +
+      wReading * 0.02 +
+      wTeaReach * 0.08 +
       Math.sin(t * 0.34) * 0.022;
 
     const targetSpineRoll =
@@ -413,6 +659,8 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       wNap * 0.038 +
       wWave * 0.028 +
       wStretch * Math.sin(t * 1.9) * 0.025 +
+      wDrawing * -0.02 +
+      wGaming * Math.sin(t * 1.4) * 0.015 +
       sway;
 
     const targetChestPitch =
@@ -420,16 +668,21 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       wNap * 0.075 +
       wStretch * -0.07 +
       wYawn * -0.045 +
+      wLaptop * 0.03 +
+      wDrawing * 0.05 +
+      wReading * 0.03 +
+      wTeaSip * -0.02 +
       breath * 0.016 -
       stretchBell * 0.055;
 
-    // 6. Head & eye choreography (normalized downward-positive pitch; VrmCanvas multiplies by headDownSign)
+    // 6. Head & eye choreography
     let targetHeadYaw =
       pointerX * 0.14 +
       Math.sin(t * 0.41) * 0.028 +
       glanceTargetYaw * headGlanceEnv +
       wChin * -0.05 +
-      wLean * 0.04;
+      wLean * 0.04 +
+      wTeaReach * 0.1;
 
     let targetHeadPitch =
       pointerY * 0.075 +
@@ -437,13 +690,21 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       glanceTargetPitch * headGlanceEnv +
       wChin * 0.04 +
       wLean * -0.05 +
-      wNap * 0.28;
+      wNap * 0.28 +
+      wLaptop * 0.06 +
+      wDrawing * 0.14 +
+      wGaming * 0.05 +
+      wReading * 0.12 +
+      wTeaReach * 0.08 +
+      wTeaSip * -0.03;
 
     let targetHeadRoll =
       Math.sin(t * 0.49) * 0.026 +
       wChin * -0.105 +
       wLean * 0.045 +
       wNap * 0.11 +
+      wDrawing * -0.04 +
+      wTeaSip * 0.03 +
       stretchDir * stretchBell * 0.13;
 
     if (thinking) {
@@ -477,11 +738,13 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       targetHeadYaw += Math.sin(t * 1.9) * 0.042;
       targetHeadRoll += Math.sin(t * 1.3) * 0.028;
     } else if (userMicLevel > 0.08 && !sleeping) {
-      // Attentive listening nod when user talks
       targetHeadPitch += Math.sin(t * 4.2) * 0.048 * userMicLevel;
     }
 
-    const targetEyeX = pointerX * 0.42 + glanceTargetYaw * 1.35 * eyeGlanceEnv;
+    const targetEyeX =
+      pointerX * 0.42 +
+      glanceTargetYaw * 1.35 * eyeGlanceEnv +
+      wReading * Math.sin(t * 2.2) * 0.14;
     const targetEyeY = -pointerY * 0.26 - glanceTargetPitch * 1.05 * eyeGlanceEnv;
 
     curSpinePitch = clamp(damp(curSpinePitch, targetSpinePitch, 3.8, dt), -0.18, 0.24);
@@ -509,14 +772,19 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
     const smileBoost =
       waveActive || tiltActive
         ? 0.62
-        : t <= returnSmileUntil && isIdle
-          ? 0.11
-          : wChin > 0.5 && isIdle
-            ? 0.06
-            : 0;
+        : activeMicroAction === "tea" && wTeaSip > 0.4
+          ? 0.15
+          : activeMicroAction === "relaxing"
+            ? 0.12
+            : t <= returnSmileUntil && isIdle
+              ? 0.11
+              : wChin > 0.5 && isIdle
+                ? 0.06
+                : 0;
     const relaxedBoost =
       wLean * 0.14 +
       stretchBell * 0.24 +
+      (activeMicroAction === "relaxing" ? 0.12 : 0) +
       (woken ? wakeStretchEnv * 0.2 : 0) +
       (drowsy ? 0.22 : 0) +
       (sleeping ? 0.32 : 0);
@@ -542,6 +810,15 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
       drowsyBlink: curDrowsyBlink,
       smileBoost,
       relaxedBoost,
+      activeMicroAction,
+      teaStage: curTeaStage,
+      drawStrokeX: curDrawStrokeX,
+      drawStrokeZ: curDrawStrokeZ,
+      gameThumbL: curGameThumbL,
+      gameThumbR: curGameThumbR,
+      pageTurnPhase: curPageTurnPhase,
+      laptopTapL: curLaptopTapL,
+      laptopTapR: curLaptopTapR,
     };
   };
 

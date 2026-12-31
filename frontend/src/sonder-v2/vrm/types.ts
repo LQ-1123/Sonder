@@ -13,6 +13,9 @@ export type VrmMoodState =
 export type DaylightPhase = "dawn" | "day" | "dusk" | "night";
 export type WeatherCondition = "clear" | "cloudy" | "rain" | "storm" | "snow" | "fog";
 export type VrmStageMode = "desk" | "panorama" | "call" | "studio";
+export type DeskActivityId = "laptop" | "drawing" | "gaming" | "reading" | "sleep" | "idle";
+export type MicroActionId = "none" | "tea" | "relaxing";
+export type MicroActionTrigger = { kind: Exclude<MicroActionId, "none">; seq: number };
 
 export interface VrmAppearanceConfig {
   presetId: VrmPresetId;
@@ -238,4 +241,14 @@ export function computeWakeExpiryDelayMs(
   const targetMs = Date.parse(state.wake_until);
   if (!Number.isFinite(targetMs)) return null;
   return Math.max(50, targetMs + 350 - nowMs);
+}
+
+export function computeScheduleRefreshDelayMs(
+  endAtIso: string | null | undefined,
+  nowMs = Date.now(),
+): number | null {
+  if (!endAtIso) return null;
+  const targetMs = Date.parse(endAtIso);
+  if (!Number.isFinite(targetMs)) return null;
+  return Math.max(50, targetMs - nowMs + 500);
 }
