@@ -1737,7 +1737,7 @@ export function VrmCanvas({
               ? [-1.2, -0.6, 0, 0.6, 1.2]
               : [-1.35, -0.9, -0.45, 0, 0.45, 0.9, 1.35];
             const hXCands = [-0.26, 0, 0.26];
-            const hYCands = compactGrid ? [-0.2, 0.2] : [-0.22, 0, 0.22];
+            const hYCands = compactGrid ? [-0.2, 0, 0.2] : [-0.22, 0, 0.22];
             const hZCands = [-0.18, 0, 0.18];
             for (const lX of lXRollCands) {
               for (const hX of hXCands) {
@@ -2985,7 +2985,15 @@ export function VrmCanvas({
         const renderFrame = (dt: number) => {
           elapsed += dt;
           const curMood = moodRef.current;
-          const sleeping = curMood === "sleeping";
+          const curActivity = currentActivityRef.current;
+          const speech = vrmSpeechBus.sampleSpeech(elapsed);
+          const speaking = curMood === "speaking" || speech.level > 0.04;
+          const sleeping =
+            curMood === "sleeping" ||
+            (curMood === "idle" &&
+              !speaking &&
+              stageModeRef.current !== "call" &&
+              curActivity === "sleep");
           const texting = curMood === "texting";
           const woken = curMood === "woken";
           const drowsy = curMood === "drowsy";
@@ -2993,9 +3001,6 @@ export function VrmCanvas({
           if (pokeImpulseRef.current > 0) {
             pokeImpulseRef.current = Math.max(0, pokeImpulseRef.current - dt);
           }
-
-          const speech = vrmSpeechBus.sampleSpeech(elapsed);
-          const speaking = curMood === "speaking" || speech.level > 0.04;
 
           const smooth01 = (edge0: number, edge1: number, x: number) => {
             const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -3039,7 +3044,6 @@ export function VrmCanvas({
 
           // Step living seated choreographer (relaxed posture cycling, activities, micro-actions, glances, stretches, waves!)
           const ptr = pointerRef.current;
-          const curActivity = currentActivityRef.current;
           const choreo = choreographer.step({
             dt,
             elapsed,
@@ -3600,7 +3604,7 @@ export function VrmCanvas({
                 lookAtTarget.position.y = damp(lookAtTarget.position.y, deskPhonePos.y, 8, dt);
                 lookAtTarget.position.z = damp(lookAtTarget.position.z, deskPhonePos.z, 8, dt);
               } else if (engageActivityGaze && choreo.activeMicroAction === "relaxing") {
-                // Soft gaze upward & sideways toward daylight/window curtains
+                // Natural sideways/upward daydream glance
                 lookAtTarget.position.x = damp(lookAtTarget.position.x, 0.95, 4.5, dt);
                 lookAtTarget.position.y = damp(
                   lookAtTarget.position.y,
