@@ -48,11 +48,64 @@ export function checkPropZonesClear(
   return overlaps;
 }
 
+/**
+ * Single source of truth for movable prop rest/active coordinates and lid articulation.
+ * Shared across `activityProps.ts`, `propTransitions.ts`, and `VrmCanvas.tsx`.
+ */
+export const DESK_PROP_LAYOUT = {
+  matThick: 0.0035,
+  laptopActive: { x: -0.02, zOffset: 0.21, yOffset: 0.0035 },
+  laptopParkedCenter: { x: -0.02, zOffset: 0.43, yOffset: 0.0035 },
+  laptopParkedSide: { x: -0.34, zOffset: 0.455, yOffset: 0 },
+  laptopBaseH: 0.009,
+  laptopD: 0.19,
+  lidDepth: 0.186,
+  lidClosedRad: (12 * Math.PI) / 180,
+  lidOpenRad: (108 * Math.PI) / 180,
+  sketchParked: { x: -0.46, zOffset: 0.26, yOffset: 0, yaw: 0.08 },
+  sketchActive: { x: -0.03, zOffset: 0.2, yOffset: 0.0035, yaw: -0.03 },
+  consoleRest: {
+    x: 0.46,
+    zOffset: 0.145,
+    yOffset: 0.05,
+    rotX: -0.56,
+    rotY: -Math.PI / 2,
+    rotZ: 0,
+  },
+  bookRest: {
+    x: 0.36,
+    zOffset: 0.37,
+    yOffset: 0.0035,
+    yaw: -0.08,
+    spineLocalX: -0.061,
+    centerY: 0.011,
+  },
+} as const;
+
+export interface PropCarryOverrides {
+  pencilInHand?: boolean;
+  consoleInHand?: boolean;
+  bookInHand?: boolean;
+}
+
+export interface DeskPropExplicitPoses {
+  laptopX: number;
+  laptopY: number;
+  laptopZ: number;
+  /** 0 = closed (12°), 1 = open (108°). */
+  laptopLidOpen: number;
+  sketchX: number;
+  sketchY: number;
+  sketchZ: number;
+  sketchYaw: number;
+}
+
 export interface PropVisibilityInput {
   activeActivity: DeskActivityId;
   activeMicroAction: MicroActionId;
   teaStage: number;
   holdingPhone: boolean;
+  propCarry?: PropCarryOverrides;
 }
 
 export interface PropVisibilityState {
@@ -76,13 +129,19 @@ export interface PropVisibilityState {
 export function resolvePropVisibilityState(
   input: PropVisibilityInput,
 ): PropVisibilityState {
-  const { activeActivity, activeMicroAction, teaStage, holdingPhone } = input;
+  const { activeActivity, activeMicroAction, teaStage, holdingPhone, propCarry } = input;
   const isMainActivityActive = !holdingPhone && activeMicroAction === "none";
 
   const handPhoneVisible = holdingPhone;
-  const handPencilVisible = isMainActivityActive && activeActivity === "drawing";
-  const handConsoleVisible = isMainActivityActive && activeActivity === "gaming";
-  const handBookVisible = isMainActivityActive && activeActivity === "reading";
+  const handPencilVisible = propCarry
+    ? isMainActivityActive && Boolean(propCarry.pencilInHand)
+    : isMainActivityActive && activeActivity === "drawing";
+  const handConsoleVisible = propCarry
+    ? isMainActivityActive && Boolean(propCarry.consoleInHand)
+    : isMainActivityActive && activeActivity === "gaming";
+  const handBookVisible = propCarry
+    ? isMainActivityActive && Boolean(propCarry.bookInHand)
+    : isMainActivityActive && activeActivity === "reading";
   const handCupVisible =
     !holdingPhone && activeMicroAction === "tea" && teaStage >= 0.96;
 
@@ -107,6 +166,7 @@ export interface DeskActivityUpdateInput {
   daylight: DaylightPhase;
   isSleeping: boolean;
   elapsedSec: number;
+  explicitPoses?: DeskPropExplicitPoses;
 }
 
 export interface DeskActivityPropsHandle {
@@ -119,6 +179,8 @@ export interface HandActivityUpdateInput {
   elapsedSec: number;
   daylight: DaylightPhase;
   pageTurnPhase: number;
+  /** 0 = closed hardcover matching deskBook, 1 = open reading spread. Defaults to 1. */
+  bookOpen?: number;
 }
 
 export interface HandActivityPropsHandle {
@@ -1042,51 +1104,76 @@ export function buildDeskActivityProps(
       lastElapsed < 0 ? 0.05 : Math.min(0.2, Math.max(0.001, input.elapsedSec - lastElapsed));
     lastElapsed = input.elapsedSec;
 
-    const { activity, microAction, visibility, daylight, isSleeping } = input;
+    const { activity, microAction, visibility, daylight, isSleeping, explicitPoses } = input;
     const laptopActive = activity === "laptop" && !isSleeping && visibility.deskPhoneVisible;
     const drawingActive =
       activity === "drawing" && !isSleeping && visibility.deskPhoneVisible && microAction === "none";
-
-    // Articulated laptop lid (12° closed ↔ 108° open) & slide
-    // Slide closed laptop sideways during drawing so it does not occlude the sketchbook from +Z camera
-    const targetLid = laptopActive ? lidOpenRad : lidClosedRad;
-    const targetLaptopX = drawingActive ? laptopDrawingParkedX : laptopParkedX;
-    const targetLaptopZ = laptopActive
-      ? laptopActiveZ
-      : drawingActive
-        ? laptopDrawingParkedZ
-        : laptopParkedZ;
-    const targetLaptopY = drawingActive ? deskY : deskY + matThick;
-    lidGroup.rotation.x = dampVal(lidGroup.rotation.x, targetLid, 5.5, dt);
-    laptopGroup.position.x = dampVal(laptopGroup.position.x, targetLaptopX, 5.0, dt);
-    laptopGroup.position.z = dampVal(laptopGroup.position.z, targetLaptopZ, 5.0, dt);
-    laptopGroup.position.y = dampVal(laptopGroup.position.y, targetLaptopY, 6.0, dt);
-
     const nightLike = daylight === "night" || daylight === "dusk";
-    const targetScreenEmissive = laptopActive ? (nightLike ? 1.15 : 0.72) : 0.02;
-    const targetLightIntensity = laptopActive ? (nightLike ? 0.55 : 0.24) : 0;
-    laptopScreenMat.emissiveIntensity = dampVal(
-      laptopScreenMat.emissiveIntensity,
-      targetScreenEmissive,
-      6.0,
-      dt,
-    );
-    laptopGlowLight.intensity = dampVal(
-      laptopGlowLight.intensity,
-      targetLightIntensity,
-      6.0,
-      dt,
-    );
 
-    // Sketchbook slide (parked ↔ active center work zone)
-    const targetSketchX = drawingActive ? sketchActiveX : sketchParkedX;
-    const targetSketchZ = drawingActive ? sketchActiveZ : sketchParkedZ;
-    const targetSketchY = drawingActive ? deskY + matThick : deskY;
-    const targetSketchYaw = drawingActive ? -0.03 : 0.08;
-    sketchbookGroup.position.x = dampVal(sketchbookGroup.position.x, targetSketchX, 5.2, dt);
-    sketchbookGroup.position.z = dampVal(sketchbookGroup.position.z, targetSketchZ, 5.2, dt);
-    sketchbookGroup.position.y = dampVal(sketchbookGroup.position.y, targetSketchY, 6.0, dt);
-    sketchbookGroup.rotation.y = dampVal(sketchbookGroup.rotation.y, targetSketchYaw, 5.2, dt);
+    if (explicitPoses) {
+      const lidOpen = Math.min(1, Math.max(0, explicitPoses.laptopLidOpen));
+      lidGroup.rotation.x = lidClosedRad + (lidOpenRad - lidClosedRad) * lidOpen;
+      laptopGroup.position.set(
+        explicitPoses.laptopX,
+        explicitPoses.laptopY,
+        explicitPoses.laptopZ,
+      );
+
+      const screenScale = Math.min(1, Math.max(0, (lidOpen - 0.12) / 0.72));
+      const baseScreen = nightLike ? 1.15 : 0.72;
+      const baseLight = nightLike ? 0.55 : 0.24;
+      laptopScreenMat.emissiveIntensity = isSleeping
+        ? 0.02
+        : 0.02 + (baseScreen - 0.02) * screenScale;
+      laptopGlowLight.intensity = isSleeping ? 0 : baseLight * screenScale;
+
+      sketchbookGroup.position.set(
+        explicitPoses.sketchX,
+        explicitPoses.sketchY,
+        explicitPoses.sketchZ,
+      );
+      sketchbookGroup.rotation.y = explicitPoses.sketchYaw;
+    } else {
+      // Articulated laptop lid (12° closed ↔ 108° open) & slide
+      // Slide closed laptop sideways during drawing so it does not occlude the sketchbook from +Z camera
+      const targetLid = laptopActive ? lidOpenRad : lidClosedRad;
+      const targetLaptopX = drawingActive ? laptopDrawingParkedX : laptopParkedX;
+      const targetLaptopZ = laptopActive
+        ? laptopActiveZ
+        : drawingActive
+          ? laptopDrawingParkedZ
+          : laptopParkedZ;
+      const targetLaptopY = drawingActive ? deskY : deskY + matThick;
+      lidGroup.rotation.x = dampVal(lidGroup.rotation.x, targetLid, 5.5, dt);
+      laptopGroup.position.x = dampVal(laptopGroup.position.x, targetLaptopX, 5.0, dt);
+      laptopGroup.position.z = dampVal(laptopGroup.position.z, targetLaptopZ, 5.0, dt);
+      laptopGroup.position.y = dampVal(laptopGroup.position.y, targetLaptopY, 6.0, dt);
+
+      const targetScreenEmissive = laptopActive ? (nightLike ? 1.15 : 0.72) : 0.02;
+      const targetLightIntensity = laptopActive ? (nightLike ? 0.55 : 0.24) : 0;
+      laptopScreenMat.emissiveIntensity = dampVal(
+        laptopScreenMat.emissiveIntensity,
+        targetScreenEmissive,
+        6.0,
+        dt,
+      );
+      laptopGlowLight.intensity = dampVal(
+        laptopGlowLight.intensity,
+        targetLightIntensity,
+        6.0,
+        dt,
+      );
+
+      // Sketchbook slide (parked ↔ active center work zone)
+      const targetSketchX = drawingActive ? sketchActiveX : sketchParkedX;
+      const targetSketchZ = drawingActive ? sketchActiveZ : sketchParkedZ;
+      const targetSketchY = drawingActive ? deskY + matThick : deskY;
+      const targetSketchYaw = drawingActive ? -0.03 : 0.08;
+      sketchbookGroup.position.x = dampVal(sketchbookGroup.position.x, targetSketchX, 5.2, dt);
+      sketchbookGroup.position.z = dampVal(sketchbookGroup.position.z, targetSketchZ, 5.2, dt);
+      sketchbookGroup.position.y = dampVal(sketchbookGroup.position.y, targetSketchY, 6.0, dt);
+      sketchbookGroup.rotation.y = dampVal(sketchbookGroup.rotation.y, targetSketchYaw, 5.2, dt);
+    }
 
     // Strict mutually exclusive visibility synced from resolvePropVisibilityState
     deskPencil.visible = visibility.deskPencilVisible;
@@ -1236,10 +1323,17 @@ export function buildHandActivityProps(
     handConsoleBuilt.screenMat.emissiveIntensity = (nightLike ? 0.85 : 0.48) * pulse;
     consoleGlowLight.intensity = (nightLike ? 0.42 : 0.18) * pulse;
 
+    // Articulate hardcover wings smoothly between closed (0 → ±1.50 rad) and open (1 → ±0.14 rad)
+    const bookOpen = Math.min(1, Math.max(0, input.bookOpen ?? 1));
+    const wingAngle = 1.5 + (0.14 - 1.5) * bookOpen;
+    leftWing.rotation.z = -wingAngle;
+    rightWing.rotation.z = wingAngle;
+
     const clamped = Math.min(1, Math.max(0, input.pageTurnPhase));
     const eased = clamped * clamped * (3 - 2 * clamped);
     turningLeaf.rotation.z = 0.14 + eased * (Math.PI - 0.28);
-    turningLeaf.visible = input.pageTurnPhase > 0.02 && input.pageTurnPhase < 0.98;
+    turningLeaf.visible =
+      bookOpen > 0.92 && input.pageTurnPhase > 0.02 && input.pageTurnPhase < 0.98;
   };
 
   const dispose = () => {

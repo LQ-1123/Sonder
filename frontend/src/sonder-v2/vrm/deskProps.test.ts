@@ -403,8 +403,53 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
       hand.update({ elapsedSec: 2.0, daylight: "day", pageTurnPhase: 1 });
       expect(hand.turningLeaf.rotation.z).toBeCloseTo(Math.PI - 0.14, 4);
       expect(hand.turningLeaf.visible).toBe(false);
+
+      // Verify closed bookOpen=0 folds wings cleanly and hides turningLeaf
+      hand.update({ elapsedSec: 2.5, daylight: "day", pageTurnPhase: 0.5, bookOpen: 0 });
+      expect(hand.turningLeaf.visible).toBe(false);
+      const bookChildren = hand.handBook.children;
+      expect(bookChildren[0].rotation.z).toBeCloseTo(-1.5, 4);
+      expect(bookChildren[1].rotation.z).toBeCloseTo(1.5, 4);
     } finally {
       hand.dispose();
+    }
+  });
+
+  it("applies explicitPoses and propCarry overrides strictly in buildSeatedDeskSet", () => {
+    const desk = buildSeatedDeskSet(THREE, SAMPLE_ANCHORS);
+    try {
+      const laptop = desk.group.getObjectByName("sv2-desk-laptop")!;
+      const lid = desk.group.getObjectByName("sv2-desk-laptop-lid")!;
+      const sketchbook = desk.group.getObjectByName("sv2-desk-sketchbook")!;
+      const deskBook = desk.group.getObjectByName("sv2-desk-reading-book")!;
+
+      desk.update("day", false, 1.0, false, -1, {
+        activity: "idle",
+        microAction: "none",
+        teaStage: 0,
+        pageTurnPhase: 0,
+        holdingPhone: false,
+        propCarry: { bookInHand: true },
+        explicitPoses: {
+          laptopX: -0.18,
+          laptopY: SAMPLE_ANCHORS.deskTopY + 0.002,
+          laptopZ: SAMPLE_ANCHORS.deskNearZ + 0.33,
+          laptopLidOpen: 0.5,
+          sketchX: -0.24,
+          sketchY: SAMPLE_ANCHORS.deskTopY + 0.001,
+          sketchZ: SAMPLE_ANCHORS.deskNearZ + 0.23,
+          sketchYaw: 0.02,
+        },
+      });
+
+      expect(laptop.position.x).toBeCloseTo(-0.18, 5);
+      expect(laptop.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.33, 5);
+      expect(lid.rotation.x).toBeCloseTo(((12 + 108) * 0.5 * Math.PI) / 180, 4);
+      expect(sketchbook.position.x).toBeCloseTo(-0.24, 5);
+      expect(sketchbook.rotation.y).toBeCloseTo(0.02, 5);
+      expect(deskBook.visible).toBe(false);
+    } finally {
+      desk.dispose();
     }
   });
 });

@@ -6,6 +6,7 @@ import type { VRM } from "@pixiv/three-vrm";
 
 import {
   buildHandActivityProps,
+  DESK_PROP_LAYOUT,
   PROP_RESTING_ZONES,
   resolvePropVisibilityState,
   type HandActivityPropsHandle,
@@ -37,6 +38,10 @@ import {
 } from "./fingerPose";
 import { buildRealisticPhone, type RealisticPhoneHandle } from "./phoneMesh";
 import { setVrmPortrait } from "./portraitStore";
+import {
+  createPropTransitionController,
+  type LaptopSlot,
+} from "./propTransitions";
 import {
   buildPanoramaEnvironment,
   clampCameraInsideRoom,
@@ -1976,6 +1981,7 @@ export function VrmCanvas({
           avoidNotebook?: boolean;
           compactGrid?: boolean;
           calSpinePitch?: number;
+          calSpineYaw?: number;
           calChestPitch?: number;
           minLandmarkY?: number;
           cupInHandMatrix?: THREE_TYPE.Matrix4;
@@ -2022,6 +2028,7 @@ export function VrmCanvas({
             avoidNotebook = false,
             compactGrid = false,
             calSpinePitch = 0,
+            calSpineYaw = 0,
             calChestPitch = 0,
             minLandmarkY,
             cupInHandMatrix,
@@ -2044,8 +2051,11 @@ export function VrmCanvas({
           };
           if (!upper || !lower || !rawUpper || !rawLower || !rawHand) return fallback;
 
-          // Apply runtime spine & chest pitch BEFORE Phase 1 & Phase 2
-          if (spineBone) spineBone.rotation.x = spineForwardSign * calSpinePitch;
+          // Apply runtime spine & chest pitch/yaw BEFORE Phase 1 & Phase 2
+          if (spineBone) {
+            spineBone.rotation.x = spineForwardSign * calSpinePitch;
+            spineBone.rotation.y = calSpineYaw;
+          }
           if (chestBone) chestBone.rotation.x = spineForwardSign * calChestPitch;
           if (hand) hand.rotation.set(0, 0, 0);
           if (fingerPoseForWrist && handAxes) {
@@ -2541,11 +2551,14 @@ export function VrmCanvas({
             }
           }
 
-          // Restore clean relaxed idle pose AND reset spine/chest pitch back to 0!
+          // Restore clean relaxed idle pose AND reset spine/chest pitch/yaw back to 0!
           upper.rotation.set(0.06, 0, dropSign * 1.18);
           lower.rotation.set(0, flexSign * 0.14, dropSign * 0.06);
           if (hand) hand.rotation.set(0, 0, 0);
-          if (spineBone) spineBone.rotation.x = 0;
+          if (spineBone) {
+            spineBone.rotation.x = 0;
+            spineBone.rotation.y = 0;
+          }
           if (chestBone) chestBone.rotation.x = 0;
           applyHandCurl(fingers, thumb, fAxis, tAxis, 0.14, 0);
           humanoid?.update();
@@ -3538,6 +3551,379 @@ export function VrmCanvas({
           curlForWrist: 0.68,
         });
 
+        // Calibrate 9 coordinate-aligned prop-interaction milestone arm poses for seamless transitions
+        const rightLaptopLidOpen = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.11, dY + 0.185, dZ + 0.34),
+          minElbowY: dY + 0.06,
+          minHandY: dY + 0.14,
+          minHandZ: dZ + 0.12,
+          compactGrid: true,
+          calSpinePitch: 0.1,
+          wristMode: "palm_down",
+          curlForWrist: 0.24,
+        });
+        const rightLaptopLidMid = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.11, dY + 0.135, dZ + 0.21),
+          minElbowY: dY + 0.05,
+          minHandY: dY + 0.1,
+          minHandZ: dZ + 0.08,
+          compactGrid: true,
+          calSpinePitch: 0.1,
+          wristMode: "palm_down",
+          curlForWrist: 0.22,
+        });
+        const rightLaptopActiveTop = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.09, dY + 0.048, dZ + 0.155),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.036,
+          minHandZ: dZ + 0.06,
+          compactGrid: true,
+          calSpinePitch: 0.08,
+          minLandmarkY: dY + 0.024,
+          wristMode: "palm_down",
+          curlForWrist: 0.22,
+        });
+        const rightLaptopParkedTop = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.09, dY + 0.048, dZ + 0.315),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.036,
+          minHandZ: dZ + 0.08,
+          compactGrid: true,
+          calSpinePitch: 0.16,
+          minLandmarkY: dY + 0.024,
+          wristMode: "palm_down",
+          curlForWrist: 0.22,
+        });
+        const rightLaptopSideParkedTop = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.32, dY + 0.048, dZ + 0.335),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.036,
+          minHandZ: dZ + 0.08,
+          compactGrid: true,
+          calSpinePitch: 0.16,
+          calSpineYaw: 0.12,
+          minLandmarkY: dY + 0.024,
+          wristMode: "palm_down",
+          curlForWrist: 0.22,
+        });
+        const leftBookDeskGrab = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.3, dY + 0.048, dZ + 0.29),
+          minElbowY: dY + 0.038,
+          minHandY: dY + 0.036,
+          minHandZ: dZ + 0.08,
+          compactGrid: true,
+          calSpinePitch: 0.16,
+          calSpineYaw: -0.14,
+          minLandmarkY: dY + 0.022,
+          wristMode: "palm_down",
+          curlForWrist: 0.56,
+        });
+        const leftConsoleDeskGrab = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.41, dY + 0.072, dZ + 0.11),
+          minElbowY: dY + 0.038,
+          minHandY: dY + 0.05,
+          minHandZ: dZ + 0.04,
+          compactGrid: true,
+          calSpinePitch: 0.1,
+          calSpineYaw: -0.1,
+          wristMode: "hold_side",
+          curlForWrist: 0.64,
+        });
+        const rightSketchParkedTouch = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.34, dY + 0.046, dZ + 0.21),
+          minElbowY: dY + 0.038,
+          minHandY: dY + 0.036,
+          minHandZ: dZ + 0.06,
+          compactGrid: true,
+          calSpinePitch: 0.12,
+          calSpineYaw: 0.1,
+          minLandmarkY: dY + 0.02,
+          wristMode: "palm_down",
+          curlForWrist: 0.24,
+        });
+        const rightSketchActiveTouch = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.05, dY + 0.046, dZ + 0.18),
+          minElbowY: dY + 0.038,
+          minHandY: dY + 0.036,
+          minHandZ: dZ + 0.06,
+          compactGrid: true,
+          calSpinePitch: 0.1,
+          minLandmarkY: dY + 0.02,
+          wristMode: "palm_down",
+          curlForWrist: 0.24,
+        });
+
+        // Measure calibrated world XZ hand anchors for coordinate-coupled sliding props
+        const measureRightIdxXZ = (
+          pose: ArmPoseAngles,
+          spPitch: number,
+          spYaw: number,
+        ): { x: number; z: number } => {
+          const out = new THREE.Vector3();
+          if (rightUpperArm && rightLowerArm && rightHandBone && (rawRightIndexProx ?? rawRightHand)) {
+            if (spineBone) {
+              spineBone.rotation.x = spineForwardSign * spPitch;
+              spineBone.rotation.y = spYaw;
+            }
+            if (chestBone) chestBone.rotation.x = 0;
+            rightUpperArm.rotation.set(pose.uX, pose.uY, pose.uZ);
+            rightLowerArm.rotation.set(pose.lX, pose.lY, pose.lZ);
+            rightHandBone.rotation.set(pose.hX, pose.hY, pose.hZ);
+            humanoid?.update();
+            vrm.scene.updateMatrixWorld(true);
+            (rawRightIndexProx ?? rawRightHand)!.getWorldPosition(out);
+            if (spineBone) {
+              spineBone.rotation.x = 0;
+              spineBone.rotation.y = 0;
+            }
+          }
+          return { x: out.x, z: out.z };
+        };
+        const handLapActiveXZ = measureRightIdxXZ(rightLaptopActiveTop, 0.08, 0);
+        const handLapCenterXZ = measureRightIdxXZ(rightLaptopParkedTop, 0.16, 0);
+        const handLapSideXZ = measureRightIdxXZ(rightLaptopSideParkedTop, 0.16, 0.12);
+        const handSketchParkXZ = measureRightIdxXZ(rightSketchParkedTouch, 0.12, 0.1);
+        const handSketchActiveXZ = measureRightIdxXZ(rightSketchActiveTouch, 0.1, 0);
+
+        // Compute rigid hand-local pickup matrices for closed desk book & resting console (zero pop!)
+        const M_bookInLeftHand = new THREE.Matrix4();
+        const M_consoleInLeftHand = new THREE.Matrix4();
+        if (leftUpperArm && leftLowerArm && leftHandBone && rawLeftHand) {
+          // 1. Closed navy book aligned identically to deskBook at DESK_PROP_LAYOUT.bookRest
+          const bRest = DESK_PROP_LAYOUT.bookRest;
+          const bQuat = new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(0, bRest.yaw, -Math.PI / 2, "YXZ"),
+          );
+          const bSpineOffset = new THREE.Vector3(bRest.spineLocalX, bRest.centerY, 0).applyEuler(
+            new THREE.Euler(0, bRest.yaw, 0),
+          );
+          const bWorldPos = new THREE.Vector3(
+            bRest.x + bSpineOffset.x,
+            dY + bRest.yOffset + bSpineOffset.y,
+            dZ + bRest.zOffset + bSpineOffset.z,
+          );
+          const M_deskBookClosed = new THREE.Matrix4().compose(
+            bWorldPos,
+            bQuat,
+            new THREE.Vector3(1, 1, 1),
+          );
+
+          if (spineBone) {
+            spineBone.rotation.x = spineForwardSign * 0.16;
+            spineBone.rotation.y = -0.14;
+          }
+          if (chestBone) chestBone.rotation.x = 0;
+          leftUpperArm.rotation.set(leftBookDeskGrab.uX, leftBookDeskGrab.uY, leftBookDeskGrab.uZ);
+          leftLowerArm.rotation.set(leftBookDeskGrab.lX, leftBookDeskGrab.lY, leftBookDeskGrab.lZ);
+          leftHandBone.rotation.set(leftBookDeskGrab.hX, leftBookDeskGrab.hY, leftBookDeskGrab.hZ);
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          rawLeftHand.updateWorldMatrix(true, false);
+          M_bookInLeftHand.multiplyMatrices(
+            rawLeftHand.matrixWorld.clone().invert(),
+            M_deskBookClosed,
+          );
+
+          // 2. Resting handheld console aligned identically to deskConsole at DESK_PROP_LAYOUT.consoleRest
+          const cRest = DESK_PROP_LAYOUT.consoleRest;
+          const cQuat = new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(cRest.rotX, cRest.rotY, cRest.rotZ, "YXZ"),
+          );
+          const cWorldPos = new THREE.Vector3(cRest.x, dY + cRest.yOffset, dZ + cRest.zOffset);
+          const M_deskConsoleRest = new THREE.Matrix4().compose(
+            cWorldPos,
+            cQuat,
+            new THREE.Vector3(1, 1, 1),
+          );
+
+          if (spineBone) {
+            spineBone.rotation.x = spineForwardSign * 0.1;
+            spineBone.rotation.y = -0.1;
+          }
+          leftUpperArm.rotation.set(
+            leftConsoleDeskGrab.uX,
+            leftConsoleDeskGrab.uY,
+            leftConsoleDeskGrab.uZ,
+          );
+          leftLowerArm.rotation.set(
+            leftConsoleDeskGrab.lX,
+            leftConsoleDeskGrab.lY,
+            leftConsoleDeskGrab.lZ,
+          );
+          leftHandBone.rotation.set(
+            leftConsoleDeskGrab.hX,
+            leftConsoleDeskGrab.hY,
+            leftConsoleDeskGrab.hZ,
+          );
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+          rawLeftHand.updateWorldMatrix(true, false);
+          M_consoleInLeftHand.multiplyMatrices(
+            rawLeftHand.matrixWorld.clone().invert(),
+            M_deskConsoleRest,
+          );
+
+          if (spineBone) {
+            spineBone.rotation.x = 0;
+            spineBone.rotation.y = 0;
+          }
+          humanoid?.update();
+          vrm.scene.updateMatrixWorld(true);
+        }
+
         const rightPostures: Record<SeatedPostureId, ArmPoseAngles> = {
           desk_relaxed: rightDeskRelaxed,
           chin_rest: rightChinRest,
@@ -4032,7 +4418,86 @@ export function VrmCanvas({
         };
 
         const choreographer = createSeatedChoreographer();
+        const propTransitionCtrl = createPropTransitionController();
         let lastMicroAction: MicroActionId = "none";
+        const laptopSlotPos = (slot: LaptopSlot): { x: number; y: number; z: number } => {
+          const L = DESK_PROP_LAYOUT;
+          const s =
+            slot === "active"
+              ? L.laptopActive
+              : slot === "side"
+                ? L.laptopParkedSide
+                : L.laptopParkedCenter;
+          return { x: s.x, y: dY + s.yOffset, z: dZ + s.zOffset };
+        };
+        const laptopHandXZ = (slot: LaptopSlot): { x: number; z: number } =>
+          slot === "active"
+            ? handLapActiveXZ
+            : slot === "side"
+              ? handLapSideXZ
+              : handLapCenterXZ;
+        const blendPosePair = (
+          a: ArmPoseAngles,
+          b: ArmPoseAngles,
+          t: number,
+        ): ArmPoseAngles => {
+          const u = Math.max(0, Math.min(1, t));
+          return {
+            uX: a.uX + (b.uX - a.uX) * u,
+            uY: a.uY + (b.uY - a.uY) * u,
+            uZ: a.uZ + (b.uZ - a.uZ) * u,
+            lX: a.lX + (b.lX - a.lX) * u,
+            lY: a.lY + (b.lY - a.lY) * u,
+            lZ: a.lZ + (b.lZ - a.lZ) * u,
+            hX: a.hX + (b.hX - a.hX) * u,
+            hY: a.hY + (b.hY - a.hY) * u,
+            hZ: a.hZ + (b.hZ - a.hZ) * u,
+          };
+        };
+        const evalQuadBezierPose = (
+          p0: ArmPoseAngles,
+          p1: ArmPoseAngles,
+          p2: ArmPoseAngles,
+          t: number,
+        ): ArmPoseAngles => {
+          const u = Math.max(0, Math.min(1, t));
+          const inv = 1 - u;
+          const evalField = (k: keyof ArmPoseAngles) =>
+            inv * inv * p0[k] + 2 * inv * u * p1[k] + u * u * p2[k];
+          return {
+            uX: evalField("uX"),
+            uY: evalField("uY"),
+            uZ: evalField("uZ"),
+            lX: evalField("lX"),
+            lY: evalField("lY"),
+            lZ: evalField("lZ"),
+            hX: evalField("hX"),
+            hY: evalField("hY"),
+            hZ: evalField("hZ"),
+          };
+        };
+        const projectHandAlongSegment = (
+          hx: number,
+          hz: number,
+          ax: number,
+          az: number,
+          bx: number,
+          bz: number,
+        ): number | null => {
+          const vx = bx - ax;
+          const vz = bz - az;
+          const lenSq = vx * vx + vz * vz;
+          if (lenSq < 1e-5) return null;
+          return Math.max(0, Math.min(1, ((hx - ax) * vx + (hz - az) * vz) / lenSq));
+        };
+        const tmpCarryPos = new THREE.Vector3();
+        const tmpCarryQuat = new THREE.Quaternion();
+        const tmpDeskPencilPos = new THREE.Vector3();
+        const tmpDeskPencilQuat = new THREE.Quaternion();
+        const tmpLiveHandIdx = new THREE.Vector3();
+        const tmpBookTargetQuat = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(-0.58, 0, 0, "YXZ"),
+        );
         const blendArmPose = (
           map: Record<SeatedPostureId, ArmPoseAngles>,
           w: Record<SeatedPostureId, number>,
@@ -4184,6 +4649,22 @@ export function VrmCanvas({
                 : reachT;
           deskGlanceBlend = damp(deskGlanceBlend, targetDeskGlance, wantPhone ? 8.2 : 10.0, dt);
 
+          // Step physical prop transition state machine (freezes cleanly when phone/tea/sleep interrupts)
+          const holdingPhone = phoneStage >= 0.96;
+          const transitionPaused =
+            holdingPhone ||
+            sleeping ||
+            speaking ||
+            woken ||
+            drowsy ||
+            curMood === "thinking" ||
+            lastMicroAction !== "none";
+          const propTransition = propTransitionCtrl.step({
+            dt,
+            desiredActivity: curActivity,
+            paused: transitionPaused,
+          });
+
           // Step living seated choreographer (relaxed posture cycling, activities, micro-actions, glances, stretches, waves!)
           const ptr = pointerRef.current;
           const choreo = choreographer.step({
@@ -4196,7 +4677,7 @@ export function VrmCanvas({
             pointerX: ptr.x,
             pointerY: ptr.y,
             pokeCount: pokeCountRef.current,
-            activity: curActivity,
+            activity: propTransition.choreoActivity,
             microActionTrigger: microActionTriggerRef.current,
           });
           if (choreo.activeMicroAction !== lastMicroAction) {
@@ -4204,13 +4685,18 @@ export function VrmCanvas({
             onMicroActionChangeRef.current?.(choreo.activeMicroAction);
           }
 
-          // Update 360° room panorama & walnut desk props with mutually exclusive prop visibility
-          const holdingPhone = phoneStage >= 0.96;
+          // Update 360° room panorama with mutually exclusive prop carry visibility
+          const propCarry = {
+            pencilInHand: propTransition.pencilInHand,
+            consoleInHand: propTransition.consoleInHand,
+            bookInHand: propTransition.bookInHand,
+          };
           const propVis = resolvePropVisibilityState({
-            activeActivity: curActivity,
+            activeActivity: propTransition.choreoActivity,
             activeMicroAction: choreo.activeMicroAction,
             teaStage: choreo.teaStage,
             holdingPhone,
+            propCarry,
           });
           roomHandle?.update(
             daylightRef.current,
@@ -4219,20 +4705,6 @@ export function VrmCanvas({
             elapsed,
             holdingPhone,
             weatherRef.current,
-          );
-          deskHandle?.update(
-            daylightRef.current,
-            sleeping,
-            elapsed,
-            holdingPhone,
-            phoneRingAge < 1.5 ? phoneRingAge : -1,
-            {
-              activity: curActivity,
-              microAction: choreo.activeMicroAction,
-              teaStage: choreo.teaStage,
-              pageTurnPhase: choreo.pageTurnPhase,
-              holdingPhone,
-            },
           );
 
           // 0. Keep seated legs subtly alive (ultra-gentle knee/ankle micro-motion, soles grounded!)
@@ -4246,10 +4718,134 @@ export function VrmCanvas({
           if (leftLowerLeg) leftLowerLeg.rotation.set(baseLeftKneeX, 0, 0);
           if (rightLowerLeg) rightLowerLeg.rotation.set(baseRightKneeX, 0, 0);
 
-          // 1. Multi-posture seated arms <-> two-stage phone pickup/grip + 10-finger choreography
+          // 1. Multi-posture seated arms <-> staged physical prop transitions <-> two-stage phone pickup
           const breath = Math.sin(elapsed * (sleeping ? 1.1 : 1.75));
-          const leftSeated = blendArmPose(leftPostures, choreo.weights);
-          const rightSeated = blendArmPose(rightPostures, choreo.weights);
+          let leftSeated = blendArmPose(leftPostures, choreo.weights);
+          let rightSeated = blendArmPose(rightPostures, choreo.weights);
+
+          const inPropTransition =
+            propTransition.phase !== "steady" &&
+            !holdingPhone &&
+            choreo.activeMicroAction === "none" &&
+            !sleeping &&
+            !speaking &&
+            !woken;
+
+          const topPoseForSlot = (slot: LaptopSlot): ArmPoseAngles =>
+            slot === "active"
+              ? rightLaptopActiveTop
+              : slot === "side"
+                ? rightLaptopSideParkedTop
+                : rightLaptopParkedTop;
+
+          if (inPropTransition) {
+            const st = propTransition.stage;
+            const u = propTransition.stageT;
+            if (st === "laptop_close_lid") {
+              leftSeated = blendPosePair(leftSeated, leftDeskRelaxed, u);
+              rightSeated = evalQuadBezierPose(
+                rightLaptopLidOpen,
+                rightLaptopLidMid,
+                rightLaptopActiveTop,
+                1 - propTransition.laptopLidOpen,
+              );
+            } else if (st === "laptop_open_lid") {
+              leftSeated = blendPosePair(leftDeskRelaxed, leftActLaptop, smooth01(0.4, 1, u));
+              const lidArm = evalQuadBezierPose(
+                rightLaptopActiveTop,
+                rightLaptopLidMid,
+                rightLaptopLidOpen,
+                u,
+              );
+              rightSeated =
+                u > 0.78
+                  ? blendPosePair(lidArm, rightActLaptop, smooth01(0.78, 1, u))
+                  : lidArm;
+            } else if (st === "laptop_reach_park") {
+              leftSeated = leftDeskRelaxed;
+              rightSeated = blendPosePair(
+                rightDeskRelaxed,
+                topPoseForSlot(propTransition.laptopParkSlot),
+                u,
+              );
+            } else if (st === "laptop_release") {
+              leftSeated = leftDeskRelaxed;
+              rightSeated = blendPosePair(
+                topPoseForSlot(propTransition.laptopSlideTo),
+                rightDeskRelaxed,
+                u,
+              );
+            } else if (
+              st === "laptop_slide_park" ||
+              st === "laptop_slide_active" ||
+              st === "laptop_nudge_side"
+            ) {
+              leftSeated = leftDeskRelaxed;
+              rightSeated = blendPosePair(
+                topPoseForSlot(propTransition.laptopSlideFrom),
+                topPoseForSlot(propTransition.laptopSlideTo),
+                propTransition.laptopSlideT,
+              );
+            } else if (st === "book_reach_desk") {
+              leftSeated = blendPosePair(leftDeskRelaxed, leftBookDeskGrab, u);
+              rightSeated = rightDeskRelaxed;
+            } else if (st === "book_release_desk") {
+              leftSeated = blendPosePair(leftBookDeskGrab, leftDeskRelaxed, u);
+              rightSeated = rightDeskRelaxed;
+            } else if (st === "book_lift_open" || st === "book_close_lower") {
+              leftSeated = blendPosePair(
+                leftBookDeskGrab,
+                leftActReading,
+                propTransition.bookCarryT,
+              );
+              rightSeated = blendPosePair(
+                rightDeskRelaxed,
+                rightActReading,
+                smooth01(0.35, 0.95, propTransition.bookCarryT),
+              );
+            } else if (st === "console_reach_cradle") {
+              leftSeated = blendPosePair(leftDeskRelaxed, leftConsoleDeskGrab, u);
+              rightSeated = rightDeskRelaxed;
+            } else if (st === "console_release_cradle") {
+              leftSeated = blendPosePair(leftConsoleDeskGrab, leftDeskRelaxed, u);
+              rightSeated = rightDeskRelaxed;
+            } else if (st === "console_lift" || st === "console_lower_cradle") {
+              leftSeated = blendPosePair(
+                leftConsoleDeskGrab,
+                leftActGaming,
+                propTransition.consoleCarryT,
+              );
+              rightSeated = blendPosePair(
+                rightDeskRelaxed,
+                rightActGaming,
+                smooth01(0.35, 0.95, propTransition.consoleCarryT),
+              );
+            } else if (st === "sketch_reach_park") {
+              leftSeated = leftDeskRelaxed;
+              rightSeated = blendPosePair(rightDeskRelaxed, rightSketchParkedTouch, u);
+            } else if (st === "sketch_release") {
+              leftSeated = leftDeskRelaxed;
+              rightSeated = blendPosePair(rightSketchParkedTouch, rightDeskRelaxed, u);
+            } else if (st === "sketch_slide_active" || st === "sketch_slide_park") {
+              leftSeated = blendPosePair(
+                leftDeskRelaxed,
+                leftActDrawing,
+                propTransition.sketchSlideT,
+              );
+              rightSeated = blendPosePair(
+                rightSketchParkedTouch,
+                rightSketchActiveTouch,
+                propTransition.sketchSlideT,
+              );
+            } else if (st === "pencil_pick" || st === "pencil_put_down") {
+              leftSeated = leftActDrawing;
+              rightSeated = blendPosePair(
+                rightSketchActiveTouch,
+                rightActDrawing,
+                propTransition.pencilCarryT,
+              );
+            }
+          }
 
           // Gentle conversational hand emphasis while speaking (subtle so hands never twist into desk mat)
           const speakLiftL = speaking ? Math.sin(elapsed * 3.8) * speech.level * 0.035 : 0;
@@ -4525,7 +5121,54 @@ export function VrmCanvas({
             );
           }
 
-          const drawWeightR = w.act_drawing * (1 - Math.max(reachT, liftT));
+          if (inPropTransition) {
+            const st = propTransition.stage;
+            if (
+              st === "laptop_close_lid" ||
+              st === "laptop_open_lid" ||
+              st === "laptop_reach_park" ||
+              st === "laptop_release" ||
+              st === "laptop_slide_park" ||
+              st === "laptop_slide_active" ||
+              st === "laptop_nudge_side" ||
+              st === "sketch_reach_park" ||
+              st === "sketch_release" ||
+              st === "sketch_slide_active" ||
+              st === "sketch_slide_park"
+            ) {
+              rightPose = blendHandFingerPose(
+                rightPose,
+                scalarCurlToHandPose(0.24, 0),
+                0.9,
+              );
+            } else if (st === "pencil_pick" || st === "pencil_put_down") {
+              rightPose = blendHandFingerPose(
+                scalarCurlToHandPose(0.22, 0),
+                computeRightDrawingFingerPose({
+                  strokeX: 0,
+                  strokeZ: 0,
+                  strokePressure: 0.9,
+                  elapsed,
+                }),
+                propTransition.pencilCarryT,
+              );
+            } else if (
+              st === "book_reach_desk" ||
+              st === "book_release_desk" ||
+              st === "console_reach_cradle" ||
+              st === "console_release_cradle"
+            ) {
+              leftPose = blendHandFingerPose(
+                leftPose,
+                scalarCurlToHandPose(0.56, 0),
+                0.85,
+              );
+            }
+          }
+
+          const drawWeightR = inPropTransition
+            ? propTransition.pencilCarryT * (1 - Math.max(reachT, liftT))
+            : w.act_drawing * (1 - Math.max(reachT, liftT));
           applyHandPose(leftFingers, leftThumb, leftHandAxes, leftPose);
           applyHandPose(rightFingers, rightThumb, rightHandAxes, rightPose);
 
@@ -4537,37 +5180,46 @@ export function VrmCanvas({
           }
 
           // 2. Relaxed asymmetric torso posture, breathing & stretch (using probed spineForwardSign!)
+          const tt = propTransition.torsoTarget;
+          const torsoMix = inPropTransition ? tt.weight : 0;
           if (spineBone) {
-            const targetPitch = lerpNum(choreo.spinePitch, 0.04, phoneOverallT);
-            const targetYaw = lerpNum(choreo.spineYaw, 0.01, liftT);
+            const basePitch = lerpNum(choreo.spinePitch, tt.spinePitch, torsoMix);
+            const baseYaw = lerpNum(choreo.spineYaw, tt.spineYaw, torsoMix);
+            const targetPitch = lerpNum(basePitch, 0.04, phoneOverallT);
+            const targetYaw = lerpNum(baseYaw, 0.01, liftT);
             const targetRoll = lerpNum(choreo.spineRoll, 0, phoneOverallT);
             spineBone.rotation.x = damp(
               spineBone.rotation.x,
               spineForwardSign * targetPitch,
-              4.2,
+              5.0,
               dt,
             );
-            spineBone.rotation.y = damp(spineBone.rotation.y, targetYaw, 3.8, dt);
+            spineBone.rotation.y = damp(spineBone.rotation.y, targetYaw, 4.6, dt);
             spineBone.rotation.z = damp(spineBone.rotation.z, targetRoll, 3.8, dt);
           }
           if (chestBone) {
+            const baseChest = lerpNum(choreo.chestPitch, tt.chestPitch, torsoMix);
             chestBone.rotation.x = damp(
               chestBone.rotation.x,
-              spineForwardSign * lerpNum(choreo.chestPitch, 0.015, phoneOverallT),
-              4.2,
+              spineForwardSign * lerpNum(baseChest, 0.015, phoneOverallT),
+              5.0,
               dt,
             );
           }
 
           // 3. Head, neck & eye gaze (notice ringing desk phone first, reach, then follow lifted screen)
+          const gt = propTransition.gazeTarget;
+          const gazeMix = inPropTransition ? gt.weight : 0;
+          const baseHeadYaw = lerpNum(choreo.headYaw, gt.yaw, gazeMix);
+          const baseHeadPitch = lerpNum(choreo.headPitch, gt.pitch, gazeMix);
           let targetHeadYaw =
             phoneStage <= 1
-              ? lerpNum(choreo.headYaw, -0.22, deskGlanceBlend)
+              ? lerpNum(baseHeadYaw, -0.22, deskGlanceBlend)
               : lerpNum(-0.22, Math.sin(elapsed * 1.1) * 0.032, liftT);
           let targetHeadPitch =
             headDownSign *
             (phoneStage <= 1
-              ? lerpNum(choreo.headPitch, 0.34, deskGlanceBlend)
+              ? lerpNum(baseHeadPitch, 0.34, deskGlanceBlend)
               : lerpNum(0.34, 0.27 + Math.sin(elapsed * 2.2) * 0.014, liftT));
           let targetHeadRoll = lerpNum(choreo.headRoll, 0.025, liftT);
 
@@ -4666,12 +5318,89 @@ export function VrmCanvas({
             syncOutfitVrmPose(vrm, activeOutfitVrm, dt, outfitScratch, false);
           }
 
+          // Coordinate-coupled desk prop positions (laptop slide & sketchbook slide track live hand bone!)
+          const lapFromPos = laptopSlotPos(propTransition.laptopSlideFrom);
+          const lapToPos = laptopSlotPos(propTransition.laptopSlideTo);
+          let coupledLapT = propTransition.laptopSlideT;
+          if (
+            (propTransition.stage === "laptop_slide_park" ||
+              propTransition.stage === "laptop_slide_active" ||
+              propTransition.stage === "laptop_nudge_side") &&
+            (rawRightIndexProx ?? rawRightHand)
+          ) {
+            (rawRightIndexProx ?? rawRightHand)!.getWorldPosition(tmpLiveHandIdx);
+            const hA = laptopHandXZ(propTransition.laptopSlideFrom);
+            const hB = laptopHandXZ(propTransition.laptopSlideTo);
+            const proj = projectHandAlongSegment(
+              tmpLiveHandIdx.x,
+              tmpLiveHandIdx.z,
+              hA.x,
+              hA.z,
+              hB.x,
+              hB.z,
+            );
+            if (proj !== null) {
+              coupledLapT = lerpNum(propTransition.laptopSlideT, proj, 0.55);
+            }
+          }
+          const explicitLaptopX = lerpNum(lapFromPos.x, lapToPos.x, coupledLapT);
+          const explicitLaptopY = lerpNum(lapFromPos.y, lapToPos.y, coupledLapT);
+          const explicitLaptopZ = lerpNum(lapFromPos.z, lapToPos.z, coupledLapT);
+
+          let coupledSketchT = propTransition.sketchSlideT;
+          if (
+            (propTransition.stage === "sketch_slide_active" ||
+              propTransition.stage === "sketch_slide_park") &&
+            (rawRightIndexProx ?? rawRightHand)
+          ) {
+            (rawRightIndexProx ?? rawRightHand)!.getWorldPosition(tmpLiveHandIdx);
+            const proj = projectHandAlongSegment(
+              tmpLiveHandIdx.x,
+              tmpLiveHandIdx.z,
+              handSketchParkXZ.x,
+              handSketchParkXZ.z,
+              handSketchActiveXZ.x,
+              handSketchActiveXZ.z,
+            );
+            if (proj !== null) {
+              coupledSketchT = lerpNum(propTransition.sketchSlideT, proj, 0.55);
+            }
+          }
+          const sp = DESK_PROP_LAYOUT.sketchParked;
+          const sa = DESK_PROP_LAYOUT.sketchActive;
+          deskHandle?.update(
+            daylightRef.current,
+            sleeping,
+            elapsed,
+            holdingPhone,
+            phoneRingAge < 1.5 ? phoneRingAge : -1,
+            {
+              activity: propTransition.activePropActivity,
+              microAction: choreo.activeMicroAction,
+              teaStage: choreo.teaStage,
+              pageTurnPhase: choreo.pageTurnPhase,
+              holdingPhone,
+              propCarry,
+              explicitPoses: {
+                laptopX: explicitLaptopX,
+                laptopY: explicitLaptopY,
+                laptopZ: explicitLaptopZ,
+                laptopLidOpen: propTransition.laptopLidOpen,
+                sketchX: lerpNum(sp.x, sa.x, coupledSketchT),
+                sketchY: dY + lerpNum(sp.yOffset, sa.yOffset, coupledSketchT),
+                sketchZ: dZ + lerpNum(sp.zOffset, sa.zOffset, coupledSketchT),
+                sketchYaw: lerpNum(sp.yaw, sa.yaw, coupledSketchT),
+              },
+            },
+          );
+
           // Position attachable hand activity props strictly synced with resolvePropVisibilityState
           if (handActivityProps) {
             handActivityProps.update({
               elapsedSec: elapsed,
               daylight: daylightRef.current,
               pageTurnPhase: choreo.pageTurnPhase,
+              bookOpen: propTransition.bookOpenT,
             });
 
             // 1. Hand pencil: rigid fallback smoothly blended to live 2-point fingertip-tracked pinch while sketching
@@ -4733,9 +5462,23 @@ export function VrmCanvas({
                 handActivityProps.handPencil.position.copy(tmpRigidPos);
                 handActivityProps.handPencil.quaternion.copy(tmpRigidQuat);
               }
+              if (propTransition.pencilCarryT < 0.999) {
+                const deskPencilObj = deskHandle?.group.getObjectByName("sv2-desk-pencil");
+                if (deskPencilObj) {
+                  deskPencilObj.updateWorldMatrix(true, false);
+                  deskPencilObj.getWorldPosition(tmpDeskPencilPos);
+                  deskPencilObj.getWorldQuaternion(tmpDeskPencilQuat);
+                  handActivityProps.handPencil.position
+                    .copy(tmpDeskPencilPos)
+                    .lerp(handActivityProps.handPencil.position, propTransition.pencilCarryT);
+                  handActivityProps.handPencil.quaternion
+                    .copy(tmpDeskPencilQuat)
+                    .slerp(handActivityProps.handPencil.quaternion, propTransition.pencilCarryT);
+                }
+              }
             }
 
-            // 2. Retro handheld console nestled rigidly between both hands while gaming
+            // 2. Retro handheld console: continuous rigid pickup/put-down <-> two-handed gaming grip
             handActivityProps.handConsole.visible = propVis.handConsoleVisible;
             if (propVis.handConsoleVisible) {
               if (rawRightIndexProx && rawLeftIndexProx) {
@@ -4762,13 +5505,36 @@ export function VrmCanvas({
               } else {
                 tmpPropPos.z = Math.max(tmpPropPos.z, chestWorld.z + 0.22);
               }
-              handActivityProps.handConsole.position.copy(tmpPropPos);
               tmpEyeLook.set(headWorld.x, headWorld.y + 0.01, headWorld.z + 0.04);
               tmpLookMat.lookAt(tmpEyeLook, tmpPropPos, THREE.Object3D.DEFAULT_UP);
-              handActivityProps.handConsole.quaternion.setFromRotationMatrix(tmpLookMat);
+              tmpLookQuat.setFromRotationMatrix(tmpLookMat);
+
+              if (propTransition.consoleCarryT < 0.999 && rawLeftHand) {
+                rawLeftHand.updateWorldMatrix(true, false);
+                tmpAttachMat.multiplyMatrices(rawLeftHand.matrixWorld, M_consoleInLeftHand);
+                tmpAttachMat.decompose(tmpCarryPos, tmpCarryQuat, tmpScale);
+                const meetT = smooth01(0.3, 0.95, propTransition.consoleCarryT);
+                handActivityProps.handConsole.position.copy(tmpCarryPos).lerp(tmpPropPos, meetT);
+                handActivityProps.handConsole.quaternion
+                  .copy(tmpCarryQuat)
+                  .slerp(tmpLookQuat, meetT);
+                // High upward lift arc clearing both felt mat & ceramic mug top rim (deskTopY + 0.095)
+                const liftArcY = Math.sin(propTransition.consoleCarryT * Math.PI) * 0.135;
+                const minLiftY =
+                  deskAnchors.deskTopY +
+                  0.055 +
+                  smooth01(0.08, 0.35, propTransition.consoleCarryT) * 0.055;
+                handActivityProps.handConsole.position.y = Math.max(
+                  handActivityProps.handConsole.position.y + liftArcY,
+                  minLiftY,
+                );
+              } else {
+                handActivityProps.handConsole.position.copy(tmpPropPos);
+                handActivityProps.handConsole.quaternion.copy(tmpLookQuat);
+              }
             }
 
-            // 3. Open hardcover book held rigidly between both hands while reading (drives turningLeaf)
+            // 3. Open hardcover book: continuous closed desk pickup <-> unfolded two-handed reading grip
             handActivityProps.handBook.visible = propVis.handBookVisible;
             if (propVis.handBookVisible) {
               if (rawRightIndexProx && rawLeftIndexProx) {
@@ -4795,9 +5561,26 @@ export function VrmCanvas({
               } else {
                 tmpPropPos.z = Math.max(tmpPropPos.z, chestWorld.z + 0.21);
               }
-              handActivityProps.handBook.position.copy(tmpPropPos);
-              handActivityProps.handBook.rotation.order = "YXZ";
-              handActivityProps.handBook.rotation.set(-0.58, 0, 0);
+
+              if (propTransition.bookCarryT < 0.999 && rawLeftHand) {
+                rawLeftHand.updateWorldMatrix(true, false);
+                tmpAttachMat.multiplyMatrices(rawLeftHand.matrixWorld, M_bookInLeftHand);
+                tmpAttachMat.decompose(tmpCarryPos, tmpCarryQuat, tmpScale);
+                const meetT = smooth01(0.3, 0.95, propTransition.bookCarryT);
+                handActivityProps.handBook.position.copy(tmpCarryPos).lerp(tmpPropPos, meetT);
+                handActivityProps.handBook.quaternion
+                  .copy(tmpCarryQuat)
+                  .slerp(tmpBookTargetQuat, meetT);
+                // Gentle lift arc keeping closed book cleanly above desk & mat during carry
+                const liftArcY = Math.sin(propTransition.bookCarryT * Math.PI) * 0.055;
+                handActivityProps.handBook.position.y = Math.max(
+                  handActivityProps.handBook.position.y + liftArcY,
+                  deskAnchors.deskTopY + 0.025,
+                );
+              } else {
+                handActivityProps.handBook.position.copy(tmpPropPos);
+                handActivityProps.handBook.quaternion.copy(tmpBookTargetQuat);
+              }
             }
 
             // 4. Stoneware cup rigidly parented to left hand bone (zero world-space lerp!)

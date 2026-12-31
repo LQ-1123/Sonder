@@ -3,6 +3,8 @@ import {
   buildDeskActivityProps,
   PROP_RESTING_ZONES,
   resolvePropVisibilityState,
+  type DeskPropExplicitPoses,
+  type PropCarryOverrides,
 } from "./activityProps";
 import type { DaylightPhase, DeskActivityId, MicroActionId } from "./types";
 
@@ -35,6 +37,8 @@ export interface DeskActivityUpdateState {
   teaStage: number;
   pageTurnPhase: number;
   holdingPhone: boolean;
+  propCarry?: PropCarryOverrides;
+  explicitPoses?: DeskPropExplicitPoses;
 }
 
 export interface SeatedDeskHandle {
@@ -849,6 +853,7 @@ export function buildSeatedDeskSet(
       activeMicroAction: effectiveMicro,
       teaStage: effectiveTeaStage,
       holdingPhone: effectiveHoldingPhone,
+      propCarry: activityState?.propCarry,
     });
 
     deskPhoneGroup.visible = visibility.deskPhoneVisible;
@@ -861,6 +866,7 @@ export function buildSeatedDeskSet(
       daylight,
       isSleeping,
       elapsedSec,
+      explicitPoses: activityState?.explicitPoses,
     });
 
     const baseEmissive = isSleeping
