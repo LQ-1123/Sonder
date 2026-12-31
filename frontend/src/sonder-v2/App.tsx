@@ -592,6 +592,17 @@ function SonderV2Shell() {
                   onTurnComplete={handleTurnComplete}
                   onSaveExpression={handleSaveExpression}
                   personaProfile={personaProfile}
+                  activeActivityOverrideLabel={
+                    overrideActivity && overrideActivity !== "idle"
+                      ? ACTIVITY_OVERRIDE_LABELS[overrideActivity]
+                      : sleepState?.override_activity?.activity &&
+                          sleepState.override_activity.activity !== "idle"
+                        ? sleepState.override_activity.label ||
+                          ACTIVITY_OVERRIDE_LABELS[
+                            sleepState.override_activity.activity as Exclude<DeskActivityId, "idle">
+                          ]
+                        : undefined
+                  }
                   onSleepStateChange={setSleepState}
                   onSpeakingChange={setSpeaking}
                   onThinkingChange={setThinking}

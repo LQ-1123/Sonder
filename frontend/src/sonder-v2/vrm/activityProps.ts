@@ -659,12 +659,14 @@ export function buildDeskActivityProps(
   const laptopW = 0.276;
   const laptopD = 0.19;
   const laptopBaseH = 0.009;
+  const laptopParkedX = PROP_RESTING_ZONES.laptopParked.x;
+  const laptopDrawingParkedX = -0.34;
   const laptopParkedZ = nearZ + PROP_RESTING_ZONES.laptopParked.zOffset;
   const laptopActiveZ = nearZ + 0.34;
 
   const laptopGroup = new THREE.Group();
   laptopGroup.name = "sv2-desk-laptop";
-  laptopGroup.position.set(PROP_RESTING_ZONES.laptopParked.x, deskY + matThick, laptopParkedZ);
+  laptopGroup.position.set(laptopParkedX, deskY + matThick, laptopParkedZ);
 
   const silverMat = new THREE.MeshStandardMaterial({
     color: 0xd4d7dc,
@@ -1045,10 +1047,13 @@ export function buildDeskActivityProps(
       activity === "drawing" && !isSleeping && visibility.deskPhoneVisible && microAction === "none";
 
     // Articulated laptop lid (12° closed ↔ 108° open) & slide
+    // Slide closed laptop sideways during drawing so it does not occlude the sketchbook from +Z camera
     const targetLid = laptopActive ? lidOpenRad : lidClosedRad;
+    const targetLaptopX = drawingActive ? laptopDrawingParkedX : laptopParkedX;
     const targetLaptopZ = laptopActive ? laptopActiveZ : laptopParkedZ;
     const targetLaptopY = deskY + matThick;
     lidGroup.rotation.x = dampVal(lidGroup.rotation.x, targetLid, 5.5, dt);
+    laptopGroup.position.x = dampVal(laptopGroup.position.x, targetLaptopX, 5.0, dt);
     laptopGroup.position.z = dampVal(laptopGroup.position.z, targetLaptopZ, 5.0, dt);
     laptopGroup.position.y = dampVal(laptopGroup.position.y, targetLaptopY, 6.0, dt);
 

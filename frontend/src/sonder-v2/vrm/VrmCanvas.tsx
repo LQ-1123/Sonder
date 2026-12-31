@@ -2164,7 +2164,7 @@ export function VrmCanvas({
           tAxis: leftThumbAxis,
           dropSign: leftArmDropSign,
           flexSign: leftElbowFlexSign,
-          targetHandPos: new THREE.Vector3(0.1, dY + 0.055, dZ + 0.22),
+          targetHandPos: new THREE.Vector3(0.09, dY + 0.064, dZ + 0.335),
           targetElbowPos: new THREE.Vector3(0.255, dY + 0.068, dZ + 0.03),
           minElbowY: dY + 0.042,
           minHandY: dY + 0.042,
@@ -2191,7 +2191,7 @@ export function VrmCanvas({
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
           flexSign: rightElbowFlexSign,
-          targetHandPos: new THREE.Vector3(-0.1, dY + 0.055, dZ + 0.22),
+          targetHandPos: new THREE.Vector3(-0.09, dY + 0.064, dZ + 0.335),
           targetElbowPos: new THREE.Vector3(-0.255, dY + 0.068, dZ + 0.03),
           minElbowY: dY + 0.042,
           minHandY: dY + 0.042,
@@ -2270,9 +2270,13 @@ export function VrmCanvas({
           tAxis: leftThumbAxis,
           dropSign: leftArmDropSign,
           flexSign: leftElbowFlexSign,
-          targetHandPos: new THREE.Vector3(0.095, dY + 0.145, chestWorld.z + 0.29),
+          targetHandPos: new THREE.Vector3(
+            0.095,
+            Math.min(chestWorld.y - 0.02, dY + 0.092),
+            chestWorld.z + 0.29,
+          ),
           minElbowY: dY + 0.036,
-          minHandY: dY + 0.095,
+          minHandY: dY + 0.068,
           minHandZ: chestWorld.z + 0.2,
           compactGrid: true,
           wristMode: "hold_side",
@@ -2296,9 +2300,13 @@ export function VrmCanvas({
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
           flexSign: rightElbowFlexSign,
-          targetHandPos: new THREE.Vector3(-0.095, dY + 0.145, chestWorld.z + 0.29),
+          targetHandPos: new THREE.Vector3(
+            -0.095,
+            Math.min(chestWorld.y - 0.02, dY + 0.092),
+            chestWorld.z + 0.29,
+          ),
           minElbowY: dY + 0.036,
-          minHandY: dY + 0.095,
+          minHandY: dY + 0.068,
           minHandZ: chestWorld.z + 0.2,
           compactGrid: true,
           wristMode: "hold_side",
@@ -2322,9 +2330,13 @@ export function VrmCanvas({
           tAxis: leftThumbAxis,
           dropSign: leftArmDropSign,
           flexSign: leftElbowFlexSign,
-          targetHandPos: new THREE.Vector3(0.125, dY + 0.13, chestWorld.z + 0.28),
+          targetHandPos: new THREE.Vector3(
+            0.125,
+            Math.min(chestWorld.y - 0.03, dY + 0.088),
+            chestWorld.z + 0.28,
+          ),
           minElbowY: dY + 0.036,
-          minHandY: dY + 0.085,
+          minHandY: dY + 0.068,
           minHandZ: chestWorld.z + 0.19,
           compactGrid: true,
           wristMode: "hold_side",
@@ -2348,9 +2360,13 @@ export function VrmCanvas({
           tAxis: rightThumbAxis,
           dropSign: rightArmDropSign,
           flexSign: rightElbowFlexSign,
-          targetHandPos: new THREE.Vector3(-0.125, dY + 0.13, chestWorld.z + 0.28),
+          targetHandPos: new THREE.Vector3(
+            -0.125,
+            Math.min(chestWorld.y - 0.03, dY + 0.088),
+            chestWorld.z + 0.28,
+          ),
           minElbowY: dY + 0.036,
-          minHandY: dY + 0.085,
+          minHandY: dY + 0.068,
           minHandZ: chestWorld.z + 0.19,
           compactGrid: true,
           wristMode: "hold_side",
@@ -3459,7 +3475,18 @@ export function VrmCanvas({
             // 2. Retro handheld console nestled between both hands while gaming
             handActivityProps.handConsole.visible = propVis.handConsoleVisible;
             if (propVis.handConsoleVisible) {
-              if (rawRightIndexProx && rawLeftIndexProx) {
+              if (rawRightIndexProx && rawLeftIndexProx && rawRightHand && rawLeftHand) {
+                rawRightHand.getWorldPosition(tmpRHand);
+                rawLeftHand.getWorldPosition(tmpLHand);
+                rawRightIndexProx.getWorldPosition(tmpRKnuckle);
+                rawLeftIndexProx.getWorldPosition(tmpLKnuckle);
+                tmpPropPos
+                  .copy(tmpRHand)
+                  .add(tmpLHand)
+                  .add(tmpRKnuckle)
+                  .add(tmpLKnuckle)
+                  .multiplyScalar(0.25);
+              } else if (rawRightIndexProx && rawLeftIndexProx) {
                 rawRightIndexProx.getWorldPosition(tmpRKnuckle);
                 rawLeftIndexProx.getWorldPosition(tmpLKnuckle);
                 tmpPropPos.copy(tmpRKnuckle).lerp(tmpLKnuckle, 0.5);
@@ -3468,9 +3495,13 @@ export function VrmCanvas({
                 rawLeftHand.getWorldPosition(tmpLHand);
                 tmpPropPos.copy(tmpRHand).lerp(tmpLHand, 0.5);
               } else {
-                tmpPropPos.set(0, deskAnchors.deskTopY + 0.145, chestWorld.z + 0.29);
+                tmpPropPos.set(
+                  0,
+                  Math.min(chestWorld.y - 0.02, deskAnchors.deskTopY + 0.092),
+                  chestWorld.z + 0.29,
+                );
               }
-              tmpPropPos.y = Math.max(tmpPropPos.y, deskAnchors.deskTopY + 0.095);
+              tmpPropPos.y = Math.max(tmpPropPos.y - 0.008, deskAnchors.deskTopY + 0.068);
               tmpPropPos.z = Math.max(tmpPropPos.z, chestWorld.z + 0.22);
               handActivityProps.handConsole.position.copy(tmpPropPos);
               tmpEyeLook.set(headWorld.x, headWorld.y + 0.01, headWorld.z + 0.04);
@@ -3485,20 +3516,22 @@ export function VrmCanvas({
                 rawRightIndexProx.getWorldPosition(tmpRKnuckle);
                 rawLeftIndexProx.getWorldPosition(tmpLKnuckle);
                 tmpPropPos.copy(tmpRKnuckle).lerp(tmpLKnuckle, 0.5);
-                tmpPropPos.y += 0.015;
               } else if (rawRightHand && rawLeftHand) {
                 rawRightHand.getWorldPosition(tmpRHand);
                 rawLeftHand.getWorldPosition(tmpLHand);
                 tmpPropPos.copy(tmpRHand).lerp(tmpLHand, 0.5);
-                tmpPropPos.y += 0.02;
               } else {
-                tmpPropPos.set(0, deskAnchors.deskTopY + 0.13, chestWorld.z + 0.28);
+                tmpPropPos.set(
+                  0,
+                  Math.min(chestWorld.y - 0.03, deskAnchors.deskTopY + 0.088),
+                  chestWorld.z + 0.28,
+                );
               }
-              tmpPropPos.y = Math.max(tmpPropPos.y, deskAnchors.deskTopY + 0.09);
+              tmpPropPos.y = Math.max(tmpPropPos.y, deskAnchors.deskTopY + 0.068);
               tmpPropPos.z = Math.max(tmpPropPos.z, chestWorld.z + 0.21);
               handActivityProps.handBook.position.copy(tmpPropPos);
               handActivityProps.handBook.rotation.order = "YXZ";
-              handActivityProps.handBook.rotation.set(-0.62, 0, 0);
+              handActivityProps.handBook.rotation.set(-0.52, 0, 0);
             }
 
             // 4. Stoneware cup lifted smoothly by left hand, tilting toward lips when teaStage > 1.3

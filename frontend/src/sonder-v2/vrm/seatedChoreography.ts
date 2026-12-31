@@ -95,7 +95,7 @@ const IDLE_CYCLE: SeatedPostureId[] = [
   "lean_back",
 ];
 
-const TEA_DURATION_S = 18.0;
+const TEA_DURATION_S = 16.0;
 const RELAXING_DURATION_S = 15.0;
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -210,7 +210,7 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
   let nodCycleDur = 4.8;
   let nodTiltDir = 1;
 
-  // Dual-layer micro-action state (tea 18s / relaxing 15s)
+  // Dual-layer micro-action state (tea 16s / relaxing 15s)
   let activeMicroAction: MicroActionId = "none";
   let microStartAt = -1;
   let microEndAt = -1;
@@ -406,21 +406,21 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
     let targetTeaStage = 0;
     if (activeMicroAction === "tea" && microStartAt >= 0) {
       const e = clamp(t - microStartAt, 0, TEA_DURATION_S);
-      if (e < 2.5) {
+      if (e < 1.2) {
         teaTargetPosture = "micro_tea_reach";
-        targetTeaStage = smoothstep(0, 2.5, e);
-      } else if (e < 5.0) {
+        targetTeaStage = smoothstep(0, 1.2, e);
+      } else if (e < 2.8) {
         teaTargetPosture = "micro_tea_sip";
-        targetTeaStage = 1 + smoothstep(2.5, 5.0, e);
-      } else if (e < 12.0) {
+        targetTeaStage = 1 + smoothstep(1.2, 2.8, e);
+      } else if (e < 10.5) {
         teaTargetPosture = "micro_tea_sip";
         targetTeaStage = 2;
-      } else if (e < 14.5) {
+      } else if (e < 12.5) {
         teaTargetPosture = "micro_tea_reach";
-        targetTeaStage = 2 - smoothstep(12.0, 14.5, e);
-      } else if (e < 17.0) {
+        targetTeaStage = 2 - smoothstep(10.5, 12.5, e);
+      } else if (e < 15.0) {
         teaTargetPosture = "micro_tea_reach";
-        targetTeaStage = 1 - smoothstep(14.5, 17.0, e);
+        targetTeaStage = 1 - smoothstep(12.5, 15.0, e);
       } else {
         teaTargetPosture = resolveActivityPosture(activity) ?? IDLE_CYCLE[cycleIdx];
         targetTeaStage = 0;

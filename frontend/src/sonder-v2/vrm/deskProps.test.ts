@@ -298,6 +298,7 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
           holdingPhone: false,
         });
       }
+      expect(laptop!.position.x).toBeCloseTo(-0.02, 2);
       expect(laptop!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.34, 2);
       expect(sketchbook!.position.x).toBeCloseTo(-0.46, 2);
 
@@ -310,6 +311,7 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
           holdingPhone: false,
         });
       }
+      expect(laptop!.position.x).toBeCloseTo(-0.34, 2);
       expect(laptop!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.43, 2);
       expect(sketchbook!.position.x).toBeCloseTo(-0.03, 2);
       expect(sketchbook!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.2, 2);

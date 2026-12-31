@@ -58,6 +58,7 @@ interface ChatWorkspaceProps {
   onTurnComplete: () => void;
   onSaveExpression: (better: string, original: string, why: string) => Promise<void>;
   personaProfile?: PersonaProfile | null;
+  activeActivityOverrideLabel?: string;
   onSleepStateChange?: (state: SleepState | null) => void;
   onSpeakingChange?: (speaking: boolean) => void;
   onThinkingChange?: (thinking: boolean) => void;
@@ -146,6 +147,7 @@ export function ChatWorkspace({
   onTurnComplete,
   onSaveExpression,
   personaProfile = null,
+  activeActivityOverrideLabel,
   onSleepStateChange,
   onSpeakingChange,
   onThinkingChange,
@@ -890,7 +892,10 @@ export function ChatWorkspace({
       ? "犯困中"
       : sleepState?.wake_phase === "insomnia"
         ? "睡不着"
-        : personaProfile?.schedule?.current?.title || friend.localActivity || daylightInfo.label;
+        : activeActivityOverrideLabel ||
+          personaProfile?.schedule?.current?.title ||
+          friend.localActivity ||
+          daylightInfo.label;
 
   const cycleMobileSheet = () => {
     if (!onChangeMobileSheetMode) return;
