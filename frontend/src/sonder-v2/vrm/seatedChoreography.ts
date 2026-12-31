@@ -95,7 +95,7 @@ const IDLE_CYCLE: SeatedPostureId[] = [
   "lean_back",
 ];
 
-const TEA_DURATION_S = 16.0;
+const TEA_DURATION_S = 14.0;
 const RELAXING_DURATION_S = 15.0;
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -406,21 +406,21 @@ export function createSeatedChoreographer(seed = 20261230): SeatedChoreographer 
     let targetTeaStage = 0;
     if (activeMicroAction === "tea" && microStartAt >= 0) {
       const e = clamp(t - microStartAt, 0, TEA_DURATION_S);
-      if (e < 1.2) {
+      if (e < 1.5) {
         teaTargetPosture = "micro_tea_reach";
-        targetTeaStage = smoothstep(0, 1.2, e);
-      } else if (e < 2.8) {
+        targetTeaStage = smoothstep(0, 1.4, e);
+      } else if (e < 3.2) {
         teaTargetPosture = "micro_tea_sip";
-        targetTeaStage = 1 + smoothstep(1.2, 2.8, e);
-      } else if (e < 10.5) {
+        targetTeaStage = 1 + smoothstep(1.5, 3.2, e);
+      } else if (e < 10.0) {
         teaTargetPosture = "micro_tea_sip";
         targetTeaStage = 2;
-      } else if (e < 12.5) {
+      } else if (e < 12.2) {
         teaTargetPosture = "micro_tea_reach";
-        targetTeaStage = 2 - smoothstep(10.5, 12.5, e);
-      } else if (e < 15.0) {
+        targetTeaStage = 2 - smoothstep(10.0, 12.2, e);
+      } else if (e < 14.0) {
         teaTargetPosture = "micro_tea_reach";
-        targetTeaStage = 1 - smoothstep(12.5, 15.0, e);
+        targetTeaStage = 1 - smoothstep(12.2, 13.5, e);
       } else {
         teaTargetPosture = resolveActivityPosture(activity) ?? IDLE_CYCLE[cycleIdx];
         targetTeaStage = 0;

@@ -10,6 +10,7 @@ import {
 } from "./activityProps";
 import {
   buildSeatedDeskSet,
+  DESK_CUP_REST_YAW,
   DESK_METRICS,
   type DeskAnchors,
 } from "./deskProps";
@@ -161,6 +162,15 @@ describe("resolvePropVisibilityState", () => {
     expect(teaStage05.deskCupVisible).toBe(true);
     expect(teaStage05.handCupVisible).toBe(false);
 
+    const teaStage096 = resolvePropVisibilityState({
+      activeActivity: "gaming",
+      activeMicroAction: "tea",
+      teaStage: 0.96,
+      holdingPhone: false,
+    });
+    expect(teaStage096.deskCupVisible).toBe(false);
+    expect(teaStage096.handCupVisible).toBe(true);
+
     const teaStage12 = resolvePropVisibilityState({
       activeActivity: "gaming",
       activeMicroAction: "tea",
@@ -226,6 +236,7 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
       expect(teacup).toBeTruthy();
       expect(teacup!.position.x).toBeCloseTo(0.34, 5);
       expect(teacup!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.23, 5);
+      expect(teacup!.rotation.y).toBeCloseTo(DESK_CUP_REST_YAW, 5);
 
       // Exactly 8 per-leg contact AO discs (4 desk + 4 chair), all above rug top (0.006)
       const aoDiscs: THREE.Object3D[] = [];
@@ -299,8 +310,12 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
         });
       }
       expect(laptop!.position.x).toBeCloseTo(-0.02, 2);
-      expect(laptop!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.34, 2);
+      expect(laptop!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.21, 2);
       expect(sketchbook!.position.x).toBeCloseTo(-0.46, 2);
+      desk.group.updateMatrixWorld(true);
+      const laptopActiveBox = new THREE.Box3().setFromObject(laptop!);
+      const phoneActiveBox = new THREE.Box3().setFromObject(phone!);
+      expect(laptopActiveBox.intersectsBox(phoneActiveBox)).toBe(false);
 
       for (let i = 0; i < 60; i += 1) {
         desk.update("day", false, 10 + i * 0.1, false, -1, {
@@ -381,10 +396,13 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
       hand.update({ elapsedSec: 0.5, daylight: "day", pageTurnPhase: 0 });
       const rotStart = hand.turningLeaf.rotation.z;
       expect(rotStart).toBeCloseTo(0.14, 4);
+      expect(hand.turningLeaf.visible).toBe(false);
       hand.update({ elapsedSec: 1.0, daylight: "night", pageTurnPhase: 0.5 });
       expect(hand.turningLeaf.rotation.z).toBeCloseTo(Math.PI * 0.5, 4);
+      expect(hand.turningLeaf.visible).toBe(true);
       hand.update({ elapsedSec: 2.0, daylight: "day", pageTurnPhase: 1 });
       expect(hand.turningLeaf.rotation.z).toBeCloseTo(Math.PI - 0.14, 4);
+      expect(hand.turningLeaf.visible).toBe(false);
     } finally {
       hand.dispose();
     }

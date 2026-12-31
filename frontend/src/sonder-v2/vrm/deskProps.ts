@@ -6,6 +6,8 @@ import {
 } from "./activityProps";
 import type { DaylightPhase, DeskActivityId, MicroActionId } from "./types";
 
+export const DESK_CUP_REST_YAW = 0.18;
+
 export const DESK_METRICS = {
   width: 1.32,
   depth: 0.58,
@@ -668,7 +670,7 @@ export function buildSeatedDeskSet(
     anchors.deskTopY,
     anchors.deskNearZ + PROP_RESTING_ZONES.teacup.zOffset,
   );
-  mugGroup.rotation.y = -0.55;
+  mugGroup.rotation.y = DESK_CUP_REST_YAW;
 
   // LatheGeometry organic stoneware mug silhouette
   const mugPts = [

@@ -84,7 +84,7 @@ export function resolvePropVisibilityState(
   const handConsoleVisible = isMainActivityActive && activeActivity === "gaming";
   const handBookVisible = isMainActivityActive && activeActivity === "reading";
   const handCupVisible =
-    !holdingPhone && activeMicroAction === "tea" && teaStage >= 1.0;
+    !holdingPhone && activeMicroAction === "tea" && teaStage >= 0.96;
 
   return {
     deskPhoneVisible: !handPhoneVisible,
@@ -654,7 +654,7 @@ export function buildDeskActivityProps(
   const nearZ = anchors.deskNearZ;
 
   // -------------------------------------------------------------------------
-  // 1. Articulated Thin Silver Laptop (parked z+0.43 ↔ active z+0.34)
+  // 1. Articulated Thin Silver Laptop (parked z+0.43 ↔ active z+0.21)
   // -------------------------------------------------------------------------
   const laptopW = 0.276;
   const laptopD = 0.19;
@@ -663,7 +663,7 @@ export function buildDeskActivityProps(
   const laptopDrawingParkedX = -0.34;
   const laptopParkedZ = nearZ + PROP_RESTING_ZONES.laptopParked.zOffset;
   const laptopDrawingParkedZ = nearZ + 0.455;
-  const laptopActiveZ = nearZ + 0.34;
+  const laptopActiveZ = nearZ + 0.21;
 
   const laptopGroup = new THREE.Group();
   laptopGroup.name = "sv2-desk-laptop";
@@ -1171,11 +1171,12 @@ export function buildHandActivityProps(
   spineMesh.position.y = -0.003;
   handBook.add(spineMesh);
 
-  // Hinged turning leaf pivoting around spine (+Z axis)
+  // Hinged turning leaf pivoting around spine (+Z axis); hidden at rest so no spare page sticks out
   const turningLeaf = new THREE.Group();
   turningLeaf.name = "sv2-hand-book-turning-leaf";
   turningLeaf.position.set(0, 0.0095, 0);
   turningLeaf.rotation.z = 0.14;
+  turningLeaf.visible = false;
   const leafPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.112, 0.152), pageFaceMat);
   leafPlane.rotation.x = -Math.PI / 2;
   leafPlane.position.set(0.056, 0, 0);
@@ -1238,6 +1239,7 @@ export function buildHandActivityProps(
     const clamped = Math.min(1, Math.max(0, input.pageTurnPhase));
     const eased = clamped * clamped * (3 - 2 * clamped);
     turningLeaf.rotation.z = 0.14 + eased * (Math.PI - 0.28);
+    turningLeaf.visible = input.pageTurnPhase > 0.02 && input.pageTurnPhase < 0.98;
   };
 
   const dispose = () => {

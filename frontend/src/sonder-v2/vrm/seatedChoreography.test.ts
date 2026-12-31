@@ -239,7 +239,7 @@ describe("seatedChoreography", () => {
     const trigger = { kind: "tea" as const, seq: 1 };
     const teaFrames = runSeconds(
       choreo,
-      19.5,
+      17.5,
       { activity: "laptop", microActionTrigger: trigger },
       2.5,
     );
@@ -248,6 +248,15 @@ describe("seatedChoreography", () => {
     expect(Math.max(...teaFrames.map((f) => f.weights.micro_tea_reach))).toBeGreaterThan(0.6);
     expect(Math.max(...teaFrames.map((f) => f.weights.micro_tea_sip))).toBeGreaterThan(0.7);
     expect(Math.max(...teaFrames.map((f) => f.teaStage))).toBeGreaterThan(1.85);
+
+    // Check 14.0s cadence checkpoints (dt = 0.05s => index 27 is ~1.4s, 99 is ~5.0s, 229 is ~11.5s, 289 is ~14.5s)
+    expect(teaFrames[27].teaStage).toBeGreaterThan(0.8);
+    expect(teaFrames[27].weights.micro_tea_reach).toBeGreaterThan(0.85);
+    expect(teaFrames[99].teaStage).toBeGreaterThan(1.85);
+    expect(teaFrames[99].weights.micro_tea_sip).toBeGreaterThan(0.85);
+    expect(teaFrames[229].weights.micro_tea_reach).toBeGreaterThan(0.8);
+    expect(teaFrames[289].activeMicroAction).toBe("none");
+    expect(teaFrames[289].teaStage).toBeLessThan(0.05);
 
     const peakIdx = teaFrames.reduce(
       (best, cur, idx, arr) => (cur.teaStage > arr[best].teaStage ? idx : best),
