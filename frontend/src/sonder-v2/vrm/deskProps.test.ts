@@ -47,8 +47,9 @@ describe("PROP_RESTING_ZONES & checkPropZonesClear", () => {
     expect(PROP_RESTING_ZONES.penCup.zOffset).toBe(0.44);
     expect(PROP_RESTING_ZONES.laptopParked.x).toBe(-0.02);
     expect(PROP_RESTING_ZONES.laptopParked.zOffset).toBe(0.43);
-    expect(PROP_RESTING_ZONES.console.x).toBe(0.43);
-    expect(PROP_RESTING_ZONES.console.zOffset).toBe(0.2);
+    expect(PROP_RESTING_ZONES.console.x).toBe(0.46);
+    expect(PROP_RESTING_ZONES.console.zOffset).toBe(0.145);
+    expect(PROP_RESTING_ZONES.console.halfD).toBeGreaterThanOrEqual(0.084);
     expect(PROP_RESTING_ZONES.readingBook.x).toBe(0.36);
     expect(PROP_RESTING_ZONES.readingBook.zOffset).toBe(0.37);
     expect(PROP_RESTING_ZONES.bookStack.x).toBe(0.5);
@@ -247,9 +248,46 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
       const lid = desk.group.getObjectByName("sv2-desk-laptop-lid");
       const sketchbook = desk.group.getObjectByName("sv2-desk-sketchbook");
       const deskConsole = desk.group.getObjectByName("sv2-desk-console");
+      const deskConsoleCradle = desk.group.getObjectByName("sv2-desk-console-cradle");
+      const deskTeapot = desk.group.getObjectByName("sv2-desk-teapot");
       const deskBook = desk.group.getObjectByName("sv2-desk-reading-book");
       const deskPencil = desk.group.getObjectByName("sv2-desk-pencil");
-      expect(laptop && lid && sketchbook && deskConsole && deskBook && deskPencil).toBeTruthy();
+      expect(
+        laptop &&
+          lid &&
+          sketchbook &&
+          deskConsole &&
+          deskConsoleCradle &&
+          deskTeapot &&
+          deskBook &&
+          deskPencil,
+      ).toBeTruthy();
+
+      // Verify true 3D console + cradle footprints fit inside PROP_RESTING_ZONES.console,
+      // clear the teapot (including its spout), and rest on top of the cradle without clipping
+      desk.group.updateMatrixWorld(true);
+      const consoleBox = new THREE.Box3().setFromObject(deskConsole!);
+      const cradleBox = new THREE.Box3().setFromObject(deskConsoleCradle!);
+      const teapotBox = new THREE.Box3().setFromObject(deskTeapot!);
+      const zone = PROP_RESTING_ZONES.console;
+      const zoneMinX = zone.x - zone.halfW;
+      const zoneMaxX = zone.x + zone.halfW;
+      const zoneMinZ = SAMPLE_ANCHORS.deskNearZ + zone.zOffset - zone.halfD;
+      const zoneMaxZ = SAMPLE_ANCHORS.deskNearZ + zone.zOffset + zone.halfD;
+      expect(consoleBox.min.x).toBeGreaterThanOrEqual(zoneMinX);
+      expect(consoleBox.max.x).toBeLessThanOrEqual(zoneMaxX);
+      expect(consoleBox.min.z).toBeGreaterThanOrEqual(zoneMinZ);
+      expect(consoleBox.max.z).toBeLessThanOrEqual(zoneMaxZ);
+      expect(cradleBox.min.x).toBeGreaterThanOrEqual(zoneMinX);
+      expect(cradleBox.max.x).toBeLessThanOrEqual(zoneMaxX);
+      expect(cradleBox.min.z).toBeGreaterThanOrEqual(zoneMinZ);
+      expect(cradleBox.max.z).toBeLessThanOrEqual(zoneMaxZ);
+      expect(consoleBox.intersectsBox(teapotBox)).toBe(false);
+      expect(consoleBox.min.y).toBeGreaterThanOrEqual(cradleBox.max.y - 0.0005);
+
+      // Parked laptop and resting reading book clear the felt mat top (deskTopY + 0.0035)
+      expect(laptop!.position.y).toBeCloseTo(SAMPLE_ANCHORS.deskTopY + 0.0035, 4);
+      expect(deskBook!.position.y).toBeCloseTo(SAMPLE_ANCHORS.deskTopY + 0.0035, 4);
 
       for (let i = 0; i < 60; i += 1) {
         desk.update("day", false, 2 + i * 0.1, false, -1, {
@@ -333,11 +371,13 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
       expect(hand.handCup).toBeTruthy();
       expect(hand.turningLeaf).toBeTruthy();
 
+      hand.update({ elapsedSec: 0.5, daylight: "day", pageTurnPhase: 0 });
       const rotStart = hand.turningLeaf.rotation.z;
+      expect(rotStart).toBeCloseTo(0.14, 4);
       hand.update({ elapsedSec: 1.0, daylight: "night", pageTurnPhase: 0.5 });
-      expect(hand.turningLeaf.rotation.z).not.toBeCloseTo(rotStart, 3);
-      hand.update({ elapsedSec: 2.0, daylight: "day", pageTurnPhase: 0 });
-      expect(hand.turningLeaf.rotation.z).toBeCloseTo(0, 4);
+      expect(hand.turningLeaf.rotation.z).toBeCloseTo(Math.PI * 0.5, 4);
+      hand.update({ elapsedSec: 2.0, daylight: "day", pageTurnPhase: 1 });
+      expect(hand.turningLeaf.rotation.z).toBeCloseTo(Math.PI - 0.14, 4);
     } finally {
       hand.dispose();
     }

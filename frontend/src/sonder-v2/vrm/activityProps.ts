@@ -19,7 +19,7 @@ export const PROP_RESTING_ZONES = {
   sketchbook: { x: -0.46, zOffset: 0.26, halfW: 0.115, halfD: 0.082 },
   penCup: { x: -0.56, zOffset: 0.44, halfW: 0.045, halfD: 0.045 },
   laptopParked: { x: -0.02, zOffset: 0.43, halfW: 0.138, halfD: 0.095 },
-  console: { x: 0.43, zOffset: 0.2, halfW: 0.039, halfD: 0.055 },
+  console: { x: 0.46, zOffset: 0.145, halfW: 0.039, halfD: 0.085 },
   readingBook: { x: 0.36, zOffset: 0.37, halfW: 0.065, halfD: 0.085 },
   bookStack: { x: 0.5, zOffset: 0.43, halfW: 0.068, halfD: 0.062 },
   teapot: { x: 0.48, zOffset: 0.31, halfW: 0.048, halfD: 0.048 },
@@ -664,7 +664,7 @@ export function buildDeskActivityProps(
 
   const laptopGroup = new THREE.Group();
   laptopGroup.name = "sv2-desk-laptop";
-  laptopGroup.position.set(PROP_RESTING_ZONES.laptopParked.x, deskY + 0.002, laptopParkedZ);
+  laptopGroup.position.set(PROP_RESTING_ZONES.laptopParked.x, deskY + matThick, laptopParkedZ);
 
   const silverMat = new THREE.MeshStandardMaterial({
     color: 0xd4d7dc,
@@ -865,7 +865,7 @@ export function buildDeskActivityProps(
   group.add(sketchbookGroup);
 
   // -------------------------------------------------------------------------
-  // 4. Retro Dual-Stick Handheld Console (+0.43, +0.20) in Walnut Cradle
+  // 4. Retro Dual-Stick Handheld Console (+0.46, +0.145) in Walnut Cradle
   // -------------------------------------------------------------------------
   const consoleBaseX = PROP_RESTING_ZONES.console.x;
   const consoleBaseZ = nearZ + PROP_RESTING_ZONES.console.zOffset;
@@ -885,7 +885,8 @@ export function buildDeskActivityProps(
   const deskConsole = deskConsoleBuilt.group;
   deskConsole.name = "sv2-desk-console";
   // Oriented vertically along Z and tilted back on its walnut cradle so screen faces inward/upward
-  deskConsole.position.set(consoleBaseX, deskY + 0.043, consoleBaseZ);
+  // Center height clears the 0.012m cradle slab cleanly for the rotated 0.078m beveled chassis
+  deskConsole.position.set(consoleBaseX, deskY + 0.05, consoleBaseZ);
   deskConsole.rotation.order = "YXZ";
   deskConsole.rotation.set(-0.56, -Math.PI / 2, 0);
   deskConsoleBuilt.screenMat.emissiveIntensity = 0.18;
@@ -898,7 +899,7 @@ export function buildDeskActivityProps(
   deskBook.name = "sv2-desk-reading-book";
   deskBook.position.set(
     PROP_RESTING_ZONES.readingBook.x,
-    deskY,
+    deskY + matThick,
     nearZ + PROP_RESTING_ZONES.readingBook.zOffset,
   );
   deskBook.rotation.y = -0.08;
@@ -975,7 +976,7 @@ export function buildDeskActivityProps(
     deskY,
     nearZ + PROP_RESTING_ZONES.teapot.zOffset,
   );
-  teapot.rotation.y = -0.65;
+  teapot.rotation.y = -2.35;
 
   const teapotMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -1046,7 +1047,7 @@ export function buildDeskActivityProps(
     // Articulated laptop lid (12° closed ↔ 108° open) & slide
     const targetLid = laptopActive ? lidOpenRad : lidClosedRad;
     const targetLaptopZ = laptopActive ? laptopActiveZ : laptopParkedZ;
-    const targetLaptopY = laptopActive ? deskY + matThick : deskY + 0.002;
+    const targetLaptopY = deskY + matThick;
     lidGroup.rotation.x = dampVal(lidGroup.rotation.x, targetLid, 5.5, dt);
     laptopGroup.position.z = dampVal(laptopGroup.position.z, targetLaptopZ, 5.0, dt);
     laptopGroup.position.y = dampVal(laptopGroup.position.y, targetLaptopY, 6.0, dt);
@@ -1164,6 +1165,7 @@ export function buildHandActivityProps(
   const turningLeaf = new THREE.Group();
   turningLeaf.name = "sv2-hand-book-turning-leaf";
   turningLeaf.position.set(0, 0.0095, 0);
+  turningLeaf.rotation.z = 0.14;
   const leafPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.112, 0.152), pageFaceMat);
   leafPlane.rotation.x = -Math.PI / 2;
   leafPlane.position.set(0.056, 0, 0);
@@ -1225,7 +1227,7 @@ export function buildHandActivityProps(
 
     const clamped = Math.min(1, Math.max(0, input.pageTurnPhase));
     const eased = clamped * clamped * (3 - 2 * clamped);
-    turningLeaf.rotation.z = eased * Math.PI;
+    turningLeaf.rotation.z = 0.14 + eased * (Math.PI - 0.28);
   };
 
   const dispose = () => {
