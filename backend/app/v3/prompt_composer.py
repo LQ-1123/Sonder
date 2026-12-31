@@ -1065,6 +1065,107 @@ def _people_block(ctx: _Context) -> str:
         return ""
 
 
+_COMPANION_ACTIVITY_ZH: dict[str, str] = {
+    "laptop": "用电脑",
+    "drawing": "画画速写",
+    "gaming": "玩掌机",
+    "reading": "看书",
+    "sleep": "趴桌小憩",
+    "idle": "在书桌前歇一会儿",
+}
+
+
+def _fmt_local_hhmm(iso_value: Any, tz_name: str) -> str:
+    try:
+        from datetime import datetime  # noqa: PLC0415
+        from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+        text = str(iso_value or "").strip()
+        if not text:
+            return ""
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            return ""
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:  # noqa: BLE001
+            tz = ZoneInfo("Asia/Shanghai")
+        return dt.astimezone(tz).strftime("%H:%M")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _companion_activity_lines(ctx: _Context) -> list[str]:
+    if ctx.db is None:
+        return []
+    try:
+        from app.v3 import companion_activity, daily_schedules, persona_context  # noqa: PLC0415
+
+        persona_id = persona_context.persona_id_for_friend(ctx.db, ctx.friend)
+        if not persona_id:
+            return []
+        schedule = daily_schedules.read(
+            ctx.db,
+            persona_id,
+            now=getattr(ctx.plan, "moment", None),
+        )
+        owner_id = str(ctx.friend.get("owner_user_id") or "")
+        friend_id = str(ctx.friend.get("id") or "")
+        pulse = companion_activity.get_recent(owner_id, friend_id)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("prompt_composer: 陪伴日程/微动作读取失败（忽略）: %s", exc)
+        return []
+
+    tz_name = str(schedule.get("timezone") or ctx.friend.get("timezone") or "Asia/Shanghai")
+    lines: list[str] = []
+    override = pulse.get("override_activity")
+    current = schedule.get("current")
+
+    if override:
+        ov_act = str(override.get("activity") or "idle")
+        ov_zh = _COMPANION_ACTIVITY_ZH.get(ov_act, ov_act)
+        ov_label = str(override.get("label") or "").strip()
+        if ov_act == "sleep":
+            note = f"（{ov_label}）" if ov_label else ""
+            lines.append(f"- 现在已经很晚了，你原本在书桌边犯困小憩{note}，刚被手机消息吸引注意。")
+        elif ov_label and ov_label != ov_zh:
+            lines.append(f"- 你此刻正在书桌前做的事：{ov_label}（{ov_zh}）。")
+        else:
+            lines.append(f"- 你此刻正在书桌前做的事：{ov_zh}。")
+    elif current:
+        act = str(current.get("activity") or "idle")
+        act_zh = _COMPANION_ACTIVITY_ZH.get(act, act)
+        title = str(current.get("title") or act_zh).strip()
+        start_hhmm = _fmt_local_hhmm(current.get("start_at"), tz_name)
+        end_hhmm = _fmt_local_hhmm(current.get("end_at"), tz_name)
+        span = f"{start_hhmm}–{end_hhmm}" if start_hhmm and end_hhmm else ""
+        if act == "sleep" or current.get("kind") == "sleep":
+            time_part = f"（{span}）" if span else ""
+            lines.append(f"- 现在已经很晚了，你原本在书桌边犯困小憩{time_part}，刚被手机消息吸引注意。")
+        else:
+            meta = f"（{act_zh}，{span}）" if span else f"（{act_zh}）"
+            lines.append(f"- 你此刻正在书桌前做的事：{title}{meta}。")
+
+    micro = pulse.get("micro_action")
+    if micro:
+        micro_label = str(micro.get("label") or "").strip()
+        if micro_label:
+            lines.append(f"- 刚刚顺手做了个小动作：{micro_label}（短暂歇一下，马上继续手头的事）。")
+
+    planned = schedule.get("planned") or []
+    if planned:
+        nxt = planned[0]
+        nxt_title = str(nxt.get("title") or "").strip()
+        nxt_hhmm = _fmt_local_hhmm(nxt.get("start_at"), tz_name)
+        if nxt_title:
+            approx = f"（约 {nxt_hhmm}）" if nxt_hhmm else ""
+            lines.append(f"- 稍后打算：{nxt_title}{approx}。")
+
+    if lines:
+        lines.append("- 若对方问起你在干嘛，自然围绕此刻手头的事聊即可，不要像背诵日程表一样报时。")
+    return lines
+
+
 def _build_scenario(ctx: _Context) -> PromptModule:
     if is_living_companion(ctx.friend):
         from app.v3 import world_weather  # noqa: PLC0415
@@ -1078,10 +1179,12 @@ def _build_scenario(ctx: _Context) -> PromptModule:
         )
         neighborhood = str(ctx.friend.get("city") or "").strip()
         loc_line = f"- 你所处的虚拟街区：{neighborhood}。" if neighborhood else ""
+        activity_lines = _companion_activity_lines(ctx)
         emotion_line = _emotion_line(ctx)
         parts = ["[Current scene — Beijing time & weather]", weather_line]
         if loc_line:
             parts.append(loc_line)
+        parts.extend(activity_lines)
         if emotion_line:
             parts.append(emotion_line)
         text = "\n".join(parts)

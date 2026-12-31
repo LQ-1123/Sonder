@@ -5,7 +5,7 @@
 """
 
 from __future__ import annotations
-from app.v3 import sleep_chat
+from app.v3 import companion_activity, daily_schedules, sleep_chat
 
 import random
 
@@ -142,6 +142,13 @@ class TranslateBatchIn(BaseModel):
 class CallSummaryIn(BaseModel):
     duration_s: int = Field(0, ge=0, le=36000)
     turns: int = Field(0, ge=0, le=2000)
+
+
+class ActivityPulseBody(BaseModel):
+    micro_action: str | None = None
+    label: str = Field(default="", max_length=120)
+    override_activity: str | None = None
+    override_label: str = Field(default="", max_length=120)
 
 
 class UserMomentIn(BaseModel):
@@ -1303,6 +1310,7 @@ async def delete_friend(request: Request, friend_id: str) -> dict:
     audio_names = await _thread(services.db.friend_audio_paths, friend_id)
     _friendship_drop(services, friend_id)
     await _thread(services.db.delete_friend, friend_id)
+    companion_activity.clear_friend(str(friend.get("owner_user_id") or current_user_id()), friend_id)
     services.followup_inflight.discard(friend_id)
     removed = 0
     for name in audio_names:
@@ -1335,6 +1343,22 @@ async def friend_status(request: Request, friend_id: str) -> dict:
         raise HTTPException(status_code=404, detail="好友不存在")
     chat = getattr(services, "chat", None)
     replying = bool(getattr(chat, "is_replying", lambda _fid: False)(friend_id))
+    schedule_activity = None
+    next_schedule_activity = None
+    try:
+        from app.v3.persona_context import persona_id_for_friend  # noqa: PLC0415
+
+        persona_id = await _thread(persona_id_for_friend, services.db, friend)
+        if persona_id:
+            schedule = await _thread(daily_schedules.read, services.db, persona_id)
+            schedule_activity = schedule.get("current")
+            planned = schedule.get("planned") or []
+            next_schedule_activity = planned[0] if planned else None
+    except Exception as exc:  # noqa: BLE001
+        log.debug("读取好友当前日程失败（忽略）friend=%s: %s", friend_id, exc)
+    pulse = companion_activity.get_recent(
+        str(friend.get("owner_user_id") or ""), friend_id
+    )
     return {
         **(sleep_chat.status(services.db,friend) if sleep_chat.enabled(request) else {}),
         "friend_id": friend_id,
@@ -1342,7 +1366,53 @@ async def friend_status(request: Request, friend_id: str) -> dict:
         "started_at": getattr(chat, "replying_started_at", lambda _fid: None)(friend_id)
         if replying
         else None,
+        "schedule_activity": schedule_activity,
+        "next_schedule_activity": next_schedule_activity,
+        "micro_action": pulse["micro_action"],
+        "override_activity": pulse["override_activity"],
     }
+
+
+@router.post("/friends/{friend_id}/activity-pulse")
+async def post_activity_pulse(
+    request: Request, friend_id: str, body: ActivityPulseBody
+) -> dict:
+    """上报陪伴角色的短时微动作或临时桌面活动覆盖（仅本人好友可写）。"""
+    services = _services(request)
+    uid = current_user_id()
+
+    def _load_owned_friend():
+        with services.db._lock:
+            raw = services.db.conn.execute(
+                "SELECT * FROM friends WHERE id=? LIMIT 1", (friend_id,)
+            ).fetchone()
+        if raw is None:
+            return None, False
+        row = services.db._row_to_dict(raw, "friends")
+        if str(row.get("owner_user_id") or "") != str(uid):
+            return row, False
+        return row, True
+
+    friend, owned = await _thread(_load_owned_friend)
+    if friend is None:
+        raise HTTPException(status_code=404, detail="好友不存在")
+    if not owned:
+        raise HTTPException(status_code=403, detail="无权更新其他用户的笔友状态")
+
+    kwargs: dict[str, Any] = {}
+    if "micro_action" in body.model_fields_set:
+        kwargs["micro_action"] = body.micro_action
+    if "label" in body.model_fields_set:
+        kwargs["label"] = body.label
+    if "override_activity" in body.model_fields_set:
+        kwargs["override_activity"] = body.override_activity
+    if "override_label" in body.model_fields_set:
+        kwargs["override_label"] = body.override_label
+    try:
+        result = companion_activity.record_pulse(str(uid), friend_id, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"ok": True, **result}
 
 
 @router.post('/friends/{friend_id}/wake')

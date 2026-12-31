@@ -1107,6 +1107,7 @@ def reset_user_companion(db: Any, user_id: str) -> dict[str, Any]:
     """个人模式「重新初见」：清理当前用户的笔友、私有角色、消息与记忆，保留账号。"""
     ensure_schema(db)
     had_penpal = False
+    friend_ids: list[str] = []
     with db._lock:
         if not db.conn.in_transaction:
             db.conn.execute("BEGIN IMMEDIATE")
@@ -1177,6 +1178,11 @@ def reset_user_companion(db: Any, user_id: str) -> dict[str, Any]:
         except Exception:
             db.conn.rollback()
             raise
+
+    if friend_ids:
+        from app.v3 import companion_activity  # noqa: PLC0415
+
+        companion_activity.clear_friends(friend_ids)
 
     return {"reset": True, "had_penpal": had_penpal}
 
