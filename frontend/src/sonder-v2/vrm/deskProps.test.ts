@@ -312,7 +312,12 @@ describe("buildSeatedDeskSet & buildHandActivityProps", () => {
         });
       }
       expect(laptop!.position.x).toBeCloseTo(-0.34, 2);
-      expect(laptop!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.43, 2);
+      expect(laptop!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.455, 2);
+      expect(laptop!.position.y).toBeCloseTo(SAMPLE_ANCHORS.deskTopY, 4);
+      desk.group.updateMatrixWorld(true);
+      const laptopDrawingBox = new THREE.Box3().setFromObject(laptop!);
+      const phoneRestingBox = new THREE.Box3().setFromObject(phone!);
+      expect(laptopDrawingBox.intersectsBox(phoneRestingBox)).toBe(false);
       expect(sketchbook!.position.x).toBeCloseTo(-0.03, 2);
       expect(sketchbook!.position.z).toBeCloseTo(SAMPLE_ANCHORS.deskNearZ + 0.2, 2);
       expect(deskPencil!.visible).toBe(false);

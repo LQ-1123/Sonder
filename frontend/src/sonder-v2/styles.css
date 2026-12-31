@@ -873,6 +873,16 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
 
+.sv2-proto-action-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.sv2-proto-action-btn:disabled:hover {
+  background: transparent;
+  color: rgba(255, 255, 255, 0.86);
+}
+
 .sv2-glass-dock-btn {
   display: inline-flex;
   align-items: center;

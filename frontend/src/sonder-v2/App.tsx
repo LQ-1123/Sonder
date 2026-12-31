@@ -124,6 +124,8 @@ function SonderV2Shell() {
   const lastSeenMemoryCountRef = useRef<number | null>(null);
   const microSeqRef = useRef(0);
   const lastPulsedMicroRef = useRef<MicroActionId>("none");
+  const pulseEpochRef = useRef(0);
+  const overrideExpiryTimerRef = useRef<number | null>(null);
 
   const call = useCallSnapshot();
   const isCallFullScreen = Boolean(call && !call.minimized);
@@ -147,6 +149,7 @@ function SonderV2Shell() {
       if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current);
       if (wokenTimerRef.current) window.clearTimeout(wokenTimerRef.current);
       if (glanceTimerRef.current) window.clearTimeout(glanceTimerRef.current);
+      if (overrideExpiryTimerRef.current) window.clearTimeout(overrideExpiryTimerRef.current);
     };
   }, []);
 
@@ -243,6 +246,11 @@ function SonderV2Shell() {
     setTexting(false);
     setThinking(false);
     setOverrideActivity(null);
+    pulseEpochRef.current += 1;
+    if (overrideExpiryTimerRef.current) {
+      window.clearTimeout(overrideExpiryTimerRef.current);
+      overrideExpiryTimerRef.current = null;
+    }
     setMicroActionTrigger(null);
     setActiveMicroAction("none");
     lastPulsedMicroRef.current = "none";
@@ -352,9 +360,27 @@ function SonderV2Shell() {
     lastSeenMemoryCountRef.current = count;
   }, []);
 
+  const isSleeping = sleepState?.state === "waiting_sleep";
+  const scheduleEntries = personaProfile?.schedule?.entries ?? [];
+  const currentSlot =
+    personaProfile?.schedule?.current ??
+    scheduleEntries.find((e) => e.status === "current") ??
+    null;
+  const effectiveActivity: DeskActivityId =
+    overrideActivity ??
+    ((sleepState?.override_activity?.activity as DeskActivityId | undefined) ??
+      (sleepState?.schedule_activity?.activity as DeskActivityId | undefined) ??
+      ((currentSlot as { activity?: string } | null)?.activity as DeskActivityId | undefined) ??
+      "idle");
+
   const handleSelectActivity = useCallback(
     (activity: DeskActivityId | null) => {
       if (!friend) return;
+      const epoch = (pulseEpochRef.current += 1);
+      if (overrideExpiryTimerRef.current) {
+        window.clearTimeout(overrideExpiryTimerRef.current);
+        overrideExpiryTimerRef.current = null;
+      }
       if (activity === null) {
         setOverrideActivity(null);
         setMicroActionTrigger(null);
@@ -363,12 +389,27 @@ function SonderV2Shell() {
         setSleepState((prev) =>
           prev ? { ...prev, override_activity: null, micro_action: null } : prev,
         );
-        void sendActivityPulse(friend.id, { override_activity: null, micro_action: null });
+        void sendActivityPulse(friend.id, { override_activity: null, micro_action: null }).then(
+          () => {
+            if (pulseEpochRef.current === epoch) {
+              setSleepRefreshSignal((n) => n + 1);
+            }
+          },
+        );
         return;
       }
       const overrideLabel =
         activity === "idle" ? "" : (ACTIVITY_OVERRIDE_LABELS[activity] ?? "");
       setOverrideActivity(activity);
+      overrideExpiryTimerRef.current = window.setTimeout(() => {
+        overrideExpiryTimerRef.current = null;
+        pulseEpochRef.current += 1;
+        setOverrideActivity(null);
+        setSleepState((prev) =>
+          prev?.override_activity ? { ...prev, override_activity: null } : prev,
+        );
+        setSleepRefreshSignal((n) => n + 1);
+      }, 300_000);
       setMicroActionTrigger(null);
       setActiveMicroAction("none");
       lastPulsedMicroRef.current = "none";
@@ -391,7 +432,8 @@ function SonderV2Shell() {
 
   const handleTriggerMicroAction = useCallback(
     (action: Exclude<MicroActionId, "none">) => {
-      if (!friend) return;
+      if (!friend || isSleeping || effectiveActivity === "sleep") return;
+      pulseEpochRef.current += 1;
       microSeqRef.current += 1;
       const label = MICRO_ACTION_LABELS[action];
       lastPulsedMicroRef.current = action;
@@ -402,7 +444,7 @@ function SonderV2Shell() {
       );
       void sendActivityPulse(friend.id, { micro_action: action, label });
     },
-    [friend],
+    [friend, isSleeping, effectiveActivity],
   );
 
   const handleMicroActionChange = useCallback(
@@ -420,6 +462,7 @@ function SonderV2Shell() {
         prev ? { ...prev, micro_action: { kind: action, label, active: true } } : prev,
       );
       if (lastPulsedMicroRef.current !== action) {
+        pulseEpochRef.current += 1;
         lastPulsedMicroRef.current = action;
         void sendActivityPulse(friend.id, { micro_action: action, label });
       }
@@ -428,7 +471,6 @@ function SonderV2Shell() {
   );
 
   const nowTs = Date.now();
-  const isSleeping = sleepState?.state === "waiting_sleep";
   const callSpeaking = Boolean(
     isCallFullScreen && (call?.phase === "speaking" || callSimSpeaking),
   );
@@ -499,17 +541,6 @@ function SonderV2Shell() {
   }
 
   const daylightInfo = resolveDaylightPhase("Asia/Shanghai", isSleeping);
-  const scheduleEntries = personaProfile?.schedule?.entries ?? [];
-  const currentSlot =
-    personaProfile?.schedule?.current ??
-    scheduleEntries.find((e) => e.status === "current") ??
-    null;
-  const effectiveActivity: DeskActivityId =
-    overrideActivity ??
-    ((sleepState?.override_activity?.activity as DeskActivityId | undefined) ??
-      (sleepState?.schedule_activity?.activity as DeskActivityId | undefined) ??
-      ((currentSlot as { activity?: string } | null)?.activity as DeskActivityId | undefined) ??
-      "idle");
 
   return (
     <div className="sv2-root">
@@ -614,6 +645,7 @@ function SonderV2Shell() {
                   onOpenDossier={() => selectAppTab("dossier")}
                   externalWakeSignal={wakeSignal}
                   externalSleepRefreshSignal={sleepRefreshSignal}
+                  pulseEpochRef={pulseEpochRef}
                   onToggleCustomizer={() => setCustomizerOpen((prev) => !prev)}
                   mobileSheetMode={mobileSheetMode}
                   onChangeMobileSheetMode={setMobileSheetMode}

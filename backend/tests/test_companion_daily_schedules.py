@@ -279,6 +279,8 @@ def test_infer_activity_word_boundaries_and_fallback():
     assert schedules.infer_activity("leisure", "玩掌机小游戏") == "gaming"
     assert schedules.infer_activity("leisure", "翻一会儿散文集") == "reading"
     assert schedules.infer_activity("work", "在电脑上写代码整理照片") == "laptop"
+    assert schedules.infer_activity("work", "用电脑做下周计划") == "laptop"
+    assert schedules.infer_activity("work", "在电脑上翻译文档") == "laptop"
     fallback = schedules.infer_activity("leisure", "安静坐着", seed_key="pp:2026-12-31:1")
     assert fallback in schedules.COMPANION_MAIN_ACTIVITIES
     assert fallback == schedules.infer_activity("leisure", "安静坐着", seed_key="pp:2026-12-31:1")

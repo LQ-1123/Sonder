@@ -20,7 +20,7 @@ ALLOWED_SCHEDULE_ACTIVITIES = ('laptop', 'drawing', 'gaming', 'reading', 'sleep'
 _EN_DRAW_RE = re.compile(r'\b(?:draw(?:ing|n)?|sketch(?:es|ing|ed)?)\b', re.IGNORECASE)
 _EN_GAME_RE = re.compile(r'\b(?:gam(?:e|es|ing)|handheld)\b', re.IGNORECASE)
 _EN_READ_RE = re.compile(r'\b(?:read(?:ing)?|book(?:s)?|novel|magazine)\b', re.IGNORECASE)
-_EN_LAPTOP_RE = re.compile(r'\b(?:laptop|computer|cod(?:e|ing)|photo(?:s)?|typing|email|blog|document)\b', re.IGNORECASE)
+_EN_LAPTOP_RE = re.compile(r'\b(?:laptop|computer|cod(?:e|ing)|photo(?:s)?|typing|email|blog|document|notes?)\b', re.IGNORECASE)
 
 _COMPANION_TITLES = {
     'laptop': (
@@ -75,14 +75,18 @@ def infer_activity(kind: str, title: str, seed_key: str = '') -> str:
         return 'sleep'
     text = str(title or '').strip()
     lower = text.lower()
-    if any(k in text for k in ('速写', '手账', '素描', '插画', '画')) or _EN_DRAW_RE.search(lower):
+    if any(k in text for k in ('速写', '手账', '素描', '插画')) or _EN_DRAW_RE.search(lower):
         return 'drawing'
     if any(k in text for k in ('掌机', '游戏')) or _EN_GAME_RE.search(lower):
         return 'gaming'
-    if any(k in text for k in ('阅读', '散文', '小说', '书', '翻', '读')) or _EN_READ_RE.search(lower):
+    if any(k in text for k in ('阅读', '散文', '小说', '书刊', '书签', '书页', '杂志')) or _EN_READ_RE.search(lower):
         return 'reading'
-    if any(k in text for k in ('电脑', '代码', '照片', '笔记', '键盘', '文档', '邮件')) or _EN_LAPTOP_RE.search(lower):
+    if any(k in text for k in ('电脑', '代码', '笔记本', '整理', '文档', '计划', '翻译', '照片', '笔记', '键盘', '邮件')) or _EN_LAPTOP_RE.search(lower):
         return 'laptop'
+    if '画' in text:
+        return 'drawing'
+    if any(k in text for k in ('书', '翻', '读')):
+        return 'reading'
     if seed_key:
         idx = int(hashlib.sha256(str(seed_key).encode('utf-8')).hexdigest()[:8], 16) % len(COMPANION_MAIN_ACTIVITIES)
         return COMPANION_MAIN_ACTIVITIES[idx]

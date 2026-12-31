@@ -72,6 +72,7 @@ interface ChatWorkspaceProps {
   incompleteWaitMs?: number;
   externalWakeSignal?: number;
   externalSleepRefreshSignal?: number;
+  pulseEpochRef?: React.RefObject<number>;
   onToggleCustomizer?: () => void;
   mobileSheetMode?: "half" | "expanded" | "collapsed";
   onChangeMobileSheetMode?: (mode: "half" | "expanded" | "collapsed") => void;
@@ -161,6 +162,7 @@ export function ChatWorkspace({
   incompleteWaitMs,
   externalWakeSignal = 0,
   externalSleepRefreshSignal = 0,
+  pulseEpochRef,
   onToggleCustomizer,
   mobileSheetMode = "half",
   onChangeMobileSheetMode,
@@ -180,6 +182,8 @@ export function ChatWorkspace({
   const detachLipSyncRef = useRef<(() => void) | null>(null);
   const lastWakeSignalRef = useRef<number>(externalWakeSignal);
   const lastSleepRefreshSignalRef = useRef<number>(externalSleepRefreshSignal);
+  const fallbackPulseEpochRef = useRef(0);
+  const effectivePulseEpochRef = pulseEpochRef ?? fallbackPulseEpochRef;
   const [localClock, setLocalClock] = useState(() =>
     formatLocalClock("Asia/Shanghai", friend.localTime),
   );
@@ -251,13 +255,15 @@ export function ChatWorkspace({
 
   // Poll sleep status gently
   const refreshSleep = useCallback(async () => {
+    const pollEpoch = effectivePulseEpochRef.current;
     try {
       const state = await fetchSleepStatus(friend.id);
+      if (pollEpoch !== effectivePulseEpochRef.current) return;
       setSleepState(state);
     } catch {
       /* ignore transient sleep status failures */
     }
-  }, [friend.id]);
+  }, [friend.id, effectivePulseEpochRef]);
 
   useEffect(() => {
     if (initialSleepState !== null) return;
@@ -893,6 +899,7 @@ export function ChatWorkspace({
       : sleepState?.wake_phase === "insomnia"
         ? "睡不着"
         : activeActivityOverrideLabel ||
+          sleepState?.schedule_activity?.title ||
           personaProfile?.schedule?.current?.title ||
           friend.localActivity ||
           daylightInfo.label;

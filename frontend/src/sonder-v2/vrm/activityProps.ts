@@ -662,6 +662,7 @@ export function buildDeskActivityProps(
   const laptopParkedX = PROP_RESTING_ZONES.laptopParked.x;
   const laptopDrawingParkedX = -0.34;
   const laptopParkedZ = nearZ + PROP_RESTING_ZONES.laptopParked.zOffset;
+  const laptopDrawingParkedZ = nearZ + 0.455;
   const laptopActiveZ = nearZ + 0.34;
 
   const laptopGroup = new THREE.Group();
@@ -1050,8 +1051,12 @@ export function buildDeskActivityProps(
     // Slide closed laptop sideways during drawing so it does not occlude the sketchbook from +Z camera
     const targetLid = laptopActive ? lidOpenRad : lidClosedRad;
     const targetLaptopX = drawingActive ? laptopDrawingParkedX : laptopParkedX;
-    const targetLaptopZ = laptopActive ? laptopActiveZ : laptopParkedZ;
-    const targetLaptopY = deskY + matThick;
+    const targetLaptopZ = laptopActive
+      ? laptopActiveZ
+      : drawingActive
+        ? laptopDrawingParkedZ
+        : laptopParkedZ;
+    const targetLaptopY = drawingActive ? deskY : deskY + matThick;
     lidGroup.rotation.x = dampVal(lidGroup.rotation.x, targetLid, 5.5, dt);
     laptopGroup.position.x = dampVal(laptopGroup.position.x, targetLaptopX, 5.0, dt);
     laptopGroup.position.z = dampVal(laptopGroup.position.z, targetLaptopZ, 5.0, dt);

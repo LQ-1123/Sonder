@@ -166,6 +166,12 @@ export function PanoramicHud({
         ? (sleepState.override_activity.activity as Exclude<DeskActivityId, "idle">)
         : null;
 
+  const isMicroDisabled =
+    isSleeping ||
+    effectiveOverrideActivity === "sleep" ||
+    (!effectiveOverrideActivity &&
+      (currentSlot as { activity?: string } | null)?.activity === "sleep");
+
   const effectiveMicroAction: MicroActionId =
     activeMicroAction && activeMicroAction !== "none"
       ? activeMicroAction
@@ -332,13 +338,16 @@ export function PanoramicHud({
                 : item.kind === "activity"
                   ? effectiveOverrideActivity === item.id
                   : effectiveMicroAction === item.id;
+            const disabled = item.kind === "micro" && isMicroDisabled;
             return (
               <button
                 key={item.kind === "auto" ? "auto" : `${item.kind}-${item.id}`}
                 type="button"
                 className={`sv2-proto-action-btn ${isActive ? "is-active" : ""}`}
                 aria-pressed={isActive}
+                disabled={disabled}
                 onClick={() => {
+                  if (disabled) return;
                   if (item.kind === "auto") {
                     onSelectActivity?.(null);
                   } else if (item.kind === "activity") {
