@@ -4,6 +4,11 @@ import React, { useEffect, useRef, useState } from "react";
 import type * as THREE_TYPE from "three";
 import type { VRM } from "@pixiv/three-vrm";
 
+import {
+  buildHandActivityProps,
+  resolvePropVisibilityState,
+  type HandActivityPropsHandle,
+} from "./activityProps";
 import { buildAccessoryGroup, disposeObject3D, type HeadMetrics } from "./accessories";
 import { vrmSpeechBus } from "./audioLipSync";
 import {
@@ -13,7 +18,12 @@ import {
 } from "./deskProps";
 import { buildRealisticPhone, type RealisticPhoneHandle } from "./phoneMesh";
 import { setVrmPortrait } from "./portraitStore";
-import { buildPanoramaEnvironment, type PanoramicRoomHandle } from "./roomScene";
+import {
+  buildPanoramaEnvironment,
+  clampCameraInsideRoom,
+  ROOM_BOUNDS,
+  type PanoramicRoomHandle,
+} from "./roomScene";
 import {
   createSeatedChoreographer,
   type SeatedPostureId,
@@ -27,6 +37,9 @@ import {
   resolveOutfitPresetUrl,
   resolvePresetUrl,
   type DaylightPhase,
+  type DeskActivityId,
+  type MicroActionId,
+  type MicroActionTrigger,
   type VrmAppearanceConfig,
   type VrmMoodState,
   type VrmOutfitPresetId,
@@ -51,6 +64,9 @@ interface VrmCanvasProps {
   weather?: WeatherCondition;
   waitingMore?: boolean;
   phoneRingSignal?: number;
+  currentActivity?: DeskActivityId;
+  microActionTrigger?: MicroActionTrigger | null;
+  onMicroActionChange?: (action: MicroActionId) => void;
   onPoke?: () => void;
   onOrbitChange?: (isOffCenter: boolean) => void;
   resetOrbitSignal?: number;
@@ -199,6 +215,9 @@ export function VrmCanvas({
   weather = "clear",
   waitingMore = false,
   phoneRingSignal = 0,
+  currentActivity = "idle",
+  microActionTrigger = null,
+  onMicroActionChange,
   onPoke,
   onOrbitChange,
   resetOrbitSignal = 0,
@@ -214,6 +233,11 @@ export function VrmCanvas({
   const weatherRef = useRef<WeatherCondition>(weather ?? "clear");
   const waitingMoreRef = useRef<boolean>(Boolean(waitingMore));
   const phoneRingSignalRef = useRef<number>(phoneRingSignal);
+  const currentActivityRef = useRef<DeskActivityId>(currentActivity);
+  const microActionTriggerRef = useRef<MicroActionTrigger | null>(microActionTrigger);
+  const onMicroActionChangeRef = useRef<((action: MicroActionId) => void) | undefined>(
+    onMicroActionChange,
+  );
   const pausedRef = useRef<boolean>(paused);
   const appearanceRef = useRef<VrmAppearanceConfig>(appearance);
   const storageKeyRef = useRef<string>(storageKey);
@@ -243,6 +267,9 @@ export function VrmCanvas({
   weatherRef.current = weather ?? "clear";
   waitingMoreRef.current = Boolean(waitingMore);
   phoneRingSignalRef.current = phoneRingSignal;
+  currentActivityRef.current = currentActivity;
+  microActionTriggerRef.current = microActionTrigger;
+  onMicroActionChangeRef.current = onMicroActionChange;
   pausedRef.current = paused;
   appearanceRef.current = appearance;
   storageKeyRef.current = storageKey;
@@ -343,6 +370,7 @@ export function VrmCanvas({
     let roomHandle: PanoramicRoomHandle | null = null;
     let deskHandle: SeatedDeskHandle | null = null;
     let handPhoneHandle: RealisticPhoneHandle | null = null;
+    let handActivityProps: HandActivityPropsHandle | null = null;
     let vrmUtilsRef: { deepDispose: (obj: THREE_TYPE.Object3D) => void } | null = null;
     let objectUrlToRevoke: string | null = null;
     let activeOutfitVrm: VRM | null = null;
@@ -402,10 +430,10 @@ export function VrmCanvas({
         key.shadow.radius = 4;
         key.shadow.camera.near = 0.3;
         key.shadow.camera.far = 7.5;
-        key.shadow.camera.left = -1.6;
-        key.shadow.camera.right = 1.6;
-        key.shadow.camera.top = 2.2;
-        key.shadow.camera.bottom = -0.4;
+        key.shadow.camera.left = -1.85;
+        key.shadow.camera.right = 1.85;
+        key.shadow.camera.top = 2.35;
+        key.shadow.camera.bottom = -0.6;
         key.shadow.camera.updateProjectionMatrix();
         scene.add(key);
 
@@ -1413,7 +1441,16 @@ export function VrmCanvas({
           headClearance?: number;
           allowRaisedArms?: boolean;
           avoidNotebook?: boolean;
-          wristMode: "palm_down" | "chin_cup" | "wave_front" | "stretch_open" | "yawn_cover";
+          compactGrid?: boolean;
+          wristMode:
+            | "palm_down"
+            | "chin_cup"
+            | "wave_front"
+            | "stretch_open"
+            | "yawn_cover"
+            | "hold_side"
+            | "cup_reach"
+            | "cup_sip";
           curlForWrist: number;
         }): ArmPoseAngles => {
           const {
@@ -1442,6 +1479,7 @@ export function VrmCanvas({
             headClearance = 0,
             allowRaisedArms = false,
             avoidNotebook = false,
+            compactGrid = false,
             wristMode,
             curlForWrist,
           } = opts;
@@ -1510,16 +1548,20 @@ export function VrmCanvas({
             : [dropSign * 0.72, dropSign * 0.94, dropSign * 1.16];
           const uXCands = allowRaisedArms
             ? [-0.95, -0.55, -0.15, 0.25, 0.65]
-            : [-0.55, -0.22, 0.12, 0.44];
+            : compactGrid
+              ? [-0.58, -0.18, 0.26]
+              : [-0.55, -0.22, 0.12, 0.44];
           const uYCands = [-0.45, 0, 0.45];
-          const lYCands = [
-            flexSign * 0.24,
-            flexSign * 0.54,
-            flexSign * 0.86,
-            flexSign * 1.18,
-            flexSign * 1.5,
-            flexSign * 1.76,
-          ];
+          const lYCands = compactGrid
+            ? [flexSign * 0.35, flexSign * 0.82, flexSign * 1.28, flexSign * 1.72]
+            : [
+                flexSign * 0.24,
+                flexSign * 0.54,
+                flexSign * 0.86,
+                flexSign * 1.18,
+                flexSign * 1.5,
+                flexSign * 1.76,
+              ];
 
           for (const uZ of uZCands) {
             for (const uX of uXCands) {
@@ -1537,8 +1579,9 @@ export function VrmCanvas({
 
           // Fine local arm refinement
           const base = { ...best };
+          const duYRefine = compactGrid ? [0] : [-0.14, 0, 0.14];
           for (const duX of [-0.12, 0, 0.12]) {
-            for (const duY of [-0.14, 0, 0.14]) {
+            for (const duY of duYRefine) {
               for (const duZ of [-0.1, 0, 0.1]) {
                 for (const dlY of [-0.14, 0, 0.14]) {
                   const uX = base.uX + duX;
@@ -1641,6 +1684,40 @@ export function VrmCanvas({
                 if (tipW.y < curW.y + 0.035) pen += 2.5;
                 return tipW.distanceTo(targetTip) * 2.4 + pen;
               }
+              if (wristMode === "hold_side") {
+                // Upright side-grip holding a handheld console or open book facing the character
+                if (idxW.y < litW.y + 0.014) pen += 3.5;
+                if (tipW.z < curW.z + 0.01) pen += 2.5;
+                if (rawThumbDist && thmW.y < curW.y + 0.004) pen += 2.0;
+                if (sideSign * tipW.x < 0.025) pen += 3.5;
+                return (
+                  Math.abs(sideSign * (tipW.x - curW.x) + 0.025) * 1.4 +
+                  Math.abs(idxW.y - (curW.y + 0.04)) * 1.2 +
+                  pen
+                );
+              }
+              if (wristMode === "cup_reach") {
+                if (curW.y < matTopY + 0.024) pen += 5.5 + (matTopY + 0.024 - curW.y) * 24;
+                if (idxW.y < matTopY + 0.02) pen += 5.0 + (matTopY + 0.02 - idxW.y) * 24;
+                if (tipW.y < matTopY + 0.016) pen += 5.5 + (matTopY + 0.016 - tipW.y) * 24;
+                if (tipW.z < curW.z + 0.02) pen += 2.5;
+                return (
+                  Math.abs(tipW.y - (matTopY + 0.036)) * 1.8 +
+                  Math.abs(idxW.y - litW.y - 0.018) * 1.2 +
+                  pen
+                );
+              }
+              if (wristMode === "cup_sip") {
+                const targetTip = new THREE.Vector3(
+                  headWorld.x + 0.06,
+                  headWorld.y - 0.04,
+                  headWorld.z + 0.115,
+                );
+                if (curW.distanceTo(headWorld) < 0.09) pen += 6.5;
+                if (tipW.distanceTo(headWorld) < 0.082) pen += 6.0;
+                if (idxW.y < litW.y + 0.008) pen += 2.8;
+                return tipW.distanceTo(targetTip) * 1.6 + pen;
+              }
               if (wristMode === "stretch_open") {
                 if (tipW.y < curW.y + 0.05) pen += 3.5;
                 return Math.abs(tipW.z - curW.z) * 1.4 - (tipW.y - curW.y) * 2.2 + pen;
@@ -1656,9 +1733,11 @@ export function VrmCanvas({
               );
             };
 
-            const lXRollCands = [-1.35, -0.9, -0.45, 0, 0.45, 0.9, 1.35];
+            const lXRollCands = compactGrid
+              ? [-1.2, -0.6, 0, 0.6, 1.2]
+              : [-1.35, -0.9, -0.45, 0, 0.45, 0.9, 1.35];
             const hXCands = [-0.26, 0, 0.26];
-            const hYCands = [-0.22, 0, 0.22];
+            const hYCands = compactGrid ? [-0.2, 0.2] : [-0.22, 0, 0.22];
             const hZCands = [-0.18, 0, 0.18];
             for (const lX of lXRollCands) {
               for (const hX of hXCands) {
@@ -1679,10 +1758,12 @@ export function VrmCanvas({
 
             // Fine local refinement clamped strictly within natural wrist range
             const baseO = { lX: best.lX, hX: best.hX, hY: best.hY, hZ: best.hZ };
+            const dhYRefine = compactGrid ? [0] : [-0.06, 0, 0.06];
+            const dhZRefine = compactGrid ? [0] : [-0.06, 0, 0.06];
             for (const dlX of [-0.18, 0, 0.18]) {
               for (const dhX of [-0.08, 0, 0.08]) {
-                for (const dhY of [-0.06, 0, 0.06]) {
-                  for (const dhZ of [-0.06, 0, 0.06]) {
+                for (const dhY of dhYRefine) {
+                  for (const dhZ of dhZRefine) {
                     const lX = Math.max(-1.55, Math.min(1.55, baseO.lX + dlX));
                     const hX = Math.max(-0.4, Math.min(0.4, baseO.hX + dhX));
                     const hY = Math.max(-0.32, Math.min(0.32, baseO.hY + dhY));
@@ -2064,6 +2145,275 @@ export function VrmCanvas({
           curlForWrist: 0.36,
         });
 
+        // Calibrate 6 scheduled desk activity & tea micro-action postures (compact grids keep load snappy!)
+        const leftActLaptop = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.1, dY + 0.055, dZ + 0.22),
+          targetElbowPos: new THREE.Vector3(0.255, dY + 0.068, dZ + 0.03),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.042,
+          minHandZ: dZ + 0.08,
+          compactGrid: true,
+          wristMode: "palm_down",
+          curlForWrist: 0.36,
+        });
+        const rightActLaptop = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.1, dY + 0.055, dZ + 0.22),
+          targetElbowPos: new THREE.Vector3(-0.255, dY + 0.068, dZ + 0.03),
+          minElbowY: dY + 0.042,
+          minHandY: dY + 0.042,
+          minHandZ: dZ + 0.08,
+          compactGrid: true,
+          wristMode: "palm_down",
+          curlForWrist: 0.36,
+        });
+        const leftActDrawing = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.1, dY + 0.044, dZ + 0.19),
+          minElbowY: dY + 0.04,
+          minHandY: dY + 0.036,
+          minHandZ: dZ + 0.06,
+          compactGrid: true,
+          wristMode: "palm_down",
+          curlForWrist: 0.24,
+        });
+        const rightActDrawing = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.04, dY + 0.058, dZ + 0.2),
+          minElbowY: dY + 0.04,
+          minHandY: dY + 0.042,
+          minHandZ: dZ + 0.06,
+          compactGrid: true,
+          wristMode: "palm_down",
+          curlForWrist: 0.58,
+        });
+        const leftActGaming = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.095, dY + 0.145, chestWorld.z + 0.29),
+          minElbowY: dY + 0.036,
+          minHandY: dY + 0.095,
+          minHandZ: chestWorld.z + 0.2,
+          compactGrid: true,
+          wristMode: "hold_side",
+          curlForWrist: 0.72,
+        });
+        const rightActGaming = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.095, dY + 0.145, chestWorld.z + 0.29),
+          minElbowY: dY + 0.036,
+          minHandY: dY + 0.095,
+          minHandZ: chestWorld.z + 0.2,
+          compactGrid: true,
+          wristMode: "hold_side",
+          curlForWrist: 0.72,
+        });
+        const leftActReading = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.125, dY + 0.13, chestWorld.z + 0.28),
+          minElbowY: dY + 0.036,
+          minHandY: dY + 0.085,
+          minHandZ: chestWorld.z + 0.19,
+          compactGrid: true,
+          wristMode: "hold_side",
+          curlForWrist: 0.56,
+        });
+        const rightActReading = calibrateDeskArmPose({
+          sideSign: -1,
+          upper: rightUpperArm,
+          lower: rightLowerArm,
+          hand: rightHandBone,
+          rawUpper: rawRightUpper,
+          rawLower: rawRightLower,
+          rawHand: rawRightHand,
+          rawIdxProx: rawRightIndexProx,
+          rawLitProx: rawRightLittleProx,
+          rawMidDist: rawRightMiddleDist,
+          rawThumbDist: rawRightThumbDist,
+          fingers: rightFingers,
+          thumb: rightThumb,
+          fAxis: rightFingerAxis,
+          tAxis: rightThumbAxis,
+          dropSign: rightArmDropSign,
+          flexSign: rightElbowFlexSign,
+          targetHandPos: new THREE.Vector3(-0.125, dY + 0.13, chestWorld.z + 0.28),
+          minElbowY: dY + 0.036,
+          minHandY: dY + 0.085,
+          minHandZ: chestWorld.z + 0.19,
+          compactGrid: true,
+          wristMode: "hold_side",
+          curlForWrist: 0.56,
+        });
+        const leftMicroTeaReach = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(0.34, dY + 0.05, dZ + 0.23),
+          minElbowY: dY + 0.036,
+          minHandY: dY + 0.038,
+          minHandZ: dZ + 0.08,
+          compactGrid: true,
+          wristMode: "cup_reach",
+          curlForWrist: 0.42,
+        });
+        const leftMicroTeaSip = calibrateDeskArmPose({
+          sideSign: 1,
+          upper: leftUpperArm,
+          lower: leftLowerArm,
+          hand: leftHandBone,
+          rawUpper: rawLeftUpper,
+          rawLower: rawLeftLower,
+          rawHand: rawLeftHand,
+          rawIdxProx: rawLeftIndexProx,
+          rawLitProx: rawLeftLittleProx,
+          rawMidDist: rawLeftMiddleDist,
+          rawThumbDist: rawLeftThumbDist,
+          fingers: leftFingers,
+          thumb: leftThumb,
+          fAxis: leftFingerAxis,
+          tAxis: leftThumbAxis,
+          dropSign: leftArmDropSign,
+          flexSign: leftElbowFlexSign,
+          targetHandPos: new THREE.Vector3(
+            headWorld.x + 0.06,
+            headWorld.y - 0.04,
+            headWorld.z + 0.115,
+          ),
+          minElbowY: dY + 0.03,
+          minHandY: dY + 0.14,
+          minHandZ: headWorld.z + 0.06,
+          headClearance: 0.09,
+          compactGrid: true,
+          wristMode: "cup_sip",
+          curlForWrist: 0.72,
+        });
+
         const rightPostures: Record<SeatedPostureId, ArmPoseAngles> = {
           desk_relaxed: rightDeskRelaxed,
           chin_rest: rightChinRest,
@@ -2072,6 +2422,12 @@ export function VrmCanvas({
           wave_hi: rightWaveHi,
           wake_stretch: rightWakeStretch,
           yawn_cover: rightYawnCover,
+          act_laptop: rightActLaptop,
+          act_drawing: rightActDrawing,
+          act_gaming: rightActGaming,
+          act_reading: rightActReading,
+          micro_tea_reach: rightDeskRelaxed,
+          micro_tea_sip: rightDeskRelaxed,
         };
         const leftPostures: Record<SeatedPostureId, ArmPoseAngles> = {
           desk_relaxed: leftDeskRelaxed,
@@ -2081,6 +2437,12 @@ export function VrmCanvas({
           wave_hi: leftDeskRelaxed,
           wake_stretch: leftWakeStretch,
           yawn_cover: leftDeskRelaxed,
+          act_laptop: leftActLaptop,
+          act_drawing: leftActDrawing,
+          act_gaming: leftActGaming,
+          act_reading: leftActReading,
+          micro_tea_reach: leftMicroTeaReach,
+          micro_tea_sip: leftMicroTeaSip,
         };
 
         // Restore initial casual desk_relaxed pose after calibration
@@ -2111,6 +2473,19 @@ export function VrmCanvas({
         handPhoneHandle = buildRealisticPhone(THREE);
         handPhoneHandle.group.visible = false;
         scene.add(handPhoneHandle.group);
+
+        // Build attachable hand props for desk activities (pencil, handheld console, open book, stoneware cup)
+        handActivityProps = buildHandActivityProps(THREE);
+        handActivityProps.handPencil.visible = false;
+        handActivityProps.handConsole.visible = false;
+        handActivityProps.handBook.visible = false;
+        handActivityProps.handCup.visible = false;
+        scene.add(
+          handActivityProps.handPencil,
+          handActivityProps.handConsole,
+          handActivityProps.handBook,
+          handActivityProps.handCup,
+        );
 
         // Build 360-degree art-rendered panorama environment aligned to seated eye-level horizon!
         roomHandle = buildPanoramaEnvironment(
@@ -2533,6 +2908,7 @@ export function VrmCanvas({
         };
 
         const choreographer = createSeatedChoreographer();
+        let lastMicroAction: MicroActionId = "none";
         const blendArmPose = (
           map: Record<SeatedPostureId, ArmPoseAngles>,
           w: Record<SeatedPostureId, number>,
@@ -2544,7 +2920,13 @@ export function VrmCanvas({
             map.desk_nap[key] * w.desk_nap +
             map.wave_hi[key] * w.wave_hi +
             map.wake_stretch[key] * w.wake_stretch +
-            map.yawn_cover[key] * w.yawn_cover;
+            map.yawn_cover[key] * w.yawn_cover +
+            map.act_laptop[key] * w.act_laptop +
+            map.act_drawing[key] * w.act_drawing +
+            map.act_gaming[key] * w.act_gaming +
+            map.act_reading[key] * w.act_reading +
+            map.micro_tea_reach[key] * w.micro_tea_reach +
+            map.micro_tea_sip[key] * w.micro_tea_sip;
           return {
             uX: sum("uX"),
             uY: sum("uY"),
@@ -2583,6 +2965,7 @@ export function VrmCanvas({
         const tmpRTip = new THREE.Vector3();
         const tmpLTip = new THREE.Vector3();
         const tmpPhonePos = new THREE.Vector3();
+        const tmpPropPos = new THREE.Vector3();
         const tmpEyeLook = new THREE.Vector3();
         const curExpr = {
           aa: 0,
@@ -2654,8 +3037,9 @@ export function VrmCanvas({
                 : reachT;
           deskGlanceBlend = damp(deskGlanceBlend, targetDeskGlance, wantPhone ? 8.2 : 10.0, dt);
 
-          // Step living seated choreographer (relaxed posture cycling, glances, stretches, waves!)
+          // Step living seated choreographer (relaxed posture cycling, activities, micro-actions, glances, stretches, waves!)
           const ptr = pointerRef.current;
+          const curActivity = currentActivityRef.current;
           const choreo = choreographer.step({
             dt,
             elapsed,
@@ -2666,10 +3050,22 @@ export function VrmCanvas({
             pointerX: ptr.x,
             pointerY: ptr.y,
             pokeCount: pokeCountRef.current,
+            activity: curActivity,
+            microActionTrigger: microActionTriggerRef.current,
           });
+          if (choreo.activeMicroAction !== lastMicroAction) {
+            lastMicroAction = choreo.activeMicroAction;
+            onMicroActionChangeRef.current?.(choreo.activeMicroAction);
+          }
 
-          // Update 360° room panorama & walnut desk props (resting desk phone hides seamlessly at pickup handoff!)
+          // Update 360° room panorama & walnut desk props with mutually exclusive prop visibility
           const holdingPhone = phoneStage >= 0.96;
+          const propVis = resolvePropVisibilityState({
+            activeActivity: curActivity,
+            activeMicroAction: choreo.activeMicroAction,
+            teaStage: choreo.teaStage,
+            holdingPhone,
+          });
           roomHandle?.update(
             daylightRef.current,
             sleeping,
@@ -2684,6 +3080,13 @@ export function VrmCanvas({
             elapsed,
             holdingPhone,
             phoneRingAge < 1.5 ? phoneRingAge : -1,
+            {
+              activity: curActivity,
+              microAction: choreo.activeMicroAction,
+              teaStage: choreo.teaStage,
+              pageTurnPhase: choreo.pageTurnPhase,
+              holdingPhone,
+            },
           );
 
           // 0. Keep seated legs subtly alive (ultra-gentle knee/ankle micro-motion, soles grounded!)
@@ -2713,11 +3116,25 @@ export function VrmCanvas({
           const typingWeight = activelyTyping
             ? smooth01(1.82, 1.98, phoneStage) * Math.min(1, burstEnv * 1.15)
             : 0;
-          const thumbTapL = typingWeight > 0.01 ? Math.sin(elapsed * 10.6) * 0.072 * typingWeight : 0;
+          const thumbTapL =
+            (typingWeight > 0.01 ? Math.sin(elapsed * 10.6) * 0.072 * typingWeight : 0) +
+            choreo.gameThumbL * 0.055 * (1 - leftMeetT);
           const thumbTapR =
-            typingWeight > 0.01 ? Math.sin(elapsed * 10.6 + Math.PI * 0.85) * 0.072 * typingWeight : 0;
+            (typingWeight > 0.01
+              ? Math.sin(elapsed * 10.6 + Math.PI * 0.85) * 0.072 * typingWeight
+              : 0) +
+            choreo.gameThumbR * 0.055 * (1 - liftT);
           const microWristL = typingWeight * Math.sin(elapsed * 4.4) * 0.008;
           const microWristR = typingWeight * Math.sin(elapsed * 4.9 + 1.2) * 0.008;
+
+          // Subtle live procedural activity motion overlays (typing taps, drawing strokes, console sway)
+          const tapWristL = choreo.laptopTapL * 0.042;
+          const tapWristR = choreo.laptopTapR * 0.042;
+          const drawArmYaw = choreo.drawStrokeX * 0.022;
+          const drawWristX = choreo.drawStrokeZ * 0.036;
+          const drawWristY = choreo.drawStrokeX * 0.028;
+          const gameWristRollL = choreo.gameThumbL * 0.014;
+          const gameWristRollR = choreo.gameThumbR * 0.014;
 
           // Left arm stays relaxed on desk during Stage A, rises to meet phone in Stage B (leftMeetT)
           if (leftUpperArm) {
@@ -2731,7 +3148,7 @@ export function VrmCanvas({
           }
           if (leftLowerArm) {
             leftLowerArm.rotation.x = lerpNum(
-              leftSeated.lX + speakLiftL,
+              leftSeated.lX + speakLiftL + tapWristL * 0.45,
               leftTextPose.lX,
               leftMeetT,
             );
@@ -2740,12 +3157,16 @@ export function VrmCanvas({
           }
           if (leftHandBone) {
             leftHandBone.rotation.x = lerpNum(
-              leftSeated.hX,
+              leftSeated.hX + tapWristL,
               leftTextPose.hX + microWristL,
               leftMeetT,
             );
             leftHandBone.rotation.y = lerpNum(leftSeated.hY, leftTextPose.hY, leftMeetT);
-            leftHandBone.rotation.z = lerpNum(leftSeated.hZ, leftTextPose.hZ, leftMeetT);
+            leftHandBone.rotation.z = lerpNum(
+              leftSeated.hZ + gameWristRollL,
+              leftTextPose.hZ,
+              leftMeetT,
+            );
           }
 
           // Right arm reaches to resting desk phone in Stage A, then lifts it to two-handed grip in Stage B
@@ -2756,7 +3177,7 @@ export function VrmCanvas({
                 : lerpNum(rightPhonePickupPose.uX, rightTextPose.uX, liftT);
             rightUpperArm.rotation.y =
               phoneStage <= 1
-                ? lerpNum(rightSeated.uY, rightPhonePickupPose.uY, reachT)
+                ? lerpNum(rightSeated.uY + drawArmYaw, rightPhonePickupPose.uY, reachT)
                 : lerpNum(rightPhonePickupPose.uY, rightTextPose.uY, liftT);
             rightUpperArm.rotation.z =
               phoneStage <= 1
@@ -2770,11 +3191,15 @@ export function VrmCanvas({
           if (rightLowerArm) {
             rightLowerArm.rotation.x =
               phoneStage <= 1
-                ? lerpNum(rightSeated.lX + speakLiftR, rightPhonePickupPose.lX, reachT)
+                ? lerpNum(
+                    rightSeated.lX + speakLiftR + tapWristR * 0.45,
+                    rightPhonePickupPose.lX,
+                    reachT,
+                  )
                 : lerpNum(rightPhonePickupPose.lX, rightTextPose.lX, liftT);
             rightLowerArm.rotation.y =
               phoneStage <= 1
-                ? lerpNum(rightSeated.lY, rightPhonePickupPose.lY, reachT)
+                ? lerpNum(rightSeated.lY + drawArmYaw * 0.6, rightPhonePickupPose.lY, reachT)
                 : lerpNum(rightPhonePickupPose.lY, rightTextPose.lY, liftT);
             rightLowerArm.rotation.z =
               phoneStage <= 1
@@ -2784,15 +3209,19 @@ export function VrmCanvas({
           if (rightHandBone) {
             rightHandBone.rotation.x =
               phoneStage <= 1
-                ? lerpNum(rightSeated.hX, rightPhonePickupPose.hX, reachT)
+                ? lerpNum(
+                    rightSeated.hX + tapWristR + drawWristX,
+                    rightPhonePickupPose.hX,
+                    reachT,
+                  )
                 : lerpNum(rightPhonePickupPose.hX, rightTextPose.hX + microWristR, liftT);
             rightHandBone.rotation.y =
               phoneStage <= 1
-                ? lerpNum(rightSeated.hY, rightPhonePickupPose.hY, reachT)
+                ? lerpNum(rightSeated.hY + drawWristY, rightPhonePickupPose.hY, reachT)
                 : lerpNum(rightPhonePickupPose.hY, rightTextPose.hY, liftT);
             rightHandBone.rotation.z =
               phoneStage <= 1
-                ? lerpNum(rightSeated.hZ + waveZ, rightPhonePickupPose.hZ, reachT)
+                ? lerpNum(rightSeated.hZ + waveZ + gameWristRollR, rightPhonePickupPose.hZ, reachT)
                 : lerpNum(rightPhonePickupPose.hZ, rightTextPose.hZ, liftT);
           }
 
@@ -2804,7 +3233,13 @@ export function VrmCanvas({
             choreo.weights.desk_nap * 0.45 +
             choreo.weights.wave_hi * 0.3 +
             choreo.weights.wake_stretch * 0.14 +
-            choreo.weights.yawn_cover * 0.3;
+            choreo.weights.yawn_cover * 0.3 +
+            choreo.weights.act_laptop * (0.38 + choreo.laptopTapL * 0.16) +
+            choreo.weights.act_drawing * 0.24 +
+            choreo.weights.act_gaming * 0.78 +
+            choreo.weights.act_reading * 0.58 +
+            choreo.weights.micro_tea_reach * 0.42 +
+            choreo.weights.micro_tea_sip * 0.76;
           const baseCurlR =
             choreo.weights.desk_relaxed * 0.24 +
             choreo.weights.chin_rest * 0.36 +
@@ -2812,7 +3247,13 @@ export function VrmCanvas({
             choreo.weights.desk_nap * 0.45 +
             choreo.weights.wave_hi * 0.1 +
             choreo.weights.wake_stretch * 0.14 +
-            choreo.weights.yawn_cover * 0.42;
+            choreo.weights.yawn_cover * 0.42 +
+            choreo.weights.act_laptop * (0.38 + choreo.laptopTapR * 0.16) +
+            choreo.weights.act_drawing * 0.64 +
+            choreo.weights.act_gaming * 0.78 +
+            choreo.weights.act_reading * 0.58 +
+            choreo.weights.micro_tea_reach * 0.24 +
+            choreo.weights.micro_tea_sip * 0.24;
 
           const fingerCurlL = lerpNum(baseCurlL + choreo.fingerTapL, 1.0, leftMeetT);
           const fingerCurlR =
@@ -2974,9 +3415,115 @@ export function VrmCanvas({
             syncOutfitVrmPose(vrm, activeOutfitVrm, dt, outfitScratch, false);
           }
 
+          // Position attachable hand activity props strictly synced with resolvePropVisibilityState
+          if (handActivityProps) {
+            handActivityProps.update({
+              elapsedSec: elapsed,
+              daylight: daylightRef.current,
+              pageTurnPhase: choreo.pageTurnPhase,
+            });
+
+            // 1. Hand pencil pinched near right fingertips while sketching
+            handActivityProps.handPencil.visible = propVis.handPencilVisible;
+            if (propVis.handPencilVisible) {
+              if (rawRightIndexDist && rawRightThumbDist) {
+                rawRightIndexDist.getWorldPosition(tmpRTip);
+                rawRightThumbDist.getWorldPosition(tmpRHand);
+                tmpPropPos.copy(tmpRTip).lerp(tmpRHand, 0.5);
+              } else if (rawRightIndexDist) {
+                rawRightIndexDist.getWorldPosition(tmpPropPos);
+              } else if (rawRightHand) {
+                rawRightHand.getWorldPosition(tmpPropPos);
+              } else {
+                tmpPropPos.set(-0.04, deskAnchors.deskTopY + 0.058, deskAnchors.deskNearZ + 0.2);
+              }
+              const drawOffX = choreo.drawStrokeX * 0.016;
+              const drawOffZ = choreo.drawStrokeZ * 0.014;
+              handActivityProps.handPencil.position.set(
+                tmpPropPos.x + drawOffX * 0.35,
+                Math.max(deskAnchors.deskTopY + 0.072, tmpPropPos.y + 0.018),
+                tmpPropPos.z + drawOffZ * 0.35,
+              );
+              handActivityProps.handPencil.rotation.order = "YXZ";
+              handActivityProps.handPencil.rotation.set(
+                0.12 + choreo.drawStrokeZ * 0.06,
+                -0.62 + choreo.drawStrokeX * 0.08,
+                -0.88,
+              );
+            }
+
+            // 2. Retro handheld console nestled between both hands while gaming
+            handActivityProps.handConsole.visible = propVis.handConsoleVisible;
+            if (propVis.handConsoleVisible) {
+              if (rawRightIndexProx && rawLeftIndexProx) {
+                rawRightIndexProx.getWorldPosition(tmpRKnuckle);
+                rawLeftIndexProx.getWorldPosition(tmpLKnuckle);
+                tmpPropPos.copy(tmpRKnuckle).lerp(tmpLKnuckle, 0.5);
+              } else if (rawRightHand && rawLeftHand) {
+                rawRightHand.getWorldPosition(tmpRHand);
+                rawLeftHand.getWorldPosition(tmpLHand);
+                tmpPropPos.copy(tmpRHand).lerp(tmpLHand, 0.5);
+              } else {
+                tmpPropPos.set(0, deskAnchors.deskTopY + 0.145, chestWorld.z + 0.29);
+              }
+              tmpPropPos.y = Math.max(tmpPropPos.y, deskAnchors.deskTopY + 0.095);
+              tmpPropPos.z = Math.max(tmpPropPos.z, chestWorld.z + 0.22);
+              handActivityProps.handConsole.position.copy(tmpPropPos);
+              tmpEyeLook.set(headWorld.x, headWorld.y + 0.01, headWorld.z + 0.04);
+              tmpLookMat.lookAt(tmpEyeLook, tmpPropPos, THREE.Object3D.DEFAULT_UP);
+              handActivityProps.handConsole.quaternion.setFromRotationMatrix(tmpLookMat);
+            }
+
+            // 3. Open hardcover book held between both hands while reading (drives turningLeaf)
+            handActivityProps.handBook.visible = propVis.handBookVisible;
+            if (propVis.handBookVisible) {
+              if (rawRightIndexProx && rawLeftIndexProx) {
+                rawRightIndexProx.getWorldPosition(tmpRKnuckle);
+                rawLeftIndexProx.getWorldPosition(tmpLKnuckle);
+                tmpPropPos.copy(tmpRKnuckle).lerp(tmpLKnuckle, 0.5);
+                tmpPropPos.y += 0.015;
+              } else if (rawRightHand && rawLeftHand) {
+                rawRightHand.getWorldPosition(tmpRHand);
+                rawLeftHand.getWorldPosition(tmpLHand);
+                tmpPropPos.copy(tmpRHand).lerp(tmpLHand, 0.5);
+                tmpPropPos.y += 0.02;
+              } else {
+                tmpPropPos.set(0, deskAnchors.deskTopY + 0.13, chestWorld.z + 0.28);
+              }
+              tmpPropPos.y = Math.max(tmpPropPos.y, deskAnchors.deskTopY + 0.09);
+              tmpPropPos.z = Math.max(tmpPropPos.z, chestWorld.z + 0.21);
+              handActivityProps.handBook.position.copy(tmpPropPos);
+              handActivityProps.handBook.rotation.order = "YXZ";
+              handActivityProps.handBook.rotation.set(-0.62, 0, 0);
+            }
+
+            // 4. Stoneware cup lifted smoothly by left hand, tilting toward lips when teaStage > 1.3
+            handActivityProps.handCup.visible = propVis.handCupVisible;
+            if (propVis.handCupVisible) {
+              if (rawLeftMiddleDist && rawLeftHand) {
+                rawLeftHand.getWorldPosition(tmpLHand);
+                rawLeftMiddleDist.getWorldPosition(tmpLTip);
+                tmpPropPos.copy(tmpLHand).lerp(tmpLTip, 0.52);
+              } else if (rawLeftHand) {
+                rawLeftHand.getWorldPosition(tmpPropPos);
+              } else {
+                tmpPropPos.set(0.34, deskAnchors.deskTopY + 0.05, deskAnchors.deskNearZ + 0.23);
+              }
+              const cupLiftT = smooth01(1.0, 1.35, choreo.teaStage);
+              handActivityProps.handCup.position.set(
+                lerpNum(0.34, tmpPropPos.x - 0.012, cupLiftT),
+                lerpNum(deskAnchors.deskTopY + 0.005, tmpPropPos.y - 0.036, cupLiftT),
+                lerpNum(deskAnchors.deskNearZ + 0.23, tmpPropPos.z + 0.008, cupLiftT),
+              );
+              const sipTilt = smooth01(1.3, 1.92, choreo.teaStage);
+              handActivityProps.handCup.rotation.order = "YXZ";
+              handActivityProps.handCup.rotation.set(-sipTilt * 0.42, -0.55, sipTilt * 0.16);
+            }
+          }
+
           // Update beveled 3D smartphone position from live hand/finger geometry (ZERO clipping!)
           if (handPhoneHandle) {
-            handPhoneHandle.group.visible = holdingPhone;
+            handPhoneHandle.group.visible = propVis.handPhoneVisible;
             if (handPhoneHandle.group.visible) {
               if (rawRightIndexProx && rawLeftIndexProx) {
                 rawRightIndexProx.getWorldPosition(tmpRKnuckle);
@@ -3039,10 +3586,145 @@ export function VrmCanvas({
               lookAtTarget.position.z = damp(lookAtTarget.position.z, handPhoneHandle.group.position.z, 8, dt);
             } else {
               handPhoneHandle.glowLight.intensity = 0;
+              const engageActivityGaze =
+                !sleeping &&
+                !speaking &&
+                !poked &&
+                !woken &&
+                !drowsy &&
+                curMood !== "thinking" &&
+                stageModeRef.current !== "call";
+
               if (deskGlanceBlend > 0.06 || (wantPhone && phoneRingAge >= 0.08 && phoneRingAge < 1.5)) {
                 lookAtTarget.position.x = damp(lookAtTarget.position.x, deskPhonePos.x, 8, dt);
                 lookAtTarget.position.y = damp(lookAtTarget.position.y, deskPhonePos.y, 8, dt);
                 lookAtTarget.position.z = damp(lookAtTarget.position.z, deskPhonePos.z, 8, dt);
+              } else if (engageActivityGaze && choreo.activeMicroAction === "relaxing") {
+                // Soft gaze upward & sideways toward daylight/window curtains
+                lookAtTarget.position.x = damp(lookAtTarget.position.x, 0.95, 4.5, dt);
+                lookAtTarget.position.y = damp(
+                  lookAtTarget.position.y,
+                  headWorld.y + 0.12,
+                  4.5,
+                  dt,
+                );
+                lookAtTarget.position.z = damp(lookAtTarget.position.z, 0.5, 4.5, dt);
+              } else if (engageActivityGaze && choreo.activeMicroAction === "tea") {
+                if (handActivityProps && propVis.handCupVisible) {
+                  lookAtTarget.position.x = damp(
+                    lookAtTarget.position.x,
+                    handActivityProps.handCup.position.x,
+                    6.5,
+                    dt,
+                  );
+                  lookAtTarget.position.y = damp(
+                    lookAtTarget.position.y,
+                    handActivityProps.handCup.position.y + 0.04,
+                    6.5,
+                    dt,
+                  );
+                  lookAtTarget.position.z = damp(
+                    lookAtTarget.position.z,
+                    handActivityProps.handCup.position.z,
+                    6.5,
+                    dt,
+                  );
+                } else {
+                  lookAtTarget.position.x = damp(lookAtTarget.position.x, 0.34, 6.0, dt);
+                  lookAtTarget.position.y = damp(
+                    lookAtTarget.position.y,
+                    deskAnchors.deskTopY + 0.06,
+                    6.0,
+                    dt,
+                  );
+                  lookAtTarget.position.z = damp(
+                    lookAtTarget.position.z,
+                    deskAnchors.deskNearZ + 0.23,
+                    6.0,
+                    dt,
+                  );
+                }
+              } else if (engageActivityGaze && curActivity === "laptop") {
+                lookAtTarget.position.x = damp(lookAtTarget.position.x, -0.02, 6.0, dt);
+                lookAtTarget.position.y = damp(
+                  lookAtTarget.position.y,
+                  deskAnchors.deskTopY + 0.13,
+                  6.0,
+                  dt,
+                );
+                lookAtTarget.position.z = damp(
+                  lookAtTarget.position.z,
+                  deskAnchors.deskNearZ + 0.42,
+                  6.0,
+                  dt,
+                );
+              } else if (engageActivityGaze && curActivity === "drawing") {
+                lookAtTarget.position.x = damp(
+                  lookAtTarget.position.x,
+                  -0.03 + choreo.drawStrokeX * 0.04,
+                  6.5,
+                  dt,
+                );
+                lookAtTarget.position.y = damp(
+                  lookAtTarget.position.y,
+                  deskAnchors.deskTopY + 0.02,
+                  6.5,
+                  dt,
+                );
+                lookAtTarget.position.z = damp(
+                  lookAtTarget.position.z,
+                  deskAnchors.deskNearZ + 0.2 + choreo.drawStrokeZ * 0.03,
+                  6.5,
+                  dt,
+                );
+              } else if (
+                engageActivityGaze &&
+                curActivity === "gaming" &&
+                handActivityProps &&
+                propVis.handConsoleVisible
+              ) {
+                lookAtTarget.position.x = damp(
+                  lookAtTarget.position.x,
+                  handActivityProps.handConsole.position.x,
+                  7.0,
+                  dt,
+                );
+                lookAtTarget.position.y = damp(
+                  lookAtTarget.position.y,
+                  handActivityProps.handConsole.position.y,
+                  7.0,
+                  dt,
+                );
+                lookAtTarget.position.z = damp(
+                  lookAtTarget.position.z,
+                  handActivityProps.handConsole.position.z,
+                  7.0,
+                  dt,
+                );
+              } else if (
+                engageActivityGaze &&
+                curActivity === "reading" &&
+                handActivityProps &&
+                propVis.handBookVisible
+              ) {
+                lookAtTarget.position.x = damp(
+                  lookAtTarget.position.x,
+                  handActivityProps.handBook.position.x + choreo.eyeOffsetX * 0.08,
+                  7.0,
+                  dt,
+                );
+                lookAtTarget.position.y = damp(
+                  lookAtTarget.position.y,
+                  handActivityProps.handBook.position.y + 0.01,
+                  7.0,
+                  dt,
+                );
+                lookAtTarget.position.z = damp(
+                  lookAtTarget.position.z,
+                  handActivityProps.handBook.position.z,
+                  7.0,
+                  dt,
+                );
               } else {
                 lookAtTarget.position.x = damp(
                   lookAtTarget.position.x,
@@ -3064,11 +3746,14 @@ export function VrmCanvas({
           // 6. Smooth seated companion camera choreography + drag orbit + gentle parallax
           const desired = computeDesiredCamera();
           const orbit = orbitTargetRef.current;
-          const targetDist = Math.max(0.85, Math.min(4.4, desired.dist + orbit.zoom));
+          const targetDist = Math.max(
+            0.85,
+            Math.min(ROOM_BOUNDS.maxCameraDist, desired.dist + orbit.zoom),
+          );
 
           curCam.offsetX = damp(curCam.offsetX, desired.offsetX, 4.5, dt);
           curCam.targetY = damp(curCam.targetY, desired.targetY, 4.5, dt);
-          curCam.dist = damp(curCam.dist, targetDist, 5.5, dt);
+          curCam.dist = Math.min(ROOM_BOUNDS.maxCameraDist, damp(curCam.dist, targetDist, 5.5, dt));
           curCam.fov = damp(curCam.fov, desired.fov, 4.5, dt);
           curCam.yaw = damp(curCam.yaw, desired.baseYaw + orbit.yaw + ptr.x * 0.03, 6, dt);
           curCam.pitch = damp(curCam.pitch, desired.basePitch + orbit.pitch - ptr.y * 0.02, 6, dt);
@@ -3085,7 +3770,8 @@ export function VrmCanvas({
           const camY = pivotY + 0.03 + Math.sin(curCam.pitch) * curCam.dist;
           const camZ = Math.cos(curCam.yaw) * cosP * curCam.dist;
 
-          camera.position.set(camX, camY, camZ);
+          const clampedCam = clampCameraInsideRoom({ x: camX, y: camY, z: camZ }, footY);
+          camera.position.set(clampedCam.x, clampedCam.y, clampedCam.z);
           camera.lookAt(pivotX, pivotY, 0);
 
           // Capture crisp 3D headshot when requested, then immediately render main camera (zero flicker)
@@ -3161,6 +3847,13 @@ export function VrmCanvas({
       if (handPhoneHandle) {
         try {
           handPhoneHandle.dispose();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (handActivityProps) {
+        try {
+          handActivityProps.dispose();
         } catch {
           /* ignore */
         }
