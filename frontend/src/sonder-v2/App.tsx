@@ -16,12 +16,17 @@ import {
   memoryApi,
   readStoredThemeMode,
   resetCompanion,
+  sendActivityPulse,
 } from "./api";
 import { CallOverlayV2 } from "./CallOverlayV2";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ExpressionsPanel } from "./ExpressionsPanel";
 import { MemoryInspector } from "./MemoryInspector";
-import { PanoramicHud } from "./PanoramicHud";
+import {
+  ACTIVITY_OVERRIDE_LABELS,
+  MICRO_ACTION_LABELS,
+  PanoramicHud,
+} from "./PanoramicHud";
 import { PenpalDossier } from "./PenpalDossier";
 import { PenpalStudio } from "./PenpalStudio";
 import { PhoneAppShell } from "./PhoneAppShell";
@@ -41,6 +46,9 @@ import {
   defaultAppearanceForFriend,
   resolveDaylightPhase,
   resolveVrmMood,
+  type DeskActivityId,
+  type MicroActionId,
+  type MicroActionTrigger,
   type VrmAppearanceConfig,
   type VrmMoodState,
   type VrmStageMode,
@@ -80,6 +88,9 @@ function SonderV2Shell() {
   const [weather, setWeather] = useState<LocalWeatherSnapshot | null>(null);
   const [waking, setWaking] = useState(false);
   const [previewTexting, setPreviewTexting] = useState(false);
+  const [overrideActivity, setOverrideActivity] = useState<DeskActivityId | null>(null);
+  const [microActionTrigger, setMicroActionTrigger] = useState<MicroActionTrigger | null>(null);
+  const [activeMicroAction, setActiveMicroAction] = useState<MicroActionId>("none");
   const [callSimSpeaking, setCallSimSpeaking] = useState(false);
   const [wokenUntil, setWokenUntil] = useState(0);
   const [pokedUntil, setPokedUntil] = useState(0);
@@ -111,6 +122,8 @@ function SonderV2Shell() {
   const wokenTimerRef = useRef<number | null>(null);
   const glanceTimerRef = useRef<number | null>(null);
   const lastSeenMemoryCountRef = useRef<number | null>(null);
+  const microSeqRef = useRef(0);
+  const lastPulsedMicroRef = useRef<MicroActionId>("none");
 
   const call = useCallSnapshot();
   const isCallFullScreen = Boolean(call && !call.minimized);
@@ -229,6 +242,10 @@ function SonderV2Shell() {
     setPhoneRingSignal(0);
     setTexting(false);
     setThinking(false);
+    setOverrideActivity(null);
+    setMicroActionTrigger(null);
+    setActiveMicroAction("none");
+    lastPulsedMicroRef.current = "none";
     setActiveTab("chat");
     setFriend(null);
     setPenpal(null);
@@ -335,6 +352,81 @@ function SonderV2Shell() {
     lastSeenMemoryCountRef.current = count;
   }, []);
 
+  const handleSelectActivity = useCallback(
+    (activity: DeskActivityId | null) => {
+      if (!friend) return;
+      if (activity === null) {
+        setOverrideActivity(null);
+        setMicroActionTrigger(null);
+        setActiveMicroAction("none");
+        lastPulsedMicroRef.current = "none";
+        setSleepState((prev) =>
+          prev ? { ...prev, override_activity: null, micro_action: null } : prev,
+        );
+        void sendActivityPulse(friend.id, { override_activity: null, micro_action: null });
+        return;
+      }
+      const overrideLabel =
+        activity === "idle" ? "" : (ACTIVITY_OVERRIDE_LABELS[activity] ?? "");
+      setOverrideActivity(activity);
+      setMicroActionTrigger(null);
+      setActiveMicroAction("none");
+      lastPulsedMicroRef.current = "none";
+      setSleepState((prev) =>
+        prev
+          ? {
+              ...prev,
+              override_activity: { activity, label: overrideLabel },
+              micro_action: null,
+            }
+          : prev,
+      );
+      void sendActivityPulse(friend.id, {
+        override_activity: activity,
+        override_label: overrideLabel,
+      });
+    },
+    [friend],
+  );
+
+  const handleTriggerMicroAction = useCallback(
+    (action: Exclude<MicroActionId, "none">) => {
+      if (!friend) return;
+      microSeqRef.current += 1;
+      const label = MICRO_ACTION_LABELS[action];
+      lastPulsedMicroRef.current = action;
+      setMicroActionTrigger({ kind: action, seq: microSeqRef.current });
+      setActiveMicroAction(action);
+      setSleepState((prev) =>
+        prev ? { ...prev, micro_action: { kind: action, label, active: true } } : prev,
+      );
+      void sendActivityPulse(friend.id, { micro_action: action, label });
+    },
+    [friend],
+  );
+
+  const handleMicroActionChange = useCallback(
+    (action: MicroActionId) => {
+      setActiveMicroAction(action);
+      if (action === "none") {
+        lastPulsedMicroRef.current = "none";
+        // Clear local display chip once the clip ends, while preserving backend 120s TTL for chat prompt.
+        setSleepState((prev) => (prev?.micro_action ? { ...prev, micro_action: null } : prev));
+        return;
+      }
+      if (!friend) return;
+      const label = MICRO_ACTION_LABELS[action];
+      setSleepState((prev) =>
+        prev ? { ...prev, micro_action: { kind: action, label, active: true } } : prev,
+      );
+      if (lastPulsedMicroRef.current !== action) {
+        lastPulsedMicroRef.current = action;
+        void sendActivityPulse(friend.id, { micro_action: action, label });
+      }
+    },
+    [friend],
+  );
+
   const nowTs = Date.now();
   const isSleeping = sleepState?.state === "waiting_sleep";
   const callSpeaking = Boolean(
@@ -407,6 +499,17 @@ function SonderV2Shell() {
   }
 
   const daylightInfo = resolveDaylightPhase("Asia/Shanghai", isSleeping);
+  const scheduleEntries = personaProfile?.schedule?.entries ?? [];
+  const currentSlot =
+    personaProfile?.schedule?.current ??
+    scheduleEntries.find((e) => e.status === "current") ??
+    null;
+  const effectiveActivity: DeskActivityId =
+    overrideActivity ??
+    ((sleepState?.override_activity?.activity as DeskActivityId | undefined) ??
+      (sleepState?.schedule_activity?.activity as DeskActivityId | undefined) ??
+      ((currentSlot as { activity?: string } | null)?.activity as DeskActivityId | undefined) ??
+      "idle");
 
   return (
     <div className="sv2-root">
@@ -423,6 +526,9 @@ function SonderV2Shell() {
             weather={weather?.condition ?? "clear"}
             waitingMore={waitingMore}
             phoneRingSignal={phoneRingSignal}
+            currentActivity={effectiveActivity}
+            microActionTrigger={microActionTrigger}
+            onMicroActionChange={handleMicroActionChange}
             onPoke={handlePoke}
             onOrbitChange={setIsOrbitOffCenter}
             resetOrbitSignal={resetOrbitSignal}
@@ -447,6 +553,10 @@ function SonderV2Shell() {
             weather={weather}
             onWake={() => setWakeSignal((n) => n + 1)}
             waking={waking}
+            overrideActivity={overrideActivity}
+            activeMicroAction={activeMicroAction}
+            onSelectActivity={handleSelectActivity}
+            onTriggerMicroAction={handleTriggerMicroAction}
             pokeCaption={
               waitingMore
                 ? `${friend.name} 正看着手机等你把话说完…`

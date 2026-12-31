@@ -123,6 +123,36 @@ export interface CallTicket {
 }
 
 export type WakePhase = "none" | "fatigued" | "insomnia";
+export type ScheduleActivityKind =
+  | "laptop"
+  | "drawing"
+  | "gaming"
+  | "reading"
+  | "sleep"
+  | "idle";
+export interface ScheduleActivitySlot {
+  id?: string;
+  kind: string;
+  activity?: ScheduleActivityKind | string;
+  title: string;
+  start_at: string;
+  end_at: string;
+}
+export interface MicroActionSnapshot {
+  kind: "tea" | "relaxing";
+  label: string;
+  active: boolean;
+}
+export interface OverrideActivitySnapshot {
+  activity: ScheduleActivityKind | string;
+  label: string;
+}
+export interface ActivityPulsePayload {
+  micro_action?: "tea" | "relaxing" | null;
+  label?: string;
+  override_activity?: ScheduleActivityKind | null;
+  override_label?: string;
+}
 export interface SleepState {
   state: "awake" | "waiting_sleep";
   next_wake_at: string | null;
@@ -134,6 +164,10 @@ export interface SleepState {
   insomnia_turns_target?: number;
   wake_started_at?: string | null;
   insomnia_recorded?: boolean;
+  schedule_activity?: ScheduleActivitySlot | null;
+  next_schedule_activity?: ScheduleActivitySlot | null;
+  micro_action?: MicroActionSnapshot | null;
+  override_activity?: OverrideActivitySnapshot | null;
 }
 export interface WakeFriendResponse extends SleepState {
   woken?: boolean;
@@ -172,6 +206,11 @@ export const clientApi = {
   notifications: () => request<{items:Array<{id:string;type:string;payload:Record<string,unknown>;is_read:boolean;created_at:string}>;unread:number}>("/api/v3/client/notifications"),
   readNotifications: () => request<void>("/api/v3/client/notifications/read",{method:"POST"}),
   sleepStatus: (friendId: string) => request<SleepState>(`/api/v2/friends/${encodeURIComponent(friendId)}/status`),
+  activityPulse: (friendId: string, payload: ActivityPulsePayload) =>
+    request<{ ok: boolean; micro_action?: MicroActionSnapshot | null; override_activity?: OverrideActivitySnapshot | null }>(
+      `/api/v2/friends/${encodeURIComponent(friendId)}/activity-pulse`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
   wakeFriend: (
     friendId: string,
     payload?: { request_id?: string; retry_event_id?: string },

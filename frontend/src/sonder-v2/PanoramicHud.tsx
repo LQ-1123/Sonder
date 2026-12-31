@@ -24,8 +24,42 @@ import {
   type SleepState,
   type WeatherCondition,
 } from "./types";
-import { resolveDaylightPhase, type VrmAppearanceConfig } from "./vrm/types";
+import {
+  resolveDaylightPhase,
+  type DeskActivityId,
+  type MicroActionId,
+  type VrmAppearanceConfig,
+} from "./vrm/types";
 import { VrmCustomizer } from "./vrm/VrmCustomizerPopover";
+
+export const ACTIVITY_OVERRIDE_LABELS: Record<Exclude<DeskActivityId, "idle">, string> = {
+  laptop: "在用电脑处理东西",
+  drawing: "在素描本上画画",
+  gaming: "在玩掌机游戏",
+  reading: "在翻书看",
+  sleep: "在书桌边小憩",
+};
+
+export const MICRO_ACTION_LABELS: Record<Exclude<MicroActionId, "none">, string> = {
+  tea: "刚端起热茶抿了一口",
+  relaxing: "刚后靠舒展了一下，看了看窗外",
+};
+
+type QuickTriggerItem =
+  | { kind: "auto"; label: string }
+  | { kind: "activity"; id: Exclude<DeskActivityId, "idle">; label: string }
+  | { kind: "micro"; id: Exclude<MicroActionId, "none">; label: string };
+
+const PROTOTYPE_QUICK_TRIGGERS: QuickTriggerItem[] = [
+  { kind: "auto", label: "自动" },
+  { kind: "activity", id: "laptop", label: "电脑" },
+  { kind: "activity", id: "drawing", label: "画画" },
+  { kind: "activity", id: "gaming", label: "游戏" },
+  { kind: "activity", id: "reading", label: "看书" },
+  { kind: "micro", id: "tea", label: "喝茶" },
+  { kind: "micro", id: "relaxing", label: "放空" },
+  { kind: "activity", id: "sleep", label: "小憩" },
+];
 
 function WeatherIcon({ condition }: { condition: WeatherCondition }) {
   switch (condition) {
@@ -60,6 +94,10 @@ interface PanoramicHudProps {
   onWake?: () => void;
   waking?: boolean;
   pokeCaption?: string;
+  overrideActivity?: DeskActivityId | null;
+  activeMicroAction?: MicroActionId;
+  onSelectActivity?: (activity: DeskActivityId | null) => void;
+  onTriggerMicroAction?: (action: Exclude<MicroActionId, "none">) => void;
   showPreviewTexting?: boolean;
   previewTexting?: boolean;
   onTogglePreviewTexting?: () => void;
@@ -81,6 +119,10 @@ export function PanoramicHud({
   onWake,
   waking = false,
   pokeCaption = "",
+  overrideActivity = null,
+  activeMicroAction = "none",
+  onSelectActivity,
+  onTriggerMicroAction,
   showPreviewTexting = false,
   previewTexting = false,
   onTogglePreviewTexting,
@@ -107,10 +149,50 @@ export function PanoramicHud({
 
   const scheduleEntries = personaProfile?.schedule?.entries ?? [];
   const currentSlot =
+    sleepState?.schedule_activity ??
     personaProfile?.schedule?.current ??
     scheduleEntries.find((e) => e.status === "current") ??
     null;
-  const nextSlot = scheduleEntries.find((e) => e.status === "planned") ?? null;
+  const nextSlot =
+    sleepState?.next_schedule_activity ??
+    scheduleEntries.find((e) => e.status === "planned") ??
+    null;
+
+  const effectiveOverrideActivity: Exclude<DeskActivityId, "idle"> | null =
+    overrideActivity && overrideActivity !== "idle"
+      ? overrideActivity
+      : sleepState?.override_activity?.activity &&
+          sleepState.override_activity.activity !== "idle"
+        ? (sleepState.override_activity.activity as Exclude<DeskActivityId, "idle">)
+        : null;
+
+  const effectiveMicroAction: MicroActionId =
+    activeMicroAction && activeMicroAction !== "none"
+      ? activeMicroAction
+      : sleepState?.micro_action?.active && sleepState.micro_action.kind
+        ? sleepState.micro_action.kind
+        : "none";
+
+  const baseActivityText = effectiveOverrideActivity
+    ? sleepState?.override_activity?.activity === effectiveOverrideActivity &&
+        sleepState.override_activity.label
+      ? sleepState.override_activity.label
+      : ACTIVITY_OVERRIDE_LABELS[effectiveOverrideActivity] ?? currentSlot?.title ?? ""
+    : currentSlot?.title || friend.localActivity || daylightInfo.label;
+
+  const activeMicroLabel =
+    effectiveMicroAction !== "none"
+      ? sleepState?.micro_action?.active &&
+          sleepState.micro_action.kind === effectiveMicroAction &&
+          sleepState.micro_action.label
+        ? sleepState.micro_action.label
+        : MICRO_ACTION_LABELS[effectiveMicroAction]
+      : "";
+
+  const liveActivityCopy =
+    activeMicroLabel && baseActivityText
+      ? `${baseActivityText} · ${activeMicroLabel}`
+      : activeMicroLabel || baseActivityText;
 
   const activityText = isSleeping
     ? "深夜睡眠中"
@@ -120,7 +202,7 @@ export function PanoramicHud({
         ? "被吵醒太多次，有点不想聊"
         : sleepState?.wake_phase === "fatigued"
           ? "犯困中 · 随时可能睡回去"
-          : currentSlot?.title || friend.localActivity || daylightInfo.label;
+          : liveActivityCopy;
 
   const statusLineText = pokeCaption || activityText;
 
@@ -194,51 +276,83 @@ export function PanoramicHud({
         </div>
       ) : null}
 
-      {/* Bottom-left sleek glass dock (Desktop: direct 3D & AI scene actions only) */}
+      {/* Bottom-left sleek glass dock (Desktop: direct 3D scene controls + prototype action triggers) */}
       <div className="sv2-hud-dock sv2-desktop-only" role="toolbar" aria-label="笔友空间工具栏">
-        <button
-          type="button"
-          className={`sv2-glass-dock-btn ${customizerOpen ? "is-active" : ""}`}
-          onClick={onToggleCustomizer}
-          aria-label="调整笔友 3D 外观"
-        >
-          <SlidersHorizontal size={14} />
-          <span>换装</span>
-        </button>
-
-        <button
-          type="button"
-          className={`sv2-glass-dock-btn ${chatHidden ? "is-active" : ""}`}
-          onClick={onToggleChatHidden}
-          aria-label={chatHidden ? "打开手机" : "隐藏手机看全景"}
-          title={chatHidden ? "打开手机" : "隐藏手机看 3D 全景"}
-        >
-          {chatHidden ? <Smartphone size={14} /> : <EyeOff size={14} />}
-          <span>{chatHidden ? "打开手机" : "看全景"}</span>
-        </button>
-
-        {showPreviewTexting && onTogglePreviewTexting ? (
+        <div className="sv2-hud-dock-row">
           <button
             type="button"
-            className={`sv2-glass-dock-btn ${previewTexting ? "is-active" : ""}`}
-            onClick={onTogglePreviewTexting}
+            className={`sv2-glass-dock-btn ${customizerOpen ? "is-active" : ""}`}
+            onClick={onToggleCustomizer}
+            aria-label="调整笔友 3D 外观"
           >
-            <Smartphone size={14} />
-            <span>{previewTexting ? "放下手机" : "试看玩手机"}</span>
+            <SlidersHorizontal size={14} />
+            <span>换装</span>
           </button>
-        ) : null}
 
-        {isOrbitOffCenter ? (
           <button
             type="button"
-            className="sv2-glass-dock-btn"
-            onClick={onResetOrbit}
-            aria-label="重置 3D 视角"
+            className={`sv2-glass-dock-btn ${chatHidden ? "is-active" : ""}`}
+            onClick={onToggleChatHidden}
+            aria-label={chatHidden ? "打开手机" : "隐藏手机看全景"}
+            title={chatHidden ? "打开手机" : "隐藏手机看 3D 全景"}
           >
-            <Compass size={14} />
-            <span>重置视角</span>
+            {chatHidden ? <Smartphone size={14} /> : <EyeOff size={14} />}
+            <span>{chatHidden ? "打开手机" : "看全景"}</span>
           </button>
-        ) : null}
+
+          {showPreviewTexting && onTogglePreviewTexting ? (
+            <button
+              type="button"
+              className={`sv2-glass-dock-btn ${previewTexting ? "is-active" : ""}`}
+              onClick={onTogglePreviewTexting}
+            >
+              <Smartphone size={14} />
+              <span>{previewTexting ? "放下手机" : "试看玩手机"}</span>
+            </button>
+          ) : null}
+
+          {isOrbitOffCenter ? (
+            <button
+              type="button"
+              className="sv2-glass-dock-btn"
+              onClick={onResetOrbit}
+              aria-label="重置 3D 视角"
+            >
+              <Compass size={14} />
+              <span>重置视角</span>
+            </button>
+          ) : null}
+        </div>
+
+        <div className="sv2-proto-action-strip" role="group" aria-label="动作快捷触发">
+          {PROTOTYPE_QUICK_TRIGGERS.map((item) => {
+            const isActive =
+              item.kind === "auto"
+                ? !effectiveOverrideActivity && effectiveMicroAction === "none"
+                : item.kind === "activity"
+                  ? effectiveOverrideActivity === item.id
+                  : effectiveMicroAction === item.id;
+            return (
+              <button
+                key={item.kind === "auto" ? "auto" : `${item.kind}-${item.id}`}
+                type="button"
+                className={`sv2-proto-action-btn ${isActive ? "is-active" : ""}`}
+                aria-pressed={isActive}
+                onClick={() => {
+                  if (item.kind === "auto") {
+                    onSelectActivity?.(null);
+                  } else if (item.kind === "activity") {
+                    onSelectActivity?.(item.id);
+                  } else {
+                    onTriggerMicroAction?.(item.id);
+                  }
+                }}
+              >
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Mobile compact floating orbit reset + hint */}

@@ -1,4 +1,12 @@
-import type { MemoryCategory, MemoryItem, SleepState } from "../w4/v3/clientApi";
+import type {
+  ActivityPulsePayload,
+  MemoryCategory,
+  MemoryItem,
+  MicroActionSnapshot,
+  OverrideActivitySnapshot,
+  ScheduleActivitySlot,
+  SleepState,
+} from "../w4/v3/clientApi";
 import type { DaylightPhase, WeatherCondition } from "./vrm/types";
 
 export type HeroGender = "female" | "male";
@@ -187,4 +195,12 @@ export function formatDurationSeconds(ms?: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export type { MemoryCategory, MemoryItem, SleepState };
+export type {
+  ActivityPulsePayload,
+  MemoryCategory,
+  MemoryItem,
+  MicroActionSnapshot,
+  OverrideActivitySnapshot,
+  ScheduleActivitySlot,
+  SleepState,
+};

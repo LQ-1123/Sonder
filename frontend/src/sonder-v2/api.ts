@@ -17,6 +17,7 @@ import {
 import { fetchPersona, type PersonaProfile } from "../w4/v3/api";
 import {
   clientApi,
+  type ActivityPulsePayload,
   type ClientPreferences,
   type MemoryCategory,
   type MemoryListResponse,
@@ -295,6 +296,17 @@ export async function requestPolishSuggestion(
 
 export async function fetchSleepStatus(friendId: string): Promise<SleepState> {
   return clientApi.sleepStatus(friendId);
+}
+
+export async function sendActivityPulse(
+  friendId: string,
+  payload: ActivityPulsePayload,
+): Promise<void> {
+  try {
+    await clientApi.activityPulse(friendId, payload);
+  } catch {
+    /* ignore transient activity pulse errors so UX is never disrupted */
+  }
 }
 
 export interface WakePenpalResult {

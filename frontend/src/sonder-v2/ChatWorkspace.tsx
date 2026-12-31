@@ -48,7 +48,7 @@ import {
   type PenpalFriend,
   type SleepState,
 } from "./types";
-import { computeWakeExpiryDelayMs } from "./vrm/types";
+import { computeScheduleRefreshDelayMs, computeWakeExpiryDelayMs } from "./vrm/types";
 import { vrmSpeechBus } from "./vrm/audioLipSync";
 import { VrmPortraitBadge } from "./vrm/portraitStore";
 import { resolveDaylightPhase } from "./vrm/types";
@@ -284,6 +284,21 @@ export function ChatWorkspace({
       window.clearTimeout(timer);
     };
   }, [sleepState?.state, sleepState?.wake_until, refreshSleep]);
+
+  // Exact one-shot timer at schedule_activity.end_at + 500ms so activity/HUD updates on block boundaries
+  useEffect(() => {
+    const delayMs = computeScheduleRefreshDelayMs(
+      sleepState?.schedule_activity?.end_at,
+      Date.now(),
+    );
+    if (delayMs === null) return;
+    const timer = window.setTimeout(() => {
+      void refreshSleep();
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [sleepState?.schedule_activity?.end_at, refreshSleep]);
 
   // Immediate refresh triggered by external events (e.g. sleepy call auto-hangup)
   useEffect(() => {

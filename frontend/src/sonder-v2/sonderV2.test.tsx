@@ -10,9 +10,10 @@ import { PanoramicHud } from "./PanoramicHud";
 import { PenpalDossier } from "./PenpalDossier";
 import { PenpalStudio } from "./PenpalStudio";
 import { PhoneAppShell } from "./PhoneAppShell";
-import { speakMessageOnDemand, streamChatText, wakePenpal } from "./api";
+import { sendActivityPulse, speakMessageOnDemand, streamChatText, wakePenpal } from "./api";
 import { callSession } from "../w4/v3/callSession";
 import {
+  computeScheduleRefreshDelayMs,
   defaultAppearanceForFriend,
   resolveDaylightPhase,
   VRM_PRESETS,
@@ -366,6 +367,107 @@ describe("Sonder v2 UI views", () => {
     expect(hiddenHtml).toContain("打开手机");
   });
 
+  it("renders PanoramicHud with live schedule_activity, appended micro_action label, next slot, and prototype quick-trigger buttons with active state", () => {
+    const html = renderToStaticMarkup(
+      <PanoramicHud
+        friend={SAMPLE_FRIEND}
+        appearance={defaultAppearanceForFriend(SAMPLE_FRIEND)}
+        onChangeAppearance={() => undefined}
+        sleepState={{
+          state: "awake",
+          next_wake_at: null,
+          wake_until: null,
+          schedule_activity: {
+            id: "se-1",
+            kind: "leisure",
+            activity: "drawing",
+            title: "在素描本上画窗外光影",
+            start_at: "2026-12-31T06:00:00+00:00",
+            end_at: "2026-12-31T08:00:00+00:00",
+          },
+          next_schedule_activity: {
+            kind: "leisure",
+            activity: "gaming",
+            title: "玩一会儿掌机解谜关",
+            start_at: "2026-12-31T08:00:00+00:00",
+            end_at: "2026-12-31T09:30:00+00:00",
+          },
+          micro_action: {
+            kind: "tea",
+            label: "刚端起热茶抿了一口",
+            active: true,
+          },
+        }}
+        personaProfile={null}
+        chatHidden={false}
+        onToggleChatHidden={() => undefined}
+        customizerOpen={false}
+        onToggleCustomizer={() => undefined}
+        isOrbitOffCenter={false}
+        onResetOrbit={() => undefined}
+      />,
+    );
+    expect(html).toContain("在素描本上画窗外光影 · 刚端起热茶抿了一口");
+    expect(html).toContain("稍后：玩一会儿掌机解谜关");
+    for (const label of ["自动", "电脑", "画画", "游戏", "看书", "喝茶", "放空", "小憩"]) {
+      expect(html).toContain(`<span>${label}</span>`);
+    }
+    expect(html).toMatch(/class="[^"]*is-active[^"]*"[^>]*aria-pressed="true"[^>]*><span>喝茶<\/span>/);
+    expect(html).not.toMatch(/class="[^"]*is-active[^"]*"[^>]*aria-pressed="true"[^>]*><span>自动<\/span>/);
+
+    // Override activity highlights the selected main activity button
+    const overrideHtml = renderToStaticMarkup(
+      <PanoramicHud
+        friend={SAMPLE_FRIEND}
+        appearance={defaultAppearanceForFriend(SAMPLE_FRIEND)}
+        onChangeAppearance={() => undefined}
+        sleepState={{
+          state: "awake",
+          next_wake_at: null,
+          wake_until: null,
+          schedule_activity: {
+            kind: "leisure",
+            activity: "drawing",
+            title: "在素描本上画窗外光影",
+            start_at: "2026-12-31T06:00:00+00:00",
+            end_at: "2026-12-31T08:00:00+00:00",
+          },
+        }}
+        overrideActivity="laptop"
+        activeMicroAction="none"
+        personaProfile={null}
+        chatHidden={false}
+        onToggleChatHidden={() => undefined}
+        customizerOpen={false}
+        onToggleCustomizer={() => undefined}
+        isOrbitOffCenter={false}
+        onResetOrbit={() => undefined}
+      />,
+    );
+    expect(overrideHtml).toMatch(/class="[^"]*is-active[^"]*"[^>]*aria-pressed="true"[^>]*><span>电脑<\/span>/);
+    expect(overrideHtml).not.toMatch(/class="[^"]*is-active[^"]*"[^>]*aria-pressed="true"[^>]*><span>自动<\/span>/);
+
+    // When no override and no micro-action are active, 自动 is highlighted
+    const autoHtml = renderToStaticMarkup(
+      <PanoramicHud
+        friend={SAMPLE_FRIEND}
+        appearance={defaultAppearanceForFriend(SAMPLE_FRIEND)}
+        onChangeAppearance={() => undefined}
+        sleepState={{ state: "awake", next_wake_at: null, wake_until: null }}
+        personaProfile={null}
+        chatHidden={false}
+        onToggleChatHidden={() => undefined}
+        customizerOpen={false}
+        onToggleCustomizer={() => undefined}
+        isOrbitOffCenter={false}
+        onResetOrbit={() => undefined}
+        pokeCaption="刚被吵醒，正伸着懒腰…"
+      />,
+    );
+    expect(autoHtml).toMatch(/class="[^"]*is-active[^"]*"[^>]*aria-pressed="true"[^>]*><span>自动<\/span>/);
+    expect(autoHtml).toContain("刚被吵醒，正伸着懒腰…");
+  });
+
   it("renders PhoneAppShell with status bar, dynamic island, 2-tab bar (对话/名片), and keeps chatSlot mounted across tabs", () => {
     const sleepingHtml = renderToStaticMarkup(
       <PhoneAppShell
@@ -689,5 +791,60 @@ describe("Sonder v2 API streaming and on-demand TTS contracts", () => {
     expect(computeWakeExpiryDelayMs({ state: "awake", wake_until: "2026-12-30T02:00:10.000Z" }, nowMs)).toBe(10_350);
     expect(computeWakeExpiryDelayMs({ state: "awake", wake_until: "2026-12-30T02:01:00.000Z" }, nowMs)).toBe(60_350);
     expect(computeWakeExpiryDelayMs({ state: "awake", wake_until: "2026-12-30T01:59:50.000Z" }, nowMs)).toBe(50);
+  });
+
+  it("posts JSON to /api/v2/friends/{id}/activity-pulse in sendActivityPulse and swallows transient failures", async () => {
+    const calls: Array<{ url: string; method?: string; body?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push({
+        url,
+        method: init?.method,
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await sendActivityPulse("friend-tim", {
+      micro_action: "tea",
+      label: "刚端起热茶抿了一口",
+    });
+    await sendActivityPulse("friend-tim", {
+      override_activity: null,
+      micro_action: null,
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toContain("/api/v2/friends/friend-tim/activity-pulse");
+    expect(calls[0].method).toBe("POST");
+    expect(calls[0].body).toEqual({
+      micro_action: "tea",
+      label: "刚端起热茶抿了一口",
+    });
+    expect(calls[1].body).toEqual({
+      override_activity: null,
+      micro_action: null,
+    });
+
+    // Transient network error must be silently caught
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("network down");
+    }));
+    await expect(
+      sendActivityPulse("friend-tim", { override_activity: "laptop", override_label: "在用电脑处理东西" }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("computes schedule boundary refresh delay at end_at + 500ms", () => {
+    const nowMs = Date.parse("2026-12-31T07:59:50.000Z");
+    expect(computeScheduleRefreshDelayMs(null, nowMs)).toBeNull();
+    expect(computeScheduleRefreshDelayMs(undefined, nowMs)).toBeNull();
+    expect(computeScheduleRefreshDelayMs("not-a-date", nowMs)).toBeNull();
+    expect(computeScheduleRefreshDelayMs("2026-12-31T08:00:00.000Z", nowMs)).toBe(10_500);
+    expect(computeScheduleRefreshDelayMs("2026-12-31T07:59:40.000Z", nowMs)).toBe(50);
   });
 });
