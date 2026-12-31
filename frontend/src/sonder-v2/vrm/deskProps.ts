@@ -1,5 +1,18 @@
 import type * as THREE_TYPE from "three";
-import type { DaylightPhase } from "./types";
+import {
+  buildDeskActivityProps,
+  PROP_RESTING_ZONES,
+  resolvePropVisibilityState,
+} from "./activityProps";
+import type { DaylightPhase, DeskActivityId, MicroActionId } from "./types";
+
+export const DESK_METRICS = {
+  width: 1.32,
+  depth: 0.58,
+  matWidth: 0.74,
+  matDepth: 0.34,
+  matCenterZOffset: 0.19,
+} as const;
 
 export interface DeskAnchors {
   /** Floor Y coordinate where shoes, chair legs, and desk legs rest flush. */
@@ -14,6 +27,14 @@ export interface DeskAnchors {
   deskNearZ: number;
 }
 
+export interface DeskActivityUpdateState {
+  activity: DeskActivityId;
+  microAction: MicroActionId;
+  teaStage: number;
+  pageTurnPhase: number;
+  holdingPhone: boolean;
+}
+
 export interface SeatedDeskHandle {
   group: THREE_TYPE.Group;
   update: (
@@ -22,6 +43,7 @@ export interface SeatedDeskHandle {
     elapsedSec: number,
     holdingPhone: boolean,
     ringAgeSec?: number,
+    activityState?: DeskActivityUpdateState,
   ) => void;
   dispose: () => void;
 }
@@ -258,78 +280,33 @@ function createStonewareTexture(THREE: typeof THREE_TYPE): THREE_TYPE.CanvasText
   return tex;
 }
 
-function createNotebookPageTexture(THREE: typeof THREE_TYPE): THREE_TYPE.CanvasTexture | null {
+function createLegContactAoTexture(THREE: typeof THREE_TYPE): THREE_TYPE.CanvasTexture | null {
   if (typeof document === "undefined") return null;
-  const w = 512;
-  const h = 384;
+  const size = 128;
   const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
-  // Warm cream paper with gentle center spine shadow
-  ctx.fillStyle = "#faf6ee";
-  ctx.fillRect(0, 0, w, h);
-
-  const spineGrad = ctx.createLinearGradient(w * 0.44, 0, w * 0.56, 0);
-  spineGrad.addColorStop(0, "rgba(85, 68, 52, 0)");
-  spineGrad.addColorStop(0.5, "rgba(85, 68, 52, 0.22)");
-  spineGrad.addColorStop(1, "rgba(85, 68, 52, 0)");
-  ctx.fillStyle = spineGrad;
-  ctx.fillRect(w * 0.44, 0, w * 0.12, h);
-
-  // Subtle horizontal notebook rules on left and right pages
-  ctx.strokeStyle = "rgba(145, 134, 120, 0.24)";
-  ctx.lineWidth = 1;
-  for (let y = 44; y < h - 32; y += 22) {
-    ctx.beginPath();
-    ctx.moveTo(26, y);
-    ctx.lineTo(w * 0.46, y);
-    ctx.moveTo(w * 0.54, y);
-    ctx.lineTo(w - 26, y);
-    ctx.stroke();
-  }
-
-  // Soft stylized ink note strokes (no legible distracting text, pure editorial texture)
-  ctx.strokeStyle = "rgba(62, 54, 48, 0.46)";
-  ctx.lineWidth = 2.1;
-  ctx.lineCap = "round";
-  const drawInkLine = (x0: number, y: number, len: number, seed: number) => {
-    ctx.beginPath();
-    ctx.moveTo(x0, y);
-    for (let dx = 12; dx <= len; dx += 12) {
-      const wobble = Math.sin(dx * 0.18 + seed) * 2.2;
-      ctx.lineTo(x0 + dx, y + wobble);
-    }
-    ctx.stroke();
-  };
-
-  for (let r = 0; r < 9; r += 1) {
-    const len = 110 + ((r * 47) % 80);
-    drawInkLine(32, 60 + r * 22, len, r * 1.7);
-  }
-  for (let r = 0; r < 6; r += 1) {
-    const len = 95 + ((r * 53) % 90);
-    drawInkLine(w * 0.56, 60 + r * 22, len, r * 2.3 + 4);
-  }
-
-  // Little terracotta accent doodle circle on right page bottom
-  ctx.strokeStyle = "rgba(186, 98, 68, 0.55)";
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.arc(w * 0.72, 268, 28, 0.2, Math.PI * 1.85);
-  ctx.stroke();
+  const half = size * 0.5;
+  const grad = ctx.createRadialGradient(half, half, 2, half, half, half);
+  grad.addColorStop(0.0, "rgba(22, 16, 12, 0.52)");
+  grad.addColorStop(0.32, "rgba(26, 18, 13, 0.28)");
+  grad.addColorStop(0.68, "rgba(28, 20, 14, 0.08)");
+  grad.addColorStop(1.0, "rgba(28, 20, 14, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
 
   const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
  * Helper to create a splayed tapered leg spanning cleanly from topPos down to footPos,
- * complete with a brushed-brass foot ferrule resting flush on footY.
+ * complete with a brushed-brass foot ferrule resting flush on footY and an optional
+ * soft radial contact AO disc seated above the rug (or floor if outside the rug footprint).
  */
 function addSplayedLeg(
   THREE: typeof THREE_TYPE,
@@ -340,6 +317,11 @@ function addSplayedLeg(
   botRadius: number,
   woodMat: THREE_TYPE.Material,
   brassMat: THREE_TYPE.Material,
+  aoOptions?: {
+    name: string;
+    texture: THREE_TYPE.CanvasTexture | null;
+    radius: number;
+  },
 ): void {
   const delta = new THREE.Vector3().subVectors(topPos, footPos);
   const fullLen = Math.max(0.05, delta.length());
@@ -372,6 +354,29 @@ function addSplayedLeg(
   ferruleMesh.castShadow = true;
   ferruleMesh.receiveShadow = true;
   parent.add(ferruleMesh);
+
+  if (aoOptions) {
+    // Rug in roomScene.ts spans 2.20m x 1.80m centered at (0, footY + 0.003, 0.30) -> top at footY + 0.006.
+    const onRug =
+      Math.abs(footPos.x) <= 1.1 && footPos.z >= -0.6 && footPos.z <= 1.2;
+    const aoY = footPos.y + (onRug ? 0.0072 : 0.002);
+    const aoMat = new THREE.MeshBasicMaterial({
+      color: aoOptions.texture ? 0xffffff : 0x1a120d,
+      ...(aoOptions.texture ? { map: aoOptions.texture } : {}),
+      transparent: true,
+      opacity: aoOptions.texture ? 0.92 : 0.36,
+      depthWrite: false,
+    });
+    const aoDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(aoOptions.radius, 24),
+      aoMat,
+    );
+    aoDisc.name = aoOptions.name;
+    aoDisc.rotation.x = -Math.PI / 2;
+    aoDisc.position.set(footPos.x, aoY, footPos.z);
+    aoDisc.renderOrder = 2;
+    parent.add(aoDisc);
+  }
 }
 
 /**
@@ -406,21 +411,21 @@ export function buildSeatedDeskSet(
   trackTex(feltTex.bumpMap);
 
   const mugTex = trackTex(createStonewareTexture(THREE));
-  const pageTex = trackTex(createNotebookPageTexture(THREE));
+  const legAoTex = trackTex(createLegContactAoTexture(THREE));
 
   // Shared high-craft materials
   const walnutMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: walnutTex.map ?? undefined,
-    bumpMap: walnutTex.bumpMap ?? undefined,
+    ...(walnutTex.map ? { map: walnutTex.map } : {}),
+    ...(walnutTex.bumpMap ? { bumpMap: walnutTex.bumpMap } : {}),
     bumpScale: 0.0028,
     roughness: 0.48,
     metalness: 0.04,
   });
   const darkWalnutMat = new THREE.MeshStandardMaterial({
     color: 0xd8c3b0,
-    map: walnutTex.map ?? undefined,
-    bumpMap: walnutTex.bumpMap ?? undefined,
+    ...(walnutTex.map ? { map: walnutTex.map } : {}),
+    ...(walnutTex.bumpMap ? { bumpMap: walnutTex.bumpMap } : {}),
     bumpScale: 0.0024,
     roughness: 0.56,
     metalness: 0.05,
@@ -432,16 +437,16 @@ export function buildSeatedDeskSet(
   });
   const boucleMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: boucleTex.map ?? undefined,
-    bumpMap: boucleTex.bumpMap ?? undefined,
+    ...(boucleTex.map ? { map: boucleTex.map } : {}),
+    ...(boucleTex.bumpMap ? { bumpMap: boucleTex.bumpMap } : {}),
     bumpScale: 0.0042,
     roughness: 0.92,
     metalness: 0.0,
   });
   const feltMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: feltTex.map ?? undefined,
-    bumpMap: feltTex.bumpMap ?? undefined,
+    ...(feltTex.map ? { map: feltTex.map } : {}),
+    ...(feltTex.bumpMap ? { bumpMap: feltTex.bumpMap } : {}),
     bumpScale: 0.0022,
     roughness: 0.94,
     metalness: 0.0,
@@ -450,14 +455,15 @@ export function buildSeatedDeskSet(
   // =========================================================================
   // 1. SCULPTED WALNUT STUDY DESK (top surface at anchors.deskTopY)
   // =========================================================================
-  const deskW = 1.06;
-  const deskD = 0.50;
+  const deskW = DESK_METRICS.width;
+  const deskD = DESK_METRICS.depth;
   const deskThick = 0.032;
   const deskCenterZ = anchors.deskNearZ + deskD * 0.5;
   const deskBottomY = anchors.deskTopY - deskThick;
 
   const tabletopGeo = buildHorizontalSlabGeometry(THREE, deskW, deskD, deskThick, 0.03, 0.006);
   const tabletop = new THREE.Mesh(tabletopGeo, walnutMat);
+  tabletop.name = "sv2-desk-tabletop";
   tabletop.position.set(0, anchors.deskTopY, deskCenterZ);
   tabletop.castShadow = true;
   tabletop.receiveShadow = true;
@@ -474,7 +480,7 @@ export function buildSeatedDeskSet(
 
   // Slim twin brushed-brass drawer pulls along the front desk apron (facing camera +Z)
   const pullFrontZ = deskCenterZ + (deskD - 0.12) * 0.5 + 0.005;
-  for (const px of [-0.22, 0.22]) {
+  for (const px of [-0.26, 0.26]) {
     const pullBar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.0032, 0.0032, 0.092, 12),
       brassMat,
@@ -502,15 +508,27 @@ export function buildSeatedDeskSet(
         anchors.footY,
         deskCenterZ + sz * (legInsetZ + legSplayZ),
       );
-      addSplayedLeg(THREE, group, topPos, footPos, 0.021, 0.013, darkWalnutMat, brassMat);
+      addSplayedLeg(THREE, group, topPos, footPos, 0.021, 0.013, darkWalnutMat, brassMat, {
+        name: `sv2-leg-contact-ao-desk-${sx > 0 ? "l" : "r"}-${sz > 0 ? "f" : "b"}`,
+        texture: legAoTex,
+        radius: 0.075,
+      });
     }
   }
 
   // Ultra-thin rounded charcoal-taupe felt desk mat framing forearm resting zone
   const matThick = 0.0035;
-  const matGeo = buildHorizontalSlabGeometry(THREE, 0.64, 0.30, matThick, 0.022, 0.001);
+  const matGeo = buildHorizontalSlabGeometry(
+    THREE,
+    DESK_METRICS.matWidth,
+    DESK_METRICS.matDepth,
+    matThick,
+    0.022,
+    0.001,
+  );
   const deskMat = new THREE.Mesh(matGeo, feltMat);
-  deskMat.position.set(0, anchors.deskTopY + matThick, anchors.deskNearZ + 0.175);
+  deskMat.name = "sv2-desk-mat";
+  deskMat.position.set(0, anchors.deskTopY + matThick, anchors.deskNearZ + DESK_METRICS.matCenterZOffset);
   deskMat.receiveShadow = true;
   group.add(deskMat);
 
@@ -554,7 +572,11 @@ export function buildSeatedDeskSet(
         anchors.footY,
         seatCenterZ + sz * (cLegZ + 0.045),
       );
-      addSplayedLeg(THREE, group, topPos, footPos, 0.018, 0.012, darkWalnutMat, brassMat);
+      addSplayedLeg(THREE, group, topPos, footPos, 0.018, 0.012, darkWalnutMat, brassMat, {
+        name: `sv2-leg-contact-ao-chair-${sx > 0 ? "l" : "r"}-${sz > 0 ? "f" : "b"}`,
+        texture: legAoTex,
+        radius: 0.068,
+      });
     }
   }
 
@@ -583,8 +605,8 @@ export function buildSeatedDeskSet(
   );
   const backShellMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: walnutTex.map ?? undefined,
-    bumpMap: walnutTex.bumpMap ?? undefined,
+    ...(walnutTex.map ? { map: walnutTex.map } : {}),
+    ...(walnutTex.bumpMap ? { bumpMap: walnutTex.bumpMap } : {}),
     bumpScale: 0.0024,
     roughness: 0.5,
     metalness: 0.04,
@@ -618,36 +640,51 @@ export function buildSeatedDeskSet(
   // 3. TACTILE DESK PROPS (placed cleanly outside forearm/hand resting zones!)
   // =========================================================================
 
-  // 3a. Hand-thrown Speckled Stoneware Coffee Mug + Cork Coaster + Steam (left side, x = +0.34, clear of left wrist)
-  const mugGroup = new THREE.Group();
-  mugGroup.position.set(0.34, anchors.deskTopY, anchors.deskNearZ + 0.34);
+  // 3a. Hand-thrown Speckled Stoneware Teacup + Cork Coaster + Steam (left side, x = +0.34, z = deskNearZ + 0.23)
+  const cupAnchorGroup = new THREE.Group();
+  cupAnchorGroup.position.set(
+    PROP_RESTING_ZONES.teacup.x,
+    anchors.deskTopY,
+    anchors.deskNearZ + PROP_RESTING_ZONES.teacup.zOffset,
+  );
+  cupAnchorGroup.rotation.y = -0.55;
 
   const corkMat = new THREE.MeshStandardMaterial({
     color: 0xb99166,
     roughness: 0.92,
     metalness: 0.0,
   });
-  const coaster = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.053, 0.005, 24), corkMat);
+  const coaster = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.045, 0.005, 24), corkMat);
+  coaster.name = "sv2-desk-coaster";
   coaster.position.y = 0.0025;
   coaster.castShadow = true;
   coaster.receiveShadow = true;
-  mugGroup.add(coaster);
+  cupAnchorGroup.add(coaster);
+
+  const mugGroup = new THREE.Group();
+  mugGroup.name = "sv2-desk-teacup";
+  mugGroup.position.set(
+    PROP_RESTING_ZONES.teacup.x,
+    anchors.deskTopY,
+    anchors.deskNearZ + PROP_RESTING_ZONES.teacup.zOffset,
+  );
+  mugGroup.rotation.y = -0.55;
 
   // LatheGeometry organic stoneware mug silhouette
   const mugPts = [
     new THREE.Vector2(0.001, 0.005),
-    new THREE.Vector2(0.034, 0.005),
-    new THREE.Vector2(0.039, 0.018),
-    new THREE.Vector2(0.042, 0.052),
-    new THREE.Vector2(0.040, 0.088),
-    new THREE.Vector2(0.0385, 0.096),
-    new THREE.Vector2(0.0355, 0.096),
-    new THREE.Vector2(0.035, 0.022),
+    new THREE.Vector2(0.032, 0.005),
+    new THREE.Vector2(0.036, 0.018),
+    new THREE.Vector2(0.038, 0.052),
+    new THREE.Vector2(0.036, 0.088),
+    new THREE.Vector2(0.0345, 0.095),
+    new THREE.Vector2(0.0315, 0.095),
+    new THREE.Vector2(0.031, 0.022),
     new THREE.Vector2(0.001, 0.020),
   ];
   const mugMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: mugTex ?? undefined,
+    ...(mugTex ? { map: mugTex } : {}),
     roughness: 0.34,
     metalness: 0.04,
   });
@@ -658,14 +695,14 @@ export function buildSeatedDeskSet(
 
   // Curved TubeGeometry ceramic handle
   const handleCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.038, 0.078, 0),
-    new THREE.Vector3(0.059, 0.074, 0),
-    new THREE.Vector3(0.062, 0.048, 0),
-    new THREE.Vector3(0.055, 0.028, 0),
-    new THREE.Vector3(0.037, 0.026, 0),
+    new THREE.Vector3(0.034, 0.078, 0),
+    new THREE.Vector3(0.054, 0.074, 0),
+    new THREE.Vector3(0.057, 0.048, 0),
+    new THREE.Vector3(0.05, 0.028, 0),
+    new THREE.Vector3(0.033, 0.026, 0),
   ]);
   const mugHandle = new THREE.Mesh(
-    new THREE.TubeGeometry(handleCurve, 20, 0.0055, 10, false),
+    new THREE.TubeGeometry(handleCurve, 20, 0.005, 10, false),
     mugMat,
   );
   mugHandle.castShadow = true;
@@ -673,16 +710,16 @@ export function buildSeatedDeskSet(
   mugGroup.add(mugHandle);
 
   const coffeeMat = new THREE.MeshStandardMaterial({
-    color: 0x301b10,
+    color: 0x3b2212,
     roughness: 0.16,
     metalness: 0.08,
   });
-  const coffeeDisc = new THREE.Mesh(new THREE.CircleGeometry(0.0355, 22), coffeeMat);
+  const coffeeDisc = new THREE.Mesh(new THREE.CircleGeometry(0.0315, 22), coffeeMat);
   coffeeDisc.rotation.x = -Math.PI / 2;
   coffeeDisc.position.y = 0.086;
   mugGroup.add(coffeeDisc);
 
-  // Gentle translucent steam wisps rising above the mug
+  // Gentle translucent steam wisps rising above the teacup
   const steamMat = new THREE.MeshBasicMaterial({
     color: 0xfff8ee,
     transparent: true,
@@ -697,61 +734,12 @@ export function buildSeatedDeskSet(
     mugGroup.add(wisp);
     steamWisps.push(wisp);
   }
-  mugGroup.rotation.y = -0.55;
+  group.add(cupAnchorGroup);
   group.add(mugGroup);
 
-  // 3b. Open Linen-Bound Journal + Brass Fountain Pen (center-left ahead of forearms)
-  const notebookGroup = new THREE.Group();
-  notebookGroup.position.set(0.08, anchors.deskTopY + matThick, anchors.deskNearZ + 0.34);
-  notebookGroup.rotation.y = -0.14;
-
-  const linenCoverMat = new THREE.MeshStandardMaterial({
-    color: 0x4b5c69,
-    roughness: 0.82,
-    metalness: 0.02,
-  });
-  const nbCoverGeo = buildHorizontalSlabGeometry(THREE, 0.255, 0.18, 0.006, 0.006, 0.0012);
-  const nbCover = new THREE.Mesh(nbCoverGeo, linenCoverMat);
-  nbCover.position.y = 0.006;
-  nbCover.castShadow = true;
-  nbCover.receiveShadow = true;
-  notebookGroup.add(nbCover);
-
-  const pagesGeo = buildHorizontalSlabGeometry(THREE, 0.244, 0.17, 0.008, 0.003, 0.001);
-  const pagesEdgeMat = new THREE.MeshStandardMaterial({ color: 0xf4eee3, roughness: 0.9 });
-  const pagesBlock = new THREE.Mesh(pagesGeo, pagesEdgeMat);
-  pagesBlock.position.y = 0.013;
-  pagesBlock.castShadow = true;
-  pagesBlock.receiveShadow = true;
-  notebookGroup.add(pagesBlock);
-
-  const pageTopMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: pageTex ?? undefined,
-    roughness: 0.92,
-    metalness: 0.0,
-  });
-  const pageTop = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.166), pageTopMat);
-  pageTop.rotation.x = -Math.PI / 2;
-  pageTop.position.y = 0.0135;
-  pageTop.receiveShadow = true;
-  notebookGroup.add(pageTop);
-
-  // Slim tapered brass fountain pen resting diagonally across right page
-  const penGroup = new THREE.Group();
-  penGroup.position.set(0.055, 0.0185, 0.015);
-  penGroup.rotation.y = 0.48;
-  const penBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.0042, 0.0038, 0.125, 14), brassMat);
-  penBarrel.rotation.z = Math.PI / 2;
-  penBarrel.castShadow = true;
-  const penTip = new THREE.Mesh(new THREE.ConeGeometry(0.0038, 0.016, 12), brassMat);
-  penTip.rotation.z = -Math.PI / 2;
-  penTip.position.x = 0.07;
-  penTip.castShadow = true;
-  penGroup.add(penBarrel, penTip);
-  notebookGroup.add(penGroup);
-
-  group.add(notebookGroup);
+  // 3b. Mount 5 non-overlapping activity prop sets (laptop, pen cup, sketchbook, console, books, teapot)
+  const activityProps = buildDeskActivityProps(THREE, anchors);
+  group.add(activityProps.group);
 
   // 3c. Resting Beveled Brushed-Titanium Desk Smartphone (clearly visible right of notebook, hides on pickup!)
   const deskPhoneBaseX = -0.23;
@@ -847,15 +835,39 @@ export function buildSeatedDeskSet(
     elapsedSec: number,
     holdingPhone: boolean,
     ringAgeSec = -1,
+    activityState?: DeskActivityUpdateState,
   ) => {
-    deskPhoneGroup.visible = !holdingPhone;
+    const effectiveActivity: DeskActivityId = activityState?.activity ?? "idle";
+    const effectiveMicro: MicroActionId = activityState?.microAction ?? "none";
+    const effectiveTeaStage = activityState?.teaStage ?? 0;
+    const effectiveHoldingPhone = activityState?.holdingPhone ?? holdingPhone;
+
+    const visibility = resolvePropVisibilityState({
+      activeActivity: effectiveActivity,
+      activeMicroAction: effectiveMicro,
+      teaStage: effectiveTeaStage,
+      holdingPhone: effectiveHoldingPhone,
+    });
+
+    deskPhoneGroup.visible = visibility.deskPhoneVisible;
+    mugGroup.visible = visibility.deskCupVisible;
+
+    activityProps.update({
+      activity: effectiveActivity,
+      microAction: effectiveMicro,
+      visibility,
+      daylight,
+      isSleeping,
+      elapsedSec,
+    });
+
     const baseEmissive = isSleeping
       ? 0.015
       : daylight === "night" || daylight === "dusk"
         ? 0.09
         : 0.04;
 
-    const ringActive = !holdingPhone && ringAgeSec >= 0 && ringAgeSec < 1.35;
+    const ringActive = visibility.deskPhoneVisible && ringAgeSec >= 0 && ringAgeSec < 1.35;
     let ringGlow = 0;
     if (ringActive) {
       if (ringAgeSec < 0.08) {
@@ -873,7 +885,7 @@ export function buildSeatedDeskSet(
     dpNotifBarMat.opacity = ringActive ? ringGlow * 0.92 : 0;
     dpNotifAccentMat.opacity = ringActive ? ringGlow * 0.95 : 0;
 
-    if (!holdingPhone && ringAgeSec >= 0 && ringAgeSec < 0.72) {
+    if (visibility.deskPhoneVisible && ringAgeSec >= 0 && ringAgeSec < 0.72) {
       const t = ringAgeSec / 0.72;
       const easeOut = 1 - Math.pow(1 - t, 2);
       dpRingRipple.visible = true;
@@ -886,7 +898,7 @@ export function buildSeatedDeskSet(
 
     // Two brief vibration buzz windows on the desk, exact rest pose outside them
     const inBuzz =
-      !holdingPhone &&
+      visibility.deskPhoneVisible &&
       ((ringAgeSec >= 0.02 && ringAgeSec <= 0.16) || (ringAgeSec >= 0.21 && ringAgeSec <= 0.36));
     if (inBuzz) {
       deskPhoneGroup.position.set(
@@ -900,7 +912,7 @@ export function buildSeatedDeskSet(
       deskPhoneGroup.rotation.y = deskPhoneBaseYaw;
     }
 
-    const targetSteamOp = isSleeping ? 0 : daylight === "night" ? 0.11 : 0.15;
+    const targetSteamOp = isSleeping || !visibility.deskCupVisible ? 0 : daylight === "night" ? 0.11 : 0.15;
     steamMat.opacity += (targetSteamOp - steamMat.opacity) * 0.06;
     for (let i = 0; i < steamWisps.length; i += 1) {
       const wisp = steamWisps[i];
@@ -912,6 +924,8 @@ export function buildSeatedDeskSet(
   };
 
   const dispose = () => {
+    activityProps.dispose();
+    group.remove(activityProps.group);
     for (const tex of ownedTextures) {
       tex.dispose();
     }
