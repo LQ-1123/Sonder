@@ -37,6 +37,9 @@ describe("propTransitions", () => {
     expect(first.phase).toBe("steady");
     expect(first.stage).toBe("steady");
     expect(first.activePropActivity).toBe("laptop");
+    expect(first.laptopSlideFrom).toBe("active");
+    expect(first.laptopSlideTo).toBe("active");
+    expect(first.laptopSlideT).toBe(1);
     expect(first.laptopLidOpen).toBe(1);
     expect(first.bookInHand).toBe(false);
     expect(first.pencilInHand).toBe(false);
@@ -151,8 +154,38 @@ describe("propTransitions", () => {
     // Retarget back to laptop reverses smoothly into fetching
     const reversed = runSteps(ctrl, "laptop", 1.5, false);
     const last = reversed[reversed.length - 1];
+    expect(reversed[reversed.length - 1].phase).toBe("steady");
+    expect(last.activePropActivity).toBe("laptop");
+    expect(last.laptopSlideFrom).toBe("active");
+    expect(last.laptopSlideTo).toBe("active");
+    expect(last.laptopLidOpen).toBe(1);
+  });
+
+  it("holds laptop in active center slot after drawing -> laptop transition settles", () => {
+    const ctrl = createPropTransitionController();
+    const start = ctrl.step({ dt: 0.016, desiredActivity: "drawing", paused: false });
+    expect(start.laptopParkSlot).toBe("side");
+    expect(start.laptopSlideFrom).toBe("side");
+    expect(start.laptopSlideTo).toBe("side");
+
+    const frames = runSteps(ctrl, "laptop", 3.2);
+    const seen = stagesSeen(frames);
+    expect(seen).toContain("laptop_reach_park");
+    expect(seen).toContain("laptop_slide_active");
+    expect(seen).toContain("laptop_open_lid");
+    expect(seen[seen.length - 1]).toBe("steady");
+
+    const slideFrame = frames.find((f) => f.stage === "laptop_slide_active")!;
+    expect(slideFrame.laptopSlideFrom).toBe("side");
+    expect(slideFrame.laptopSlideTo).toBe("active");
+
+    const last = frames[frames.length - 1];
     expect(last.phase).toBe("steady");
     expect(last.activePropActivity).toBe("laptop");
+    expect(last.laptopSlideFrom).toBe("active");
+    expect(last.laptopSlideTo).toBe("active");
+    expect(last.laptopSlideT).toBe(1);
     expect(last.laptopLidOpen).toBe(1);
+    expect(last.sketchSlideT).toBe(0);
   });
 });

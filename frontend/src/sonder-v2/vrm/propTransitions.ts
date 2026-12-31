@@ -120,29 +120,33 @@ export function createPropTransitionController(): PropTransitionController {
 
   const makeOutput = (
     overrides: Partial<PropTransitionOutput>,
-  ): PropTransitionOutput => ({
-    phase,
-    stage: "steady",
-    stageT: 1,
-    activePropActivity: deployedActivity,
-    choreoActivity: deployedActivity,
-    laptopParkSlot,
-    laptopSlideFrom: laptopParkSlot,
-    laptopSlideTo: laptopParkSlot,
-    laptopSlideT: 1,
-    laptopLidOpen: deployedActivity === "laptop" ? 1 : 0,
-    sketchSlideT: deployedActivity === "drawing" ? 1 : 0,
-    pencilInHand: deployedActivity === "drawing",
-    pencilCarryT: deployedActivity === "drawing" ? 1 : 0,
-    consoleInHand: deployedActivity === "gaming",
-    consoleCarryT: deployedActivity === "gaming" ? 1 : 0,
-    bookInHand: deployedActivity === "reading",
-    bookCarryT: deployedActivity === "reading" ? 1 : 0,
-    bookOpenT: deployedActivity === "reading" ? 1 : 0,
-    gazeTarget: { yaw: 0, pitch: 0, weight: 0 },
-    torsoTarget: { spinePitch: 0, spineYaw: 0, chestPitch: 0, weight: 0 },
-    ...overrides,
-  });
+  ): PropTransitionOutput => {
+    const steadyLaptopSlot: LaptopSlot =
+      deployedActivity === "laptop" ? "active" : laptopParkSlot;
+    return {
+      phase,
+      stage: "steady",
+      stageT: 1,
+      activePropActivity: deployedActivity,
+      choreoActivity: deployedActivity,
+      laptopParkSlot,
+      laptopSlideFrom: steadyLaptopSlot,
+      laptopSlideTo: steadyLaptopSlot,
+      laptopSlideT: 1,
+      laptopLidOpen: deployedActivity === "laptop" ? 1 : 0,
+      sketchSlideT: deployedActivity === "drawing" ? 1 : 0,
+      pencilInHand: deployedActivity === "drawing",
+      pencilCarryT: deployedActivity === "drawing" ? 1 : 0,
+      consoleInHand: deployedActivity === "gaming",
+      consoleCarryT: deployedActivity === "gaming" ? 1 : 0,
+      bookInHand: deployedActivity === "reading",
+      bookCarryT: deployedActivity === "reading" ? 1 : 0,
+      bookOpenT: deployedActivity === "reading" ? 1 : 0,
+      gazeTarget: { yaw: 0, pitch: 0, weight: 0 },
+      torsoTarget: { spinePitch: 0, spineYaw: 0, chestPitch: 0, weight: 0 },
+      ...overrides,
+    };
+  };
 
   const evaluateStow = (p: number): PropTransitionOutput => {
     const u = clamp(p, 0, 1);
@@ -589,7 +593,7 @@ export function createPropTransitionController(): PropTransitionController {
     return makeOutput({
       stage: "pencil_pick",
       stageT: sub,
-      choreoActivity: sub > 0.6 ? "drawing" : "idle",
+      choreoActivity: sub > 0.15 ? "drawing" : "idle",
       sketchSlideT: 1,
       pencilInHand: true,
       pencilCarryT: sub,
