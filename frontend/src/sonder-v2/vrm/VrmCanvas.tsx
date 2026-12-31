@@ -2908,8 +2908,8 @@ export function VrmCanvas({
             bookRefCenter.z - 0.016,
           ),
           targetKnuckle: new THREE.Vector3(
-            0.116,
-            bookRefCenter.y + 0.006,
+            0.126,
+            bookRefCenter.y + 0.012,
             bookRefCenter.z + 0.004,
           ),
           targetBackTip: new THREE.Vector3(
@@ -2954,8 +2954,8 @@ export function VrmCanvas({
             bookRefCenter.z - 0.016,
           ),
           targetKnuckle: new THREE.Vector3(
-            -0.116,
-            bookRefCenter.y + 0.006,
+            -0.126,
+            bookRefCenter.y + 0.012,
             bookRefCenter.z + 0.004,
           ),
           targetBackTip: new THREE.Vector3(
@@ -4198,7 +4198,7 @@ export function VrmCanvas({
               const peakSipTilt = smooth01(1.75, 2.0, choreo.teaStage) * 0.14;
               if (peakSipTilt > 0.001) {
                 tmpTiltQuat.setFromAxisAngle(tmpLocalTiltAxis, -peakSipTilt);
-                handActivityProps.handCup.quaternion.multiply(tmpTiltQuat);
+                handActivityProps.handCup.quaternion.premultiply(tmpTiltQuat);
               }
             }
           }
